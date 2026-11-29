@@ -4,7 +4,7 @@
 
 > **Current scheduling (2026-11-24)** M0–M17 are accepted within their recorded scopes. M15 shipped in v0.12.0, with historical checks and skips/deferrals retained in the [M15 acceptance conclusion](milestones/M15.md). 🟢 [SI4 expense MCP reads](improvements/SI4.md) completed independent review and author-delegated real TCP subagent acceptance for v0.13.0. 🟢 [M18 Agent mileage intake](milestones/M18.md) is accepted within the author-delegated backend verification scope for v0.14.0; browser, live maps, Hermes natural-language dialogue and Telegram checks remain unperformed. 🟢 [M19 Purchase Receipt AI Recognition and VAT Treatment Prefill](milestones/M19.md) was accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. 🟢 M20 [Fixed Asset Register, AI Residual Value Estimates, and AI API Protocol Selection](milestones/M20.md#acceptance-conclusion) was accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope.
 
-> **What this is** A **buildable overview** of the agreed v1 scope (P0–P7) in **M0–M13**, plus the receipt-inbox, agent-accounting, external-bookkeeping/VAT–P&L, Quote PDF appendix, Agent mileage intake, purchase-receipt AI classification, fixed assets, and AI protocol selection follow-ons **M14–M20**. Milestones follow the principles of atomicity, frontend/backend parallelism, and deployable verification.
+> **What this is** A **buildable overview** of the agreed v1 scope (P0–P7) in **M0–M13**, plus the receipt-inbox, agent-accounting, external-bookkeeping/VAT–P&L, Quote PDF appendix, Agent mileage intake, purchase-receipt AI classification, fixed assets, AI protocol selection, and bank-ledger/year-end close follow-ons **M14–M21**. Milestones follow the principles of atomicity, frontend/backend parallelism, and deployable verification.
 >
 > **What this is not**: A line-by-line construction guide. This document stays at the level of "milestones + methodology + constraints"; the **atomic step list** for each milestone is written out JIT in `docs/plan/milestones/M<x>.md` (template: `milestones/_TEMPLATE.md`).
 >
@@ -112,7 +112,7 @@ docs/                # insight (analysis) + plan (this roadmap + milestones)
 
 ---
 
-## 4. Milestone Map M0–M20 (including inserted M2.5 · Settings UX refactor / M6.5 · Cost accounting / M11.5 · Quote deposits)
+## 4. Milestone Map M0–M21 (including inserted M2.5 · Settings UX refactor / M6.5 · Cost accounting / M11.5 · Quote deposits)
 
 > Dependencies: **M0 → M1 → M2 → (M2.5) → {M3, M4}**, then two parallelisable tracks:
 > ① **Document track**: M5 → M6 → **M6.5** → M7; ② **Expense track**: M8 (depends only on M2 base currency + M4 dictionaries, optionally M3 customers, **independent of invoices/quotes/payments**). The two tracks converge at M9 → M10, then continue through **M11 (private-transport business mileage) → M11.5 (quote deposits and final-invoice settlement) → M12 (advance/final invoices and credit notes) → M13 (Document Artifact backfill) → M14 (receipt inbox and review) → M15 (agent receipt intake and business drafts)**.
@@ -322,6 +322,12 @@ docs/                # insight (analysis) + plan (this roadmap + milestones)
 
 ---
 
+### M21 · ZZP bank ledger, year-end close and income-tax worksheet
+
+The [17 atomic cards](milestones/M21.md) cover statement imports, optional reconciliation links, owner capital, the annual filing worksheet and formal close. Planning verified the three Mollie exports and established whole-file confirmation, post-close evidence and audited filing revisions.
+
+---
+
 ## 4.si Small improvements (separate from milestone numbering)
 
 - **SI1 · Document ordering, Quote duplication and Sent copies**: design agreed on 2026-10-25; all four implementation steps, automated gates and independent blind reviews are complete, and the author accepted the recorded representative walkthrough scope on 2026-10-25. The [implementation plan](improvements/SI1.md) follows the milestone format with four atomic steps, contracts, migration notes, review points and acceptance checks. Reuse existing line-order persistence and rounding; duplicate Quotes into new independently numbered drafts; optionally save all new outgoing messages and attachments to the provider's Sent mailbox through IMAP. M15 was separately accepted within its recorded scope on 2026-11-09.
@@ -486,6 +492,7 @@ Small improvements use the same implementation-plan structure and quality gates,
 | M18 | Agent mileage intake through MCP | 🟢 Accepted on 2026-11-10 within the author-delegated backend verification scope for v0.14.0. All four steps passed local gates and independent review; real-client MCP and isolated database/report checks passed. Unperformed client/UI paths are recorded in M18. Client-neutral preview/confirmation/idempotent creation. [Design and four atomic task cards](milestones/M18.md) |
 | M19 | Purchase receipt AI recognition and VAT treatment prefill | 🟢 Accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. Three supported purchase types, both purchase entry points, human-choice protection and reverse-charge rate separation. [Acceptance conclusion](milestones/M19.md#acceptance-conclusion) |
 | M20 | Fixed asset register, AI residual value estimates, and AI API protocol selection | 🟢 Accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. All seven steps passed local gates and independent review. Real OpenRouter Responses passed. [Acceptance conclusion](milestones/M20.md#acceptance-conclusion) |
+| M21 | Bank ledger, year-end close and income-tax worksheet | ⬜ Planning decisions recorded, implementation pending. [Plan](milestones/M21.md) |
 
 Separately numbered improvements:
 
