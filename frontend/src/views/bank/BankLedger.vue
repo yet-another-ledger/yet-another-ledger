@@ -177,9 +177,12 @@ onMounted(load)
   <div class="bank-ledger" :aria-busy="loading">
     <header class="bank-heading">
       <h1>{{ t('nav.bankLedger') }}</h1>
-      <n-button id="bank-add-account" type="primary" :disabled="!canStart" @click="startSource">
-        {{ t('bankLedger.addAccount') }}
-      </n-button>
+      <div class="bank-actions">
+        <RouterLink :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</RouterLink>
+        <n-button id="bank-add-account" type="primary" :disabled="!canStart" @click="startSource">
+          {{ t('bankLedger.addAccount') }}
+        </n-button>
+      </div>
     </header>
 
     <p v-if="loading" role="status">{{ t('bankLedger.loading') }}</p>

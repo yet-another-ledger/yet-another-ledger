@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
@@ -66,7 +66,10 @@ function reads(sources: Source[]) {
 function setup(locale = 'en') {
   wrapper = mount(BankLedger, {
     attachTo: document.body,
-    global: { plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })] },
+    global: {
+      plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
+      stubs: { RouterLink: RouterLinkStub },
+    },
   })
   return wrapper
 }
@@ -104,6 +107,7 @@ describe('Bank ledger account setup', () => {
     await flushPromises()
     expect(view.text()).toContain('No bank accounts yet')
     expect(view.text()).toContain('No posted bank entries')
+    expect(view.getComponent(RouterLinkStub).props('to')).toEqual({ name: 'bank-imports' })
     await view.get('#bank-add-account').trigger('click')
     expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
     expect(view.find('#bank-replacement').exists()).toBe(false)

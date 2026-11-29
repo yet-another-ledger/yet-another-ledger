@@ -107,7 +107,7 @@ const activeKey = computed<string | null>(() => {
   if (typeof name === 'string' && name.startsWith('quote')) return 'quote-list'
   if (typeof name === 'string' && name.startsWith('estimate')) return 'estimate-list'
   if (typeof name === 'string' && name.startsWith('payment')) return 'payment-list'
-  if (name === 'bank-ledger') return 'bank-ledger'
+  if (typeof name === 'string' && (name === 'bank-ledger' || name.startsWith('bank-import'))) return 'bank-ledger'
   if (typeof name === 'string' && name.startsWith('recurring-expense')) return 'recurring-expense-list'
   if (typeof name === 'string' && name.startsWith('expense')) return 'expense-list'
   if (typeof name === 'string' && name.startsWith('fixed-asset')) return 'fixed-assets'

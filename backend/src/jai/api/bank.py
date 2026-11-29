@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from typing import NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.auth.deps import current_mfa_user
+from jai.config import get_settings
 from jai.db import get_session
 from jai.models.user import User
 from jai.schemas.bank import (
@@ -21,7 +23,19 @@ from jai.schemas.bank import (
     BankSourceListRead,
     BankSourceRead,
 )
-from jai.services import bank
+from jai.schemas.bank_import import (
+    BankImportConflictResponse,
+    BankImportListRead,
+    BankImportPreviewRead,
+    BankImportRevisionError,
+    BankImportRevisionRequest,
+    BankImportUploadError,
+    BankImportUploadRead,
+    BankImportVersionRequest,
+)
+from jai.services import bank, bank_import
+from jai.services.pdf import build_content_disposition
+from jai.services.storage import get_storage
 
 router = APIRouter(prefix="/api/v1/bank", tags=["bank"])
 
@@ -100,3 +114,145 @@ async def list_bank_entries(
         return await bank.read_ledger(session, _company(user), source_id)
     except bank.BankSourceNotFound as exc:
         raise HTTPException(status_code=404, detail="Bank source not found.") from exc
+
+
+def _raise_import_error(
+    exc: bank_import.BankImportNotFound
+    | bank_import.BankImportUploadRejected
+    | bank_import.BankImportConflict
+    | bank_import.BankImportCoverageOrder,
+) -> NoReturn:
+    if isinstance(exc, bank_import.BankImportNotFound):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, bank_import.BankImportUploadRejected):
+        raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
+    if isinstance(exc, bank_import.BankImportConflict):
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump()) from exc
+    raise HTTPException(status_code=400, detail="BANK_IMPORT_COVERAGE_ORDER") from exc
+
+
+@router.post(
+    "/imports",
+    response_model=BankImportUploadRead,
+    responses={
+        400: {"model": BankImportUploadError},
+        413: {"model": BankImportUploadError},
+        415: {"model": BankImportUploadError},
+    },
+)
+async def upload_bank_import(
+    file: UploadFile = File(),
+    source_id: UUID | None = Form(None),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportUploadRead:
+    max_bytes = get_settings().max_bank_statement_bytes
+    upload = bank_import.BankStatementUpload(
+        content=await file.read(max_bytes + 1),
+        filename=file.filename or "",
+        content_type=file.content_type or "",
+    )
+    try:
+        return await bank_import.upload_statement(
+            session, _company(user), user.id, source_id, upload, max_bytes, get_storage()
+        )
+    except (bank_import.BankImportNotFound, bank_import.BankImportUploadRejected) as exc:
+        _raise_import_error(exc)
+
+
+@router.get("/imports", response_model=BankImportListRead)
+async def list_bank_imports(
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportListRead:
+    return await bank_import.list_imports(session, _company(user))
+
+
+@router.get("/imports/{import_id}/preview", response_model=BankImportPreviewRead)
+async def preview_bank_import(
+    import_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportPreviewRead:
+    try:
+        return await bank_import.get_preview(session, _company(user), import_id)
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+
+
+@router.get(
+    "/imports/{import_id}/original",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {
+                    "schema": {
+                        "type": "string",
+                        "format": "binary",
+                    }
+                }
+            }
+        }
+    },
+)
+async def download_bank_import_original(
+    import_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    try:
+        filename, content = await bank_import.open_original(
+            session, _company(user), import_id, get_storage()
+        )
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": build_content_disposition(filename),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.patch(
+    "/imports/{import_id}/review",
+    response_model=BankImportPreviewRead,
+    responses={409: {"model": BankImportConflictResponse}, 400: {"model": BankImportRevisionError}},
+)
+async def revise_bank_import(
+    import_id: UUID,
+    body: BankImportRevisionRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportPreviewRead:
+    try:
+        return await bank_import.revise_import(session, _company(user), user.id, import_id, body)
+    except (
+        bank_import.BankImportNotFound,
+        bank_import.BankImportConflict,
+        bank_import.BankImportCoverageOrder,
+    ) as exc:
+        _raise_import_error(exc)
+
+
+@router.post(
+    "/imports/{import_id}/discard",
+    response_model=BankImportPreviewRead,
+    responses={409: {"model": BankImportConflictResponse}},
+)
+async def discard_bank_import(
+    import_id: UUID,
+    body: BankImportVersionRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportPreviewRead:
+    try:
+        return await bank_import.discard_import(
+            session, _company(user), user.id, import_id, body.expected_review_version
+        )
+    except (bank_import.BankImportNotFound, bank_import.BankImportConflict) as exc:
+        _raise_import_error(exc)
