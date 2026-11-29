@@ -1345,8 +1345,15 @@ async def test_shared_basis_revision_reconciles_every_changed_month(
 
 @pytest.mark.integration
 async def test_battery_fixed_asset_registration_orders_share_source_reporting(
-    db_client: AsyncClient,
+    db_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    class FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return date(2026, 11, 29)
+
+    monkeypatch.setattr(fixed_asset_service, "date", FrozenDate)
+    monkeypatch.setattr(pl_service, "date", FrozenDate)
     await _auth(db_client, email="registration-order-reporting@example.com")
     rates = await db_client.get("/api/v1/vat-rates")
     treatments = await db_client.get("/api/v1/vat-treatments?side=PURCHASE")

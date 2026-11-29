@@ -120,7 +120,8 @@ def _raise_import_error(
     exc: bank_import.BankImportNotFound
     | bank_import.BankImportUploadRejected
     | bank_import.BankImportConflict
-    | bank_import.BankImportCoverageOrder,
+    | bank_import.BankImportCoverageOrder
+    | bank_import.BankCamtSourceMismatch,
 ) -> NoReturn:
     if isinstance(exc, bank_import.BankImportNotFound):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -128,6 +129,8 @@ def _raise_import_error(
         raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
     if isinstance(exc, bank_import.BankImportConflict):
         raise HTTPException(status_code=409, detail=exc.detail.model_dump()) from exc
+    if isinstance(exc, bank_import.BankCamtSourceMismatch):
+        raise HTTPException(status_code=400, detail="BANK_CAMT_SOURCE_MISMATCH") from exc
     raise HTTPException(status_code=400, detail="BANK_IMPORT_COVERAGE_ORDER") from exc
 
 
@@ -235,6 +238,7 @@ async def revise_bank_import(
         bank_import.BankImportNotFound,
         bank_import.BankImportConflict,
         bank_import.BankImportCoverageOrder,
+        bank_import.BankCamtSourceMismatch,
     ) as exc:
         _raise_import_error(exc)
 

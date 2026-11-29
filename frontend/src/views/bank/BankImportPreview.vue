@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTable, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
 import {
   discardBankImport,
   downloadBankImport,
@@ -13,6 +13,9 @@ import {
   type BankStatementGroup,
 } from '../../api/bank'
 import { useTheme } from '../../composables/useTheme'
+import BankCamtBalanceEvidence from './BankCamtBalanceEvidence.vue'
+import BankCamtEntryEvidence from './BankCamtEntryEvidence.vue'
+import BankImportDateObservations from './BankImportDateObservations.vue'
 import BankImportDiagnostics from './BankImportDiagnostics.vue'
 import { bankImportErrorKey, statusTag, useBankImportPresentation } from './bankImportPresentation'
 import {
@@ -42,6 +45,7 @@ const actionError = ref('')
 const downloadError = ref('')
 const notice = ref('')
 const conflict = ref<ReturnType<typeof readBankImportConflict>>(null)
+const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
 
 const editable = computed(() => {
   const status = preview.value?.status
@@ -259,6 +263,9 @@ onMounted(load)
           <p v-if="selectedRevision?.candidate" class="import-form-feedback">
             {{ evidenceLocation(selectedRevision.candidate.source_location) }}
           </p>
+          <p v-else-if="selectedRevision?.statement.camt" class="import-form-feedback">
+            {{ selectedRevision.statement.account_identifier || evidenceLocation(selectedRevision.statement.source_location) }}
+          </p>
           <n-alert v-if="sourcesFailed && draft.kind === 'statement'" type="warning" class="import-form-feedback">
             {{ t('bankImport.sourcesFailed') }}
             <n-button text @click="loadSources">{{ t('common.retry') }}</n-button>
@@ -326,20 +333,27 @@ onMounted(load)
       </n-card>
 
       <BankImportDiagnostics :diagnostics="preview.diagnostics" :evidence-location="evidenceLocation" />
-      <p v-if="!preview.statements.length">{{ t('bankImport.noStatements') }}</p>
+      <p v-if="!preview.statements.length">
+        {{ t(preview.file.format === 'CAMT' && preview.status !== 'PENDING_EXTRACTION' && preview.diagnostics.length
+          ? 'bankImport.camt.noStatements' : 'bankImport.noStatements') }}
+      </p>
       <n-card
         v-for="(statement, index) in preview.statements"
         :key="statement.id"
-        :title="t('bankImport.statement', { number: index + 1 })"
         :data-statement-id="statement.id"
         size="small"
       >
+        <template #header>
+          <h2 class="import-statement-title">
+            {{ (statement.camt && statement.account_identifier) || t('bankImport.statement', { number: index + 1 }) }}
+          </h2>
+        </template>
         <dl class="import-facts">
           <div v-for="key in statementFields" :key="key">
             <dt>{{ t(`bankImport.field.${key}`) }}</dt>
             <dd>{{ key === 'source_id' ? sourceName(statement[key]) : showValue(statement[key]) }}</dd>
           </div>
-          <div>
+          <div v-if="!statement.camt || !statement.account_identifier">
             <dt>{{ t('bankImport.accountIdentifier') }}</dt><dd>{{ showValue(statement.account_identifier) }}</dd>
           </div>
           <div>
@@ -353,13 +367,39 @@ onMounted(load)
             <dt>{{ t('bankImport.originalLocation') }}</dt>
             <dd>{{ evidenceLocation(statement.source_location) }}</dd>
           </div>
+          <template v-if="statement.camt">
+            <div>
+              <dt>{{ t('bankImport.camt.version') }}</dt><dd>{{ statement.camt.version }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('bankImport.camt.statementReference') }}</dt>
+              <dd>{{ statement.camt.statement_reference ?? t('bankImport.camt.notReported') }}</dd>
+            </div>
+            <div>
+              <dt>{{ t(statement.extraction_complete === false ? 'bankImport.camt.partialMovement' : 'bankImport.camt.bookedMovement') }}</dt>
+              <dd>{{ showValue(statement.camt.booked_movement) }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('bankImport.camt.balanceCheckLabel') }}</dt>
+              <dd>{{ t(`bankImport.camt.balanceCheck.${statement.camt.balance_check}`) }}</dd>
+            </div>
+          </template>
         </dl>
         <n-button v-if="editable" size="small" :disabled="!editsEnabled || !!draft || discardOpen" @click="edit(statement)">
           {{ t('bankImport.editStatement') }}
         </n-button>
         <BankImportDiagnostics :diagnostics="statement.diagnostics" :evidence-location="evidenceLocation" />
-        <h3>{{ t('bankImport.candidates') }}</h3>
-        <p v-if="!statement.candidates.length">{{ t('bankImport.noCandidates') }}</p>
+        <BankCamtBalanceEvidence
+          v-if="statement.camt"
+          :statement="statement.camt"
+          :evidence-location="evidenceLocation"
+        />
+        <h3>{{ t(statement.camt ? 'bankImport.camt.bookedEntries' : 'bankImport.candidates') }}</h3>
+        <p v-if="!statement.candidates.length">
+          {{ statement.camt
+            ? t(statement.extraction_complete ? 'bankImport.camt.noBookedEntries' : 'bankImport.camt.noExtractedEntries')
+            : t('bankImport.noCandidates') }}
+        </p>
         <div v-else class="import-list">
           <details
             v-for="candidate in statement.candidates"
@@ -368,37 +408,31 @@ onMounted(load)
             :data-candidate-id="candidate.id"
           >
             <summary>
-              {{ evidenceLocation(candidate.source_location) }} ·
+              {{ candidate.camt ? showValue(candidate.booking_date) : evidenceLocation(candidate.source_location) }} ·
               {{ showValue(candidate.amount) }}
+              <span v-if="candidate.camt?.currency && candidate.amount !== null">{{ candidate.camt.currency }}</span>
             </summary>
             <dl class="import-facts">
-              <div v-for="key in candidateFields" :key="key" :data-field="key">
+              <div v-for="key in candidate.camt ? camtCandidateFields : candidateFields" :key="key" :data-field="key">
                 <dt>{{ t(`bankImport.field.${key}`) }}</dt>
                 <dd>{{ showValue(candidate[key]) }}</dd>
               </div>
+              <div v-if="candidate.camt">
+                <dt>{{ t('bankImport.originalLocation') }}</dt>
+                <dd>{{ evidenceLocation(candidate.source_location) }}</dd>
+              </div>
             </dl>
-            <div v-if="candidate.date_observations.length" class="import-observations">
-              <n-table size="small">
-                <caption>{{ t('bankImport.dateObservations') }}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{{ t('bankImport.sourceLabel') }}</th>
-                    <th scope="col">{{ t('bankImport.rawValue') }}</th>
-                    <th scope="col">{{ t('bankImport.observedDate') }}</th>
-                    <th scope="col">{{ t('bankImport.dateMeaning') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(observation, dateIndex) in candidate.date_observations" :key="dateIndex">
-                    <td>{{ showValue(observation.source_label) }}</td>
-                    <td>{{ showValue(observation.raw_value) }}</td>
-                    <td>{{ showValue(observation.observed_date) }}</td>
-                    <td>{{ t(`bankImport.date.${observation.meaning}`) }}</td>
-                  </tr>
-                </tbody>
-              </n-table>
-            </div>
-            <p v-else class="import-form-feedback">{{ t('bankImport.noDateObservations') }}</p>
+            <BankImportDateObservations
+              :observations="candidate.date_observations"
+              :evidence-location="evidenceLocation"
+              :show-value="showValue"
+            />
+            <BankCamtEntryEvidence
+              v-if="candidate.camt"
+              :entry="candidate.camt"
+              :evidence-location="evidenceLocation"
+              :show-value="showValue"
+            />
             <n-button
               v-if="editable"
               size="small"
@@ -415,3 +449,10 @@ onMounted(load)
 </template>
 
 <style scoped src="./bankImport.css"></style>
+<style scoped>
+.import-statement-title {
+  font: inherit;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+</style>

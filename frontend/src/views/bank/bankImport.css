@@ -27,11 +27,6 @@
   font-size: 0.875rem;
   font-weight: 600;
 }
-.import-observations caption {
-  font-weight: 600;
-  margin-bottom: 0.25rem;
-  text-align: start;
-}
 .import-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
@@ -63,15 +58,6 @@
 .import-candidate summary {
   cursor: pointer;
   overflow-wrap: anywhere;
-}
-.import-observations {
-  overflow-x: auto;
-  margin-block: 0.75rem;
-}
-.import-observations td,
-.import-observations th {
-  overflow-wrap: anywhere;
-  min-width: 6rem;
 }
 .import-discard-actions {
   margin-top: 0.75rem;

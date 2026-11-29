@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<c:Document xmlns:c="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02">
+  <c:BkToCstmrStmt>
+    <c:GrpHdr>
+      <c:MsgId>HARBOR-FEB-EXPORT</c:MsgId>
+      <c:CreDtTm>2026-03-01T08:41:50Z</c:CreDtTm>
+      <c:MsgPgntn><c:PgNb>00001</c:PgNb><c:LastPgInd>1</c:LastPgInd></c:MsgPgntn>
+    </c:GrpHdr>
+    <c:Stmt>
+      <c:Id>HARBOR-FEB-A</c:Id><c:CreDtTm>2026-03-01T08:41:50Z</c:CreDtTm>
+      <c:FrToDt><c:FrDtTm>2026-02-01T00:00:00+01:00</c:FrDtTm><c:ToDtTm>2026-02-28T23:59:59+01:00</c:ToDtTm></c:FrToDt>
+      <c:Acct><c:Id><c:IBAN>NL74SIMU3141592653</c:IBAN></c:Id><c:Ccy>EUR</c:Ccy></c:Acct>
+      <c:Bal><c:Tp><c:CdOrPrtry><c:Cd>OPBD</c:Cd></c:CdOrPrtry></c:Tp><c:Amt Ccy="EUR">25.15</c:Amt><c:CdtDbtInd>DBIT</c:CdtDbtInd><c:Dt><c:Dt>2026-01-31</c:Dt></c:Dt></c:Bal>
+      <c:Bal><c:Tp><c:CdOrPrtry><c:Cd>CLBD</c:Cd></c:CdOrPrtry></c:Tp><c:Amt Ccy="EUR">30.45</c:Amt><c:CdtDbtInd>DBIT</c:CdtDbtInd><c:Dt><c:DtTm>2026-02-28T23:59:59+01:00</c:DtTm></c:Dt></c:Bal>
+      <c:TxsSummry><c:TtlNtries><c:NbOfNtries>2</c:NbOfNtries></c:TtlNtries></c:TxsSummry>
+      <c:Ntry>
+        <c:NtryRef>HARBOR-OUT-35</c:NtryRef>
+        <c:Amt Ccy="EUR">5.30</c:Amt><c:CdtDbtInd>DBIT</c:CdtDbtInd><c:Sts>BOOK</c:Sts>
+        <c:BookgDt><c:Dt>2026-02-02</c:Dt></c:BookgDt><c:ValDt><c:Dt>2026-02-01</c:Dt></c:ValDt>
+        <c:AcctSvcrRef>HARBOR-SERVICE-55</c:AcctSvcrRef>
+        <c:BkTxCd><c:Prtry><c:Cd>DEMO-CARD</c:Cd></c:Prtry></c:BkTxCd>
+        <c:NtryDtls>
+          <c:TxDtls>
+            <c:Refs><c:EndToEndId>HARBOR-FEB-ORDER</c:EndToEndId><c:TxId>HARBOR-CARD-31</c:TxId></c:Refs>
+            <c:AmtDtls><c:TxAmt><c:Amt Ccy="EUR">5.30</c:Amt></c:TxAmt></c:AmtDtls>
+            <c:RmtInf><c:Ustrd>Harbor bookstore</c:Ustrd><c:Ustrd>Fictional card receipt</c:Ustrd></c:RmtInf>
+            <c:RltdDts><c:TxDtTm>2026-01-31T23:55:19.321-03:00</c:TxDtTm></c:RltdDts>
+          </c:TxDtls>
+        </c:NtryDtls>
+      </c:Ntry>
+      <c:Ntry><c:Amt Ccy="EUR">30.00</c:Amt><c:CdtDbtInd>CRDT</c:CdtDbtInd><c:Sts>PDNG</c:Sts><c:BkTxCd><c:Prtry><c:Cd>DEMO-DEPOSIT</c:Cd></c:Prtry></c:BkTxCd></c:Ntry>
+    </c:Stmt>
+  </c:BkToCstmrStmt>
+</c:Document>

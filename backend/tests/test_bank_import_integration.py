@@ -492,7 +492,7 @@ async def test_upload_rejects_unsupported_empty_and_large_files(
         ("SYNTHETIC.PDF", b"%PDF-1.6\n% only signature for intake\n", "application/pdf", "PDF"),
     ],
 )
-async def test_supported_originals_are_retained_without_parsing(
+async def test_supported_originals_are_retained_when_no_candidates_are_available(
     db_client: AsyncClient,
     statement_storage: TestBankFileStorage,
     filename: str,
@@ -506,11 +506,16 @@ async def test_supported_originals_are_retained_without_parsing(
     item = response.json()["item"]
     assert item["file"]["format"] == format_name
     path = f"{IMPORTS}/{item['id']}"
-    assert (await db_client.get(f"{path}/preview")).json() == {
-        **item,
-        "diagnostics": [],
-        "statements": [],
-    }
+    preview = (await db_client.get(f"{path}/preview")).json()
+    assert preview["statements"] == []
+    if format_name == "CAMT":
+        assert item["status"] == "NEEDS_REVIEW" and item["review_version"] == 2
+        assert [issue["code"] for issue in preview["diagnostics"]] == [
+            "BANK_CAMT_UNSUPPORTED_VERSION"
+        ]
+    else:
+        assert item["status"] == "PENDING_EXTRACTION" and item["review_version"] == 1
+        assert preview == {**item, "diagnostics": [], "statements": []}
     assert (await db_client.get(f"{path}/original")).content == content
 
 

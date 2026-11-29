@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>LANTERN-APRIL</MsgId><CreDtTm>2026-05-01T09:00:00Z</CreDtTm></GrpHdr>
+    <Stmt>
+      <Id>LANTERN-PAGE-ONE</Id>
+      <StmtPgntn><PgNb>00001</PgNb><LastPgInd>0</LastPgInd></StmtPgntn>
+      <ElctrncSeqNb>0096</ElctrncSeqNb>
+      <FrToDt><FrDtTm>2026-04-01T00:00:00Z</FrDtTm><ToDtTm>2026-04-30T23:59:59Z</ToDtTm></FrToDt>
+      <Acct><Id><IBAN>NL74SIMU3141592653</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">15.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Dt><Dt>2026-03-28</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry><SubTp><Cd>INTM</Cd></SubTp></Tp><Amt Ccy="EUR">85.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-04-15</Dt></Dt></Bal>
+      <TxsSummry>
+        <TtlNtries><NbOfNtries>3</NbOfNtries></TtlNtries>
+        <TtlCdtNtries><NbOfNtries>1</NbOfNtries></TtlCdtNtries>
+        <TtlDbtNtries><NbOfNtries>2</NbOfNtries></TtlDbtNtries>
+      </TxsSummry>
+      <Ntry>
+        <NtryRef>LANTERN-STALL</NtryRef><Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-04-10</Dt></BookgDt><BkTxCd><Prtry><Cd>TEST</Cd></Prtry></BkTxCd>
+        <NtryDtls>
+          <Btch><MsgId>LANTERN-A</MsgId><PmtInfId>LANTERN-A-PAID</PmtInfId><NbOfTxs>2</NbOfTxs><TtlAmt Ccy="EUR">80.00</TtlAmt><CdtDbtInd>CRDT</CdtDbtInd></Btch>
+          <TxDtls><Refs><TxId>LANTERN-RIBBON</TxId></Refs><Amt Ccy="EUR">50.00</Amt></TxDtls>
+          <TxDtls><Refs><TxId>LANTERN-WIRE</TxId></Refs><Amt Ccy="EUR">30.00</Amt></TxDtls>
+        </NtryDtls>
+        <NtryDtls>
+          <Btch><MsgId>LANTERN-B</MsgId><PmtInfId>LANTERN-B-PAID</PmtInfId><NbOfTxs>1</NbOfTxs><TtlAmt Ccy="EUR">20.00</TtlAmt><CdtDbtInd>CRDT</CdtDbtInd></Btch>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+    <Stmt>
+      <Id>LANTERN-RESERVE</Id>
+      <StmtPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>
+      <ElctrncSeqNb>96</ElctrncSeqNb>
+      <FrToDt><FrDtTm>2026-04-01T00:00:00Z</FrDtTm><ToDtTm>2026-04-30T23:59:59Z</ToDtTm></FrToDt>
+      <Acct><Id><IBAN>NL68MOCK2718281828</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">22.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-04-01</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">22.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-04-30</Dt></Dt></Bal>
+    </Stmt>
+    <Stmt>
+      <Id>LANTERN-PAGE-TWO</Id>
+      <StmtPgntn><PgNb>2</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>
+      <ElctrncSeqNb>96</ElctrncSeqNb>
+      <Acct><Id><IBAN>NL74SIMU3141592653</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry><SubTp><Cd>INTM</Cd></SubTp></Tp><Amt Ccy="EUR">85.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-04-15</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">75.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-04-30</Dt></Dt></Bal>
+      <Ntry>
+        <NtryRef>LANTERN-SUPPLY</NtryRef><Amt Ccy="EUR">10.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-04-17</Dt></BookgDt><BkTxCd><Prtry><Cd>TEST</Cd></Prtry></BkTxCd>
+      </Ntry>
+      <Ntry>
+        <NtryRef>LANTERN-ZERO</NtryRef><Amt Ccy="EUR">0.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><Dt>2026-04-22</Dt></BookgDt><BkTxCd><Prtry><Cd>TEST</Cd></Prtry></BkTxCd>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

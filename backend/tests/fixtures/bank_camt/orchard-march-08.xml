@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr><MsgId>ORCHARD-MARCH-A</MsgId><CreDtTm>2026-04-01T06:30:00Z</CreDtTm></GrpHdr>
+    <Stmt>
+      <Id>ORCHARD-SETTLEMENT</Id>
+      <StmtPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>
+      <FrToDt><FrDtTm>2026-03-01T00:00:00Z</FrDtTm><ToDtTm>2026-03-31T23:59:59Z</ToDtTm></FrToDt>
+      <Acct><Id><IBAN>NL74SIMU3141592653</IBAN></Id><Ccy>EUR</Ccy></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">9.30</Amt><CdtDbtInd>DBIT</CdtDbtInd><Dt><Dt>2026-03-01</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">90.70</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-03-31</Dt></Dt></Bal>
+      <Ntry>
+        <NtryRef>ORCHARD-LOCKER-7</NtryRef>
+        <Amt Ccy="EUR">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><DtTm>2026-03-05T00:29:59+02:00</DtTm></BookgDt>
+        <ValDt><DtTm>2026-03-04T14:36:58Z</DtTm></ValDt>
+        <BkTxCd><Prtry><Cd>DEMO-BATCH</Cd></Prtry></BkTxCd>
+        <NtryDtls>
+          <Btch><PmtInfId>ORCHARD-RUN-WED</PmtInfId><NbOfTxs>2</NbOfTxs><TtlAmt Ccy="EUR">100.00</TtlAmt><CdtDbtInd>CRDT</CdtDbtInd></Btch>
+          <TxDtls>
+            <Refs><EndToEndId>ORCHARD-BOX-P</EndToEndId><TxId>ORCHARD-DETAIL-PLUM</TxId></Refs>
+            <Amt Ccy="EUR">60.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <RmtInf><Strd><CdtrRefInf><Ref>PLUM-05</Ref></CdtrRefInf></Strd></RmtInf>
+            <RltdDts><TxDtTm>2026-03-03T09:18:00+02:00</TxDtTm></RltdDts>
+          </TxDtls>
+          <TxDtls>
+            <Refs><TxId>ORCHARD-DETAIL-PEAR</TxId></Refs>
+            <Amt Ccy="EUR">40.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>
+            <RmtInf><Ustrd>Orchard pear crate</Ustrd></RmtInf>
+            <RltdDts><TxDtTm>2026-03-02T10:04:00+02:00</TxDtTm></RltdDts>
+          </TxDtls>
+        </NtryDtls>
+        <AddtlNtryInf>Orchard stall receipts</AddtlNtryInf>
+      </Ntry>
+    </Stmt>
+    <Stmt>
+      <Id>ORCHARD-RESERVE</Id>
+      <FrToDt><FrDtTm>2026-03-12T00:00:00Z</FrDtTm><ToDtTm>2026-03-17T23:59:59Z</ToDtTm></FrToDt>
+      <Acct><Id><IBAN>NL68MOCK2718281828</IBAN></Id></Acct>
+      <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">61.05</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-03-12</Dt></Dt></Bal>
+      <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">61.05</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-03-17</Dt></Dt></Bal>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

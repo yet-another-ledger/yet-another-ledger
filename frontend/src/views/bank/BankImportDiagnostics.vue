@@ -6,16 +6,26 @@ defineProps<{
   diagnostics: BankReviewDiagnostic[]
   evidenceLocation: (location: BankEvidenceLocation | null) => string
 }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
+
+function message(diagnostic: BankReviewDiagnostic): string {
+  const key = `bankImport.diagnostic.${diagnostic.code}`
+  if (diagnostic.code === 'BANK_CAMT_MISSING_FIELD') {
+    return diagnostic.missing_field
+      ? t(key, { field: t(`bankImport.field.${diagnostic.missing_field.field}`) })
+      : diagnostic.message
+  }
+  return te(key) ? t(key) : diagnostic.message
+}
 </script>
 
 <template>
   <section v-if="diagnostics.length" :aria-label="t('bankImport.diagnostics')">
     <strong>{{ t('bankImport.diagnostics') }}</strong>
     <ul>
-      <li v-for="(diagnostic, index) in diagnostics" :key="index">
+      <li v-for="(diagnostic, index) in diagnostics" :key="index" :data-diagnostic-code="diagnostic.code">
         <strong>{{ t(`bankImport.severity.${diagnostic.severity}`) }}</strong>
-        {{ diagnostic.message }}
+        {{ message(diagnostic) }}
         <code>{{ diagnostic.code }}</code>
         <span v-if="diagnostic.location"> · {{ evidenceLocation(diagnostic.location) }}</span>
       </li>

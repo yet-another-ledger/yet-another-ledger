@@ -41,6 +41,14 @@ type BankImportStatus = Literal[
     "PENDING_EXTRACTION", "NEEDS_REVIEW", "READY", "CONFIRMED", "DISCARDED"
 ]
 type BankReviewCompleteness = Literal["PENDING", "INCOMPLETE", "COMPLETE"]
+type BankCamtDetailAmountKind = Literal[
+    "DETAIL_AMOUNT",
+    "INSTRUCTED_AMOUNT",
+    "TRANSACTION_AMOUNT",
+    "COUNTER_VALUE_AMOUNT",
+    "ANNOUNCED_POSTING_AMOUNT",
+    "PROPRIETARY_AMOUNT",
+]
 
 
 class BankEvidenceLocation(BaseModel):
@@ -66,6 +74,172 @@ class BankDateObservation(BaseModel):
     raw_value: str
     meaning: Literal["BOOKING", "VALUE", "TRANSACTION", "UNKNOWN"]
     observed_date: date | None
+    source_location: BankEvidenceLocation | None = None
+
+
+class BankCamtReference(BaseModel):
+    kind: str
+    value: str
+    location: BankEvidenceLocation
+    proprietary_type: str | None = Field(
+        default=None, description="Bank-defined Tp for a Prtry reference."
+    )
+
+
+class BankCamtReportedAmountRead(BaseModel):
+    source_location: BankEvidenceLocation
+    amount: Decimal | None
+    currency: str | None
+    raw_value: str
+
+
+class BankCamtDetailAmountRead(BankCamtReportedAmountRead):
+    kind: BankCamtDetailAmountKind
+    proprietary_type: str | None = None
+
+
+class BankCamtRemittanceDocumentRead(BaseModel):
+    number: str
+    source_location: BankEvidenceLocation
+    type_fields: list[BankCamtReference] = Field(
+        description="Reported document type code or proprietary value, and issuer if supplied."
+    )
+
+
+class BankCamtTransactionDetail(BaseModel):
+    source_location: BankEvidenceLocation
+    amount: Decimal | None = Field(
+        description="Reported unsigned detail amount, for evidence only."
+    )
+    currency: str | None
+    amount_observations: list[BankCamtDetailAmountRead] = Field(
+        default_factory=list,
+        description="Parallel unsigned detail amounts in their own currencies.",
+    )
+    direction: Literal["CRDT", "DBIT"] | None
+    remittance: list[str]
+    remittance_documents: list[BankCamtRemittanceDocumentRead] = Field(
+        default_factory=list, description="Structured remittance document numbers in source order."
+    )
+    references: list[BankCamtReference]
+    date_observations: list[BankDateObservation]
+
+
+class BankCamtBatchRead(BaseModel):
+    source_location: BankEvidenceLocation
+    references: list[BankCamtReference]
+    transaction_count: int | None
+    raw_transaction_count: str | None = Field(
+        description="Original NbOfTxs text, including an empty string for a present empty node."
+    )
+    transaction_count_location: BankEvidenceLocation | None = Field(
+        default=None, description="Original NbOfTxs node when supplied."
+    )
+    amount: Decimal | None = Field(description="Reported unsigned batch amount, for evidence only.")
+    currency: str | None
+    direction: Literal["CRDT", "DBIT"] | None
+    reported_amount: BankCamtReportedAmountRead | None = Field(
+        default=None, description="Original unsigned batch total at Btch/TtlAmt."
+    )
+
+
+class BankCamtEntryDetailsRead(BaseModel):
+    source_location: BankEvidenceLocation
+    batch: BankCamtBatchRead | None
+    transaction_details: list[BankCamtTransactionDetail]
+
+
+class BankCamtExternalDetailsRead(BaseModel):
+    source_location: BankEvidenceLocation
+    message_fields: list[BankCamtReference] = Field(
+        description="Original AddtlInfInd message name and identification when supplied."
+    )
+
+
+class BankCamtEntryRead(BaseModel):
+    currency: str | None
+    direction: Literal["CRDT", "DBIT"] | None = None
+    reported_amount: BankCamtReportedAmountRead | None = Field(
+        default=None, description="Original Ntry/Amt, signed using the reported entry direction."
+    )
+    amount_observations: list[BankCamtDetailAmountRead] = Field(
+        default_factory=list, description="Parallel unsigned amounts in Ntry/AmtDtls."
+    )
+    references: list[BankCamtReference]
+    remittance: list[str]
+    external_details: BankCamtExternalDetailsRead | None = Field(
+        default=None,
+        description="Source evidence that transaction details are reported separately.",
+    )
+    transaction_details: list[BankCamtTransactionDetail] = Field(
+        description="Flat detail view. The parent candidate is the single booked entry."
+    )
+    entry_details: list[BankCamtEntryDetailsRead] = Field(
+        default_factory=list, description="Original NtryDtls blocks in source order."
+    )
+
+
+class BankCamtBoundaryRead(BaseModel):
+    source_location: BankEvidenceLocation
+    date_location: BankEvidenceLocation | None
+    raw_date: str | None
+    observed_date: date | None
+    amount: Decimal | None
+    currency: str | None
+
+
+class BankCamtBalanceObservation(BankCamtBoundaryRead):
+    code: str | None
+    subtype: str | None
+    proprietary_code: str | None = None
+    proprietary_subtype: str | None = None
+    direction: Literal["CRDT", "DBIT"] | None
+    raw_amount: str | None
+    date_observations: list[BankDateObservation]
+
+
+class BankCamtStatementPageRead(BaseModel):
+    source_location: BankEvidenceLocation
+    statement_reference: str | None
+    electronic_sequence_number: str | None
+    pagination_location: BankEvidenceLocation | None
+    page_number: int | None
+    last_page: bool | None
+    coverage_observations: list[BankDateObservation]
+
+
+class BankCamtEntryCountScopeRead(BaseModel):
+    source_location: BankEvidenceLocation
+    code_fields: list[BankCamtReference]
+    forecast_indicator: BankCamtReference | None
+    summary_date_location: BankEvidenceLocation | None
+    date_observations: list[BankDateObservation]
+
+
+class BankCamtEntryCountRead(BaseModel):
+    source_location: BankEvidenceLocation
+    kind: Literal["TOTAL", "CRDT", "DBIT"]
+    raw_value: str
+    reported_count: int | None
+    observed_count: int | None = Field(description="Null if the count cannot be established.")
+    transaction_code_scope: BankCamtEntryCountScopeRead | None = None
+
+
+class BankCamtStatementRead(BaseModel):
+    version: Literal["camt.053.001.02", "camt.053.001.08"]
+    statement_reference: str | None
+    account_iban: str | None = None
+    opening_boundary: BankCamtBoundaryRead | None
+    closing_boundary: BankCamtBoundaryRead | None
+    pages: list[BankCamtStatementPageRead] = Field(default_factory=list)
+    balance_observations: list[BankCamtBalanceObservation] = Field(default_factory=list)
+    entry_counts: list[BankCamtEntryCountRead] = Field(default_factory=list)
+    balance_check: Literal["MATCHED", "MISMATCH", "UNVERIFIED"] = Field(
+        description="Preview-only comparison of opening plus booked entries against closing."
+    )
+    booked_movement: Decimal | None = Field(
+        description="Sum of the booked candidates in this group, when their amounts are known."
+    )
 
 
 class BankMissingReviewField(BaseModel):
@@ -109,6 +283,7 @@ class BankCandidateRead(BaseModel):
     balance_after: Decimal | None
     description: str | None
     reference: str | None
+    camt: BankCamtEntryRead | None = None
 
 
 class BankStatementGroupRead(BaseModel):
@@ -128,6 +303,7 @@ class BankStatementGroupRead(BaseModel):
         default=None,
         description="All original material was extracted, even if review values are missing.",
     )
+    camt: BankCamtStatementRead | None = None
 
 
 class BankImportFileRead(BaseModel):
@@ -235,4 +411,4 @@ class BankImportUploadError(BaseModel):
 
 
 class BankImportRevisionError(BaseModel):
-    detail: Literal["BANK_IMPORT_COVERAGE_ORDER"]
+    detail: Literal["BANK_IMPORT_COVERAGE_ORDER", "BANK_CAMT_SOURCE_MISMATCH"]

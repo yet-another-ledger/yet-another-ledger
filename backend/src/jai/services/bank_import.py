@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -40,6 +41,7 @@ from jai.schemas.bank_import import (
     BankStatementGroupRead,
     BankStatementGroupRevision,
 )
+from jai.services import bank_camt
 from jai.services.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -81,6 +83,10 @@ class BankImportConflict(ValueError):
 
 
 class BankImportCoverageOrder(ValueError):
+    pass
+
+
+class BankCamtSourceMismatch(ValueError):
     pass
 
 
@@ -131,11 +137,16 @@ def _validate_upload(
     return filename, format_name, canonical_type
 
 
-async def _require_sources(session: AsyncSession, source_ids: set[UUID]) -> None:
-    if source_ids:
-        visible = await session.scalars(select(BankSource.id).where(BankSource.id.in_(source_ids)))
-        if set(visible) != source_ids:
-            raise BankImportNotFound("Bank source not found.")
+async def _require_sources(session: AsyncSession, source_ids: set[UUID]) -> dict[UUID, str]:
+    if not source_ids:
+        return {}
+    visible = await session.execute(
+        select(BankSource.id, BankSource.iban).where(BankSource.id.in_(source_ids))
+    )
+    sources = {source_id: iban for source_id, iban in visible.tuples()}
+    if sources.keys() != source_ids:
+        raise BankImportNotFound("Bank source not found.")
+    return sources
 
 
 def _records() -> Select[_Record]:
@@ -176,7 +187,7 @@ async def _record(session: AsyncSession, import_id: UUID) -> _Record:
     return record
 
 
-async def _lock_review(session: AsyncSession, import_id: UUID, expected_version: int) -> _Record:
+async def _lock_parent(session: AsyncSession, import_id: UUID) -> None:
     # All writers lock the same immutable parent before selecting the current
     # append-only version, so they never publish two successors of one review.
     locked = await session.scalar(
@@ -184,6 +195,10 @@ async def _lock_review(session: AsyncSession, import_id: UUID, expected_version:
     )
     if locked is None:
         raise BankImportNotFound("Bank import not found.")
+
+
+async def _lock_review(session: AsyncSession, import_id: UUID, expected_version: int) -> _Record:
+    await _lock_parent(session, import_id)
     record = await _record(session, import_id)
     revision = record[2]
     code: Literal["BANK_IMPORT_VERSION_CONFLICT", "BANK_IMPORT_NOT_EDITABLE"]
@@ -255,7 +270,10 @@ def _group_completeness(statement: BankStatementGroupRead) -> BankReviewComplete
 
 
 def _review_evidence(
-    diagnostics: list[BankReviewDiagnostic], statements: list[BankStatementGroupRead]
+    diagnostics: list[BankReviewDiagnostic],
+    statements: list[BankStatementGroupRead],
+    *,
+    extracting: bool = False,
 ) -> tuple[list[BankReviewDiagnostic], list[BankStatementGroupRead]]:
     groups = {statement.id: statement for statement in statements}
     candidates = {
@@ -277,12 +295,14 @@ def _review_evidence(
             ):
                 if target.candidate_id is not None:
                     row = candidates.get((target.statement_id, target.candidate_id))
-                    if row is not None and row.amount is not None:
-                        continue
+                    has_value = row is not None and row.amount is not None
                 else:
                     group = groups.get(target.statement_id)
-                    if group is not None and getattr(group, target.field) is not None:
-                        continue
+                    has_value = group is not None and getattr(group, target.field) is not None
+                if has_value:
+                    if extracting:
+                        raise ValueError("Extraction reported a missing field that has a value.")
+                    continue
             remaining.append(issue)
         return remaining
 
@@ -290,9 +310,10 @@ def _review_evidence(
     # missing-value diagnostic is active whenever its exact target is missing.
     reviewed = []
     for statement in statements:
-        current = statement.model_copy(
-            update={"diagnostics": active(statement.diagnostics, statement.id)}
-        )
+        issues = active(statement.diagnostics, statement.id)
+        if statement.camt is not None and statement.source_id is None:
+            issues.append(bank_camt.source_required(statement))
+        current = bank_camt.review_balances(statement.model_copy(update={"diagnostics": issues}))
         reviewed.append(current.model_copy(update={"completeness": _group_completeness(current)}))
     return active(diagnostics), reviewed
 
@@ -405,6 +426,44 @@ async def _compensate_upload(
         logger.warning("Could not complete bank statement intake compensation", exc_info=True)
 
 
+async def _publish_camt_upload(
+    session: AsyncSession, record: _Record, content: bytes
+) -> BankImportSummaryRead:
+    parsed = await asyncio.to_thread(bank_camt.extract, content)
+    ibans = {
+        group.id: group.camt.account_iban
+        for group in parsed.statements
+        if group.camt is not None and group.camt.account_iban is not None
+    }
+    source_by_iban: dict[str, UUID] = {}
+    if ibans:
+        sources = await session.execute(
+            select(BankSource.iban, BankSource.id).where(BankSource.iban.in_(set(ibans.values())))
+        )
+        source_by_iban = {iban: source_id for iban, source_id in sources.tuples()}
+    statements = [
+        statement.model_copy(update={"source_id": source_by_iban.get(ibans.get(statement.id, ""))})
+        for statement in parsed.statements
+    ]
+    selected = record[0].source_id
+    if (
+        selected is not None
+        and statements
+        and all(item.source_id != selected for item in statements)
+    ):
+        parsed.diagnostics.append(
+            BankReviewDiagnostic(
+                code="BANK_CAMT_SOURCE_SELECTION_MISMATCH",
+                severity="WARNING",
+                message="The upload source does not match a reported account IBAN in this file.",
+            )
+        )
+    preview = await _write_review(session, record, "EXTRACTION", parsed.diagnostics, statements)
+    return BankImportSummaryRead.model_validate(
+        preview.model_dump(include=set(BankImportSummaryRead.model_fields))
+    )
+
+
 async def upload_statement(
     session: AsyncSession,
     company_id: UUID,
@@ -438,9 +497,18 @@ async def upload_statement(
         if item is None:
             # A fresh SELECT sees the winning import, file and initial review together.
             result = await session.execute(_records().where(BankImport.sha256 == digest))
-            duplicate = BankImportUploadRead(item=_summary(result.tuples().one()), duplicate=True)
+            record = result.tuples().one()
+            summary = _summary(record)
+            if record[1].format == "CAMT" and record[2].status == "PENDING_EXTRACTION":
+                # Upgrade originals that were uploaded before CAMT extraction shipped.
+                await _lock_parent(session, record[0].id)
+                record = await _record(session, record[0].id)
+                if record[2].status == "PENDING_EXTRACTION":
+                    summary = await _publish_camt_upload(session, record, upload.content)
+                else:
+                    summary = _summary(record)
             await session.commit()
-            return duplicate
+            return BankImportUploadRead(item=summary, duplicate=True)
 
         # No committed import exists for this digest. The lock lets a retry
         # reclaim the same LocalStorage key if verification was unavailable.
@@ -466,9 +534,13 @@ async def upload_statement(
         review = await _append_review(
             session, item, 1, "UPLOAD", "PENDING_EXTRACTION", "PENDING", [], [], actor_id=actor_id
         )
-        response = BankImportUploadRead(item=_summary((item, file, review)), duplicate=False)
+        record = (item, file, review)
+        if format_name == "CAMT":
+            summary = await _publish_camt_upload(session, record, upload.content)
+        else:
+            summary = _summary(record)
         await session.commit()
-        return response
+        return BankImportUploadRead(item=summary, duplicate=False)
     except BaseException:
         await _compensate_upload(session, company_id, lock_key, storage, storage_key)
         raise
@@ -507,7 +579,7 @@ async def open_original(
         raise BankImportNotFound("Bank statement original not found.") from exc
 
 
-async def _save_review(
+async def _write_review(
     session: AsyncSession,
     record: _Record,
     operation: Literal["EXTRACTION", "OWNER_REVISION", "DISCARD"],
@@ -518,15 +590,9 @@ async def _save_review(
     reason: str | None = None,
 ) -> BankImportPreviewRead:
     item, file, current = record
-    active_diagnostics, reviewed_statements = _review_evidence(diagnostics, statements)
-    if operation == "EXTRACTION" and (
-        len(active_diagnostics) != len(diagnostics)
-        or any(
-            len(reviewed.diagnostics) != len(original.diagnostics)
-            for reviewed, original in zip(reviewed_statements, statements, strict=True)
-        )
-    ):
-        raise ValueError("Extraction reported a missing field that already has a value.")
+    active_diagnostics, reviewed_statements = _review_evidence(
+        diagnostics, statements, extracting=operation == "EXTRACTION"
+    )
 
     status: BankImportStatus
     completeness: BankReviewCompleteness
@@ -554,9 +620,7 @@ async def _save_review(
         actor_id=actor_id,
         reason=reason,
     )
-    preview = _preview((item, file, revision), active_diagnostics, reviewed_statements)
-    await session.commit()
-    return preview
+    return _preview((item, file, revision), active_diagnostics, reviewed_statements)
 
 
 async def save_extraction_result(
@@ -588,7 +652,9 @@ async def save_extraction_result(
             for group in statements
         ):
             raise ValueError("Extracted statements and candidates must have unique IDs.")
-        return await _save_review(session, record, "EXTRACTION", diagnostics, statements)
+        preview = await _write_review(session, record, "EXTRACTION", diagnostics, statements)
+        await session.commit()
+        return preview
     except BaseException:
         await session.rollback()
         raise
@@ -637,16 +703,19 @@ async def revise_import(
     statements = {
         statement.id: statement for statement in await _stored_statements(session, record)
     }
-    await _require_sources(
+    sources = await _require_sources(
         session, {change.source_id for change in body.statements if change.source_id}
     )
     for change in body.statements:
         statement = statements.get(change.id)
         if statement is None:
             raise BankImportNotFound("Bank statement group not found.")
+        if change.source_id is not None and statement.camt and statement.camt.account_iban:
+            if sources[change.source_id] != statement.camt.account_iban:
+                raise BankCamtSourceMismatch
         statements[change.id] = _updated_statement(statement, change)
 
-    return await _save_review(
+    preview = await _write_review(
         session,
         record,
         "OWNER_REVISION",
@@ -655,6 +724,8 @@ async def revise_import(
         actor_id=actor_id,
         reason=body.reason,
     )
+    await session.commit()
+    return preview
 
 
 async def discard_import(
@@ -666,7 +737,7 @@ async def discard_import(
 ) -> BankImportPreviewRead:
     await set_rls_company(session, company_id)
     record = await _lock_review(session, import_id, expected_version)
-    return await _save_review(
+    preview = await _write_review(
         session,
         record,
         "DISCARD",
@@ -674,3 +745,5 @@ async def discard_import(
         await _stored_statements(session, record),
         actor_id=actor_id,
     )
+    await session.commit()
+    return preview

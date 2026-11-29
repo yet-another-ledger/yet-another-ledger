@@ -4395,6 +4395,271 @@ export interface components {
             /** Detail */
             detail: string;
         };
+        /** BankCamtBalanceObservation */
+        BankCamtBalanceObservation: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            date_location: components["schemas"]["BankEvidenceLocation"] | null;
+            /** Raw Date */
+            raw_date: string | null;
+            /** Observed Date */
+            observed_date: string | null;
+            /** Amount */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+            /** Code */
+            code: string | null;
+            /** Subtype */
+            subtype: string | null;
+            /** Proprietary Code */
+            proprietary_code?: string | null;
+            /** Proprietary Subtype */
+            proprietary_subtype?: string | null;
+            /** Direction */
+            direction: ("CRDT" | "DBIT") | null;
+            /** Raw Amount */
+            raw_amount: string | null;
+            /** Date Observations */
+            date_observations: components["schemas"]["BankDateObservation"][];
+        };
+        /** BankCamtBatchRead */
+        BankCamtBatchRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /** References */
+            references: components["schemas"]["BankCamtReference"][];
+            /** Transaction Count */
+            transaction_count: number | null;
+            /**
+             * Raw Transaction Count
+             * @description Original NbOfTxs text, including an empty string for a present empty node.
+             */
+            raw_transaction_count: string | null;
+            /** @description Original NbOfTxs node when supplied. */
+            transaction_count_location?: components["schemas"]["BankEvidenceLocation"] | null;
+            /**
+             * Amount
+             * @description Reported unsigned batch amount, for evidence only.
+             */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+            /** Direction */
+            direction: ("CRDT" | "DBIT") | null;
+            /** @description Original unsigned batch total at Btch/TtlAmt. */
+            reported_amount?: components["schemas"]["BankCamtReportedAmountRead"] | null;
+        };
+        /** BankCamtBoundaryRead */
+        BankCamtBoundaryRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            date_location: components["schemas"]["BankEvidenceLocation"] | null;
+            /** Raw Date */
+            raw_date: string | null;
+            /** Observed Date */
+            observed_date: string | null;
+            /** Amount */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+        };
+        /** @enum {string} */
+        BankCamtDetailAmountKind: "DETAIL_AMOUNT" | "INSTRUCTED_AMOUNT" | "TRANSACTION_AMOUNT" | "COUNTER_VALUE_AMOUNT" | "ANNOUNCED_POSTING_AMOUNT" | "PROPRIETARY_AMOUNT";
+        /** BankCamtDetailAmountRead */
+        BankCamtDetailAmountRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /** Amount */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+            /** Raw Value */
+            raw_value: string;
+            kind: components["schemas"]["BankCamtDetailAmountKind"];
+            /** Proprietary Type */
+            proprietary_type?: string | null;
+        };
+        /** BankCamtEntryCountRead */
+        BankCamtEntryCountRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "TOTAL" | "CRDT" | "DBIT";
+            /** Raw Value */
+            raw_value: string;
+            /** Reported Count */
+            reported_count: number | null;
+            /**
+             * Observed Count
+             * @description Null if the count cannot be established.
+             */
+            observed_count: number | null;
+            transaction_code_scope?: components["schemas"]["BankCamtEntryCountScopeRead"] | null;
+        };
+        /** BankCamtEntryCountScopeRead */
+        BankCamtEntryCountScopeRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /** Code Fields */
+            code_fields: components["schemas"]["BankCamtReference"][];
+            forecast_indicator: components["schemas"]["BankCamtReference"] | null;
+            summary_date_location: components["schemas"]["BankEvidenceLocation"] | null;
+            /** Date Observations */
+            date_observations: components["schemas"]["BankDateObservation"][];
+        };
+        /** BankCamtEntryDetailsRead */
+        BankCamtEntryDetailsRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            batch: components["schemas"]["BankCamtBatchRead"] | null;
+            /** Transaction Details */
+            transaction_details: components["schemas"]["BankCamtTransactionDetail"][];
+        };
+        /** BankCamtEntryRead */
+        BankCamtEntryRead: {
+            /** Currency */
+            currency: string | null;
+            /** Direction */
+            direction?: ("CRDT" | "DBIT") | null;
+            /** @description Original Ntry/Amt, signed using the reported entry direction. */
+            reported_amount?: components["schemas"]["BankCamtReportedAmountRead"] | null;
+            /**
+             * Amount Observations
+             * @description Parallel unsigned amounts in Ntry/AmtDtls.
+             */
+            amount_observations?: components["schemas"]["BankCamtDetailAmountRead"][];
+            /** References */
+            references: components["schemas"]["BankCamtReference"][];
+            /** Remittance */
+            remittance: string[];
+            /** @description Source evidence that transaction details are reported separately. */
+            external_details?: components["schemas"]["BankCamtExternalDetailsRead"] | null;
+            /**
+             * Transaction Details
+             * @description Flat detail view. The parent candidate is the single booked entry.
+             */
+            transaction_details: components["schemas"]["BankCamtTransactionDetail"][];
+            /**
+             * Entry Details
+             * @description Original NtryDtls blocks in source order.
+             */
+            entry_details?: components["schemas"]["BankCamtEntryDetailsRead"][];
+        };
+        /** BankCamtExternalDetailsRead */
+        BankCamtExternalDetailsRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /**
+             * Message Fields
+             * @description Original AddtlInfInd message name and identification when supplied.
+             */
+            message_fields: components["schemas"]["BankCamtReference"][];
+        };
+        /** BankCamtReference */
+        BankCamtReference: {
+            /** Kind */
+            kind: string;
+            /** Value */
+            value: string;
+            location: components["schemas"]["BankEvidenceLocation"];
+            /**
+             * Proprietary Type
+             * @description Bank-defined Tp for a Prtry reference.
+             */
+            proprietary_type?: string | null;
+        };
+        /** BankCamtRemittanceDocumentRead */
+        BankCamtRemittanceDocumentRead: {
+            /** Number */
+            number: string;
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /**
+             * Type Fields
+             * @description Reported document type code or proprietary value, and issuer if supplied.
+             */
+            type_fields: components["schemas"]["BankCamtReference"][];
+        };
+        /** BankCamtReportedAmountRead */
+        BankCamtReportedAmountRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /** Amount */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+            /** Raw Value */
+            raw_value: string;
+        };
+        /** BankCamtStatementPageRead */
+        BankCamtStatementPageRead: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /** Statement Reference */
+            statement_reference: string | null;
+            /** Electronic Sequence Number */
+            electronic_sequence_number: string | null;
+            pagination_location: components["schemas"]["BankEvidenceLocation"] | null;
+            /** Page Number */
+            page_number: number | null;
+            /** Last Page */
+            last_page: boolean | null;
+            /** Coverage Observations */
+            coverage_observations: components["schemas"]["BankDateObservation"][];
+        };
+        /** BankCamtStatementRead */
+        BankCamtStatementRead: {
+            /**
+             * Version
+             * @enum {string}
+             */
+            version: "camt.053.001.02" | "camt.053.001.08";
+            /** Statement Reference */
+            statement_reference: string | null;
+            /** Account Iban */
+            account_iban?: string | null;
+            opening_boundary: components["schemas"]["BankCamtBoundaryRead"] | null;
+            closing_boundary: components["schemas"]["BankCamtBoundaryRead"] | null;
+            /** Pages */
+            pages?: components["schemas"]["BankCamtStatementPageRead"][];
+            /** Balance Observations */
+            balance_observations?: components["schemas"]["BankCamtBalanceObservation"][];
+            /** Entry Counts */
+            entry_counts?: components["schemas"]["BankCamtEntryCountRead"][];
+            /**
+             * Balance Check
+             * @description Preview-only comparison of opening plus booked entries against closing.
+             * @enum {string}
+             */
+            balance_check: "MATCHED" | "MISMATCH" | "UNVERIFIED";
+            /**
+             * Booked Movement
+             * @description Sum of the booked candidates in this group, when their amounts are known.
+             */
+            booked_movement: string | null;
+        };
+        /** BankCamtTransactionDetail */
+        BankCamtTransactionDetail: {
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            /**
+             * Amount
+             * @description Reported unsigned detail amount, for evidence only.
+             */
+            amount: string | null;
+            /** Currency */
+            currency: string | null;
+            /**
+             * Amount Observations
+             * @description Parallel unsigned detail amounts in their own currencies.
+             */
+            amount_observations?: components["schemas"]["BankCamtDetailAmountRead"][];
+            /** Direction */
+            direction: ("CRDT" | "DBIT") | null;
+            /** Remittance */
+            remittance: string[];
+            /**
+             * Remittance Documents
+             * @description Structured remittance document numbers in source order.
+             */
+            remittance_documents?: components["schemas"]["BankCamtRemittanceDocumentRead"][];
+            /** References */
+            references: components["schemas"]["BankCamtReference"][];
+            /** Date Observations */
+            date_observations: components["schemas"]["BankDateObservation"][];
+        };
         /** BankCandidateRead */
         BankCandidateRead: {
             /**
@@ -4421,6 +4686,7 @@ export interface components {
             description: string | null;
             /** Reference */
             reference: string | null;
+            camt?: components["schemas"]["BankCamtEntryRead"] | null;
         };
         /** BankCandidateRevision */
         BankCandidateRevision: {
@@ -4451,6 +4717,7 @@ export interface components {
             meaning: "BOOKING" | "VALUE" | "TRANSACTION" | "UNKNOWN";
             /** Observed Date */
             observed_date: string | null;
+            source_location?: components["schemas"]["BankEvidenceLocation"] | null;
         };
         /** BankEntryRead */
         BankEntryRead: {
@@ -4551,9 +4818,9 @@ export interface components {
         BankImportRevisionError: {
             /**
              * Detail
-             * @constant
+             * @enum {string}
              */
-            detail: "BANK_IMPORT_COVERAGE_ORDER";
+            detail: "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CAMT_SOURCE_MISMATCH";
         };
         /** BankImportRevisionRequest */
         BankImportRevisionRequest: {
@@ -4815,6 +5082,7 @@ export interface components {
              * @description All original material was extracted, even if review values are missing.
              */
             extraction_complete?: boolean | null;
+            camt?: components["schemas"]["BankCamtStatementRead"] | null;
         };
         /** BankStatementGroupRevision */
         BankStatementGroupRevision: {
