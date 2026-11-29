@@ -1,0 +1,346 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import { NSelect } from 'naive-ui'
+import en from '../../src/locales/en.json'
+import zh from '../../src/locales/zh.json'
+import BankLedger from '../../src/views/bank/BankLedger.vue'
+import type { components } from '../../src/api/schema'
+
+type Bank = components['schemas']
+type Source = Bank['BankSourceRead']
+
+const sourcesPath = '/api/v1/bank/sources'
+const entriesPath = '/api/v1/bank/entries'
+const first: Source = {
+  id: '11111111-1111-4111-8111-111111111111',
+  label: 'First account',
+  iban: 'NL69TEST0000000001',
+  currency: 'EUR',
+  replaces_source_id: null,
+  opening: null,
+}
+const second: Source = {
+  ...first,
+  id: '22222222-2222-4222-8222-222222222222',
+  label: 'Replacement account',
+  iban: 'NL42TEST0000000002',
+  replaces_source_id: first.id,
+}
+const confirmPath = `${sourcesPath}/${first.id}/opening/confirm`
+const fetchMock = vi.fn<typeof fetch>()
+let wrapper: VueWrapper | undefined
+
+function reply(path: string, method: string, data: object, status = 200) {
+  fetchMock.mockImplementationOnce(async (input, init) => {
+    expect(input).toBe(path)
+    expect(init?.method ?? 'GET').toBe(method)
+    return new Response(JSON.stringify(data), { status })
+  })
+}
+
+function savedOpening(source: Source, version: number, balance: string, date = '2026-01-01'): Source {
+  return { ...source, opening: { version, balance, opening_date: date, confirmed_at: '2026-11-29T12:00:00Z' } }
+}
+
+function ledgerSnapshot(sources: Source[]): Bank['BankLedgerRead'] {
+  return {
+    entries: [],
+    sources,
+    balances: sources.map(source => ({
+      source_id: source.id,
+      currency: source.currency,
+      balance: source.opening?.balance ?? null,
+      balance_as_of: source.opening?.opening_date ?? null,
+      verification_state: source.opening ? 'OPENING_CONFIRMED' : 'MISSING_OPENING',
+      coverage_start: null,
+      coverage_end: null,
+    })),
+  }
+}
+
+function reads(sources: Source[]) {
+  reply(entriesPath, 'GET', ledgerSnapshot(sources))
+}
+
+function setup(locale = 'en') {
+  wrapper = mount(BankLedger, {
+    attachTo: document.body,
+    global: { plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })] },
+  })
+  return wrapper
+}
+
+function postedBodies(path: string) {
+  return fetchMock.mock.calls
+    .filter(([url, options]) => url === path && options?.method === 'POST')
+    .map(([, options]) => JSON.parse(options?.body as string))
+}
+
+async function chooseReplacement(view: VueWrapper, source: Source) {
+  const input = view.get('#bank-replacement')
+  await input.trigger('click')
+  await input.setValue(source.iban)
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+}
+
+beforeEach(() => {
+  fetchMock.mockReset()
+  fetchMock.mockRejectedValue(new Error('Unexpected request'))
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  vi.unstubAllGlobals()
+})
+
+describe('Bank ledger account setup', () => {
+  it('registers the first account and distinguishes missing opening from empty entries', async () => {
+    reads([])
+    const view = setup()
+    await flushPromises()
+    expect(view.text()).toContain('No bank accounts yet')
+    expect(view.text()).toContain('No posted bank entries')
+    await view.get('#bank-add-account').trigger('click')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    expect(view.find('#bank-replacement').exists()).toBe(false)
+
+    await view.get('#bank-label').setValue(first.label)
+    await view.get('#bank-iban').setValue('nl69 test 0000 0000 01')
+    reply(sourcesPath, 'POST', first)
+    reads([first])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(sourcesPath)).toEqual([{
+      label: first.label,
+      iban: 'nl69 test 0000 0000 01',
+      replaces_source_id: null,
+    }])
+    expect(view.text()).toContain(first.iban)
+    expect(view.text()).toContain('Opening balance missing')
+    expect(view.text()).toContain('Unknown')
+    expect(view.text()).toContain('No posted bank entries')
+    expect(view.find('time').exists()).toBe(false)
+  })
+
+  it('registers a replacement while keeping the previous account and its dated balance visible', async () => {
+    const old = savedOpening(first, 1, '100.00')
+    reads([old])
+    const view = setup('zh')
+    await flushPromises()
+    await view.get('#bank-add-account').trigger('click')
+    await view.get('#bank-label').setValue(second.label)
+    await view.get('#bank-iban').setValue(second.iban)
+    const replacement = view.getComponent(NSelect)
+    expect(replacement.props('options')).toEqual([{ label: `${first.label} · ${first.iban}`, value: first.id }])
+    await chooseReplacement(view, first)
+
+    reply(sourcesPath, 'POST', second)
+    reads([old, second])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(sourcesPath)).toEqual([{
+      label: second.label,
+      iban: second.iban,
+      replaces_source_id: first.id,
+    }])
+    const previous = view.get(`[data-source-id="${first.id}"]`)
+    expect(previous.text()).toContain('EUR 100.00')
+    expect(previous.text()).toContain('期初已确认')
+    expect(previous.get('time').attributes('datetime')).toBe('2026-01-01')
+    const newer = view.get(`[data-source-id="${second.id}"]`)
+    expect(newer.text()).toContain(`替换 ${first.label} · ${first.iban}`)
+    expect(newer.text()).toContain('缺少期初余额')
+    expect(view.text()).toContain('暂无已入账的银行流水')
+  })
+
+  it('refreshes registered accounts after a replacement conflict and keeps the draft', async () => {
+    reads([first, second])
+    const view = setup()
+    await flushPromises()
+    await view.get('#bank-add-account').trigger('click')
+    await view.get('#bank-label').setValue('Unsaved account name')
+    await view.get('#bank-iban').setValue(second.iban)
+    const replacement = view.getComponent(NSelect)
+    await chooseReplacement(view, second)
+    const conflict: Bank['BankSourceConflictResponse'] = {
+      detail: { code: 'BANK_SOURCE_REPLACEMENT_CONFLICT' },
+    }
+    reply(sourcesPath, 'POST', conflict, 409)
+    const current = savedOpening(first, 1, '110.00')
+    reads([current, second])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(view.text()).toContain('already registered with a different replacement link')
+    expect(view.text()).toContain('EUR 110.00')
+    expect(view.get<HTMLInputElement>('#bank-label').element.value).toBe('Unsaved account name')
+    expect(view.get<HTMLInputElement>('#bank-iban').element.value).toBe(second.iban)
+    expect(replacement.props('value')).toBe(second.id)
+    expect(postedBodies(sourcesPath)).toHaveLength(1)
+  })
+})
+
+describe('Bank ledger opening confirmation', () => {
+  it('uses the same opening for the confirmed balance, revision form and submitted version', async () => {
+    const staleSources: Bank['BankSourceListRead'] = { items: [first] }
+    const zero = savedOpening(first, 1, '0.00')
+    fetchMock.mockImplementation(async (input, init) => {
+      expect(init?.method ?? 'GET').toBe('GET')
+      // The first opening was confirmed between these two server snapshots.
+      if (input === sourcesPath) return new Response(JSON.stringify(staleSources))
+      expect(input).toBe(entriesPath)
+      return new Response(JSON.stringify(ledgerSnapshot([zero])))
+    })
+
+    const view = setup()
+    await flushPromises()
+    expect(view.text()).toContain('EUR 0.00')
+    expect(view.text()).toContain('Opening confirmed')
+    expect(view.get('time').attributes('datetime')).toBe('2026-01-01')
+    const action = view.get(`#bank-opening-${first.id}`)
+    expect(action.text()).toBe('Revise opening')
+    await action.trigger('click')
+    expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-01')
+    expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('0.00')
+    await view.get('#bank-opening-balance').setValue('5.25')
+    await view.get('#bank-opening-reason').setValue('Corrected opening')
+    const revised = savedOpening(first, 2, '5.25')
+    reply(confirmPath, 'POST', revised)
+    reads([revised])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(confirmPath)).toEqual([{
+      expected_version: 1,
+      opening_date: '2026-01-01',
+      balance: '5.25',
+      reason: 'Corrected opening',
+    }])
+    expect(view.text()).toContain('EUR 5.25')
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([entriesPath, confirmPath, entriesPath])
+  })
+
+  it('shows an explicitly confirmed zero and revises it with a reason and raw signed amount', async () => {
+    reads([first])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    await view.get('#bank-opening-date').setValue('2026-01-01')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    await view.get('#bank-opening-balance').setValue('0.00')
+    const zero = savedOpening(first, 1, '0.00')
+    reply(confirmPath, 'POST', zero)
+    reads([zero])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(confirmPath)).toEqual([{
+      expected_version: 0,
+      opening_date: '2026-01-01',
+      balance: '0.00',
+    }])
+    expect(view.text()).toContain('EUR 0.00')
+    expect(view.text()).toContain('Opening confirmed')
+    expect(view.text()).toContain('No verified coverage')
+    expect(view.get('time').attributes('datetime')).toBe('2026-01-01')
+    expect(view.text()).toContain('No posted bank entries')
+    expect(view.text()).not.toContain('Opening balance missing')
+
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('0.00')
+    expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-01')
+    await view.get('#bank-opening-balance').setValue('-012.30')
+    await view.get('#bank-opening-reason').setValue('  ')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    await view.get('#bank-opening-reason').setValue('Corrected bank record')
+    const revised = savedOpening(first, 2, '-12.30')
+    reply(confirmPath, 'POST', revised)
+    reads([revised])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(confirmPath)[1]).toEqual({
+      expected_version: 1,
+      opening_date: '2026-01-01',
+      balance: '-012.30',
+      reason: 'Corrected bank record',
+    })
+    expect(view.text()).toContain('EUR -12.30')
+  })
+
+  it('preserves a stale first opening, refreshes persisted values and requires a revision reason before retry', async () => {
+    reads([first])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    await view.get('#bank-opening-date').setValue('2026-01-02')
+    await view.get('#bank-opening-balance').setValue('10.50')
+
+    const conflict: Bank['BankOpeningConflictResponse'] = {
+      detail: { code: 'BANK_OPENING_VERSION_CONFLICT', current_version: 1 },
+    }
+    reply(confirmPath, 'POST', conflict, 409)
+    reads([savedOpening(first, 1, '5.00')])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(view.text()).toContain('The saved opening changed')
+    expect(view.text()).toContain('The saved opening is EUR 5.00 as of 2026-01-01')
+    expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-02')
+    expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('10.50')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    await view.get('#bank-opening-reason').setValue('Corrected the opening date')
+    const corrected = savedOpening(first, 2, '10.50', '2026-01-02')
+    reply(confirmPath, 'POST', corrected)
+    reads([corrected])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(postedBodies(confirmPath)).toEqual([
+      { expected_version: 0, opening_date: '2026-01-02', balance: '10.50' },
+      { expected_version: 1, opening_date: '2026-01-02', balance: '10.50', reason: 'Corrected the opening date' },
+    ])
+    expect(view.text()).toContain('EUR 10.50')
+    expect(view.get('time').attributes('datetime')).toBe('2026-01-02')
+  })
+
+  it('prevents a stale revision retry after a failed refresh and preserves every input until refresh succeeds', async () => {
+    reads([savedOpening(first, 1, '5.00')])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    await view.get('#bank-opening-date').setValue('2026-01-02')
+    await view.get('#bank-opening-balance').setValue('10.50')
+    await view.get('#bank-opening-reason').setValue('Found the original statement')
+    const conflict: Bank['BankOpeningConflictResponse'] = {
+      detail: { code: 'BANK_OPENING_VERSION_CONFLICT', current_version: 2 },
+    }
+    reply(confirmPath, 'POST', conflict, 409)
+    reply(entriesPath, 'GET', { detail: 'Unavailable' }, 503)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(view.text()).toContain('Could not load the latest ledger')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    await view.get('form').trigger('submit')
+    expect(postedBodies(confirmPath)).toHaveLength(1)
+
+    reads([savedOpening(first, 2, '6.00')])
+    const retry = view.findAll('button').find(button => button.text() === 'Retry')
+    expect(retry).toBeDefined()
+    await retry!.trigger('click')
+    await flushPromises()
+
+    expect(view.text()).toContain('The saved opening is EUR 6.00 as of 2026-01-01')
+    expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-02')
+    expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('10.50')
+    expect(view.get<HTMLTextAreaElement>('#bank-opening-reason').element.value).toBe('Found the original statement')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+  })
+})

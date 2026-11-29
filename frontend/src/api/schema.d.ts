@@ -2196,6 +2196,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bank Sources */
+        get: operations["list_bank_sources_api_v1_bank_sources_get"];
+        put?: never;
+        /** Register Bank Source */
+        post: operations["register_bank_source_api_v1_bank_sources_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/sources/{source_id}/opening/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Bank Opening */
+        post: operations["confirm_bank_opening_api_v1_bank_sources__source_id__opening_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bank Entries */
+        get: operations["list_bank_entries_api_v1_bank_entries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/battery-assets/preview": {
         parameters: {
             query?: never;
@@ -4256,6 +4308,163 @@ export interface components {
             api_protocol?: "responses" | "chat_completions";
             /** Detail */
             detail: string;
+        };
+        /** BankEntryRead */
+        BankEntryRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Amount */
+            amount: string;
+        };
+        /** BankLedgerBalanceRead */
+        BankLedgerBalanceRead: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "EUR";
+            /** Balance */
+            balance: string | null;
+            /** Balance As Of */
+            balance_as_of: string | null;
+            /**
+             * Verification State
+             * @enum {string}
+             */
+            verification_state: "MISSING_OPENING" | "OPENING_CONFIRMED";
+            /** Coverage Start */
+            coverage_start: string | null;
+            /** Coverage End */
+            coverage_end: string | null;
+        };
+        /** BankLedgerRead */
+        BankLedgerRead: {
+            /** Entries */
+            entries: components["schemas"]["BankEntryRead"][];
+            /** Balances */
+            balances: components["schemas"]["BankLedgerBalanceRead"][];
+            /**
+             * Sources
+             * @description Accounts and current opening versions from the same read as balances.
+             */
+            sources: components["schemas"]["BankSourceRead"][];
+        };
+        /** BankOpeningConfirm */
+        BankOpeningConfirm: {
+            /**
+             * Expected Version
+             * @description Use 0 for the first opening.
+             */
+            expected_version: number;
+            /**
+             * Opening Date
+             * Format: date
+             */
+            opening_date: string;
+            /** @description EUR balance as a decimal string with up to 15 whole digits and two decimal places. */
+            balance: string;
+            /** @description Required for corrections. */
+            reason?: components["schemas"]["NonBlankText"] | null;
+        };
+        /** BankOpeningConflictDetail */
+        BankOpeningConflictDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "BANK_OPENING_VERSION_CONFLICT";
+            /** Current Version */
+            current_version: number;
+        };
+        /** BankOpeningConflictResponse */
+        BankOpeningConflictResponse: {
+            detail: components["schemas"]["BankOpeningConflictDetail"];
+        };
+        /** BankOpeningRead */
+        BankOpeningRead: {
+            /** Version */
+            version: number;
+            /**
+             * Opening Date
+             * Format: date
+             */
+            opening_date: string;
+            /** Balance */
+            balance: string;
+            /**
+             * Confirmed At
+             * Format: date-time
+             */
+            confirmed_at: string;
+        };
+        /** BankSourceConflictDetail */
+        BankSourceConflictDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "BANK_SOURCE_REPLACEMENT_CONFLICT";
+        };
+        /** BankSourceConflictResponse */
+        BankSourceConflictResponse: {
+            detail: components["schemas"]["BankSourceConflictDetail"];
+        };
+        /** BankSourceCreate */
+        BankSourceCreate: {
+            label: components["schemas"]["NonBlankText"];
+            /**
+             * Iban
+             * @description IBAN with valid checksum. Spaces and case are ignored.
+             */
+            iban: string;
+            /**
+             * Currency
+             * @default EUR
+             * @constant
+             */
+            currency?: "EUR";
+            /** Replaces Source Id */
+            replaces_source_id?: string | null;
+        };
+        /** BankSourceListRead */
+        BankSourceListRead: {
+            /** Items */
+            items: components["schemas"]["BankSourceRead"][];
+        };
+        /** BankSourceRead */
+        BankSourceRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /** Iban */
+            iban: string;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "EUR";
+            /** Replaces Source Id */
+            replaces_source_id: string | null;
+            opening: components["schemas"]["BankOpeningRead"] | null;
         };
         /** BatteryAnnualCalculateRequest */
         BatteryAnnualCalculateRequest: {
@@ -10199,6 +10408,7 @@ export interface components {
              */
             active?: boolean;
         };
+        NonBlankText: string;
         /**
          * NoteTemplateRead
          * @description Full note template returned by CRUD endpoints.
@@ -18344,6 +18554,143 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExternalSalesConflict"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_bank_sources_api_v1_bank_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankSourceListRead"];
+                };
+            };
+        };
+    };
+    register_bank_source_api_v1_bank_sources_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankSourceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankSourceRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankSourceConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_bank_opening_api_v1_bank_sources__source_id__opening_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankOpeningConfirm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankSourceRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOpeningConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_bank_entries_api_v1_bank_entries_get: {
+        parameters: {
+            query?: {
+                source_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankLedgerRead"];
                 };
             };
             /** @description Validation Error */

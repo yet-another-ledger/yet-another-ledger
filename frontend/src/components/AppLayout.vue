@@ -35,6 +35,7 @@ import {
   ReceiptOutline,
   AlbumsOutline,
   CashOutline,
+  BookOutline,
   BatteryChargingOutline,
   CalculatorOutline,
   WalletOutline,
@@ -75,6 +76,7 @@ const navOptions = computed<MenuOption[]>(() => [
   { label: t('nav.quotes'), key: 'quote-list', icon: renderIcon(ReceiptOutline) },
   { label: t('nav.estimates'), key: 'estimate-list', icon: renderIcon(CalculatorOutline) },
   { label: t('nav.payments'), key: 'payment-list', icon: renderIcon(WalletOutline) },
+  { label: t('nav.bankLedger'), key: 'bank-ledger', icon: renderIcon(BookOutline) },
   { label: t('nav.expenses'), key: 'expense-list', icon: renderIcon(CardOutline) },
   { label: t('nav.fixedAssets'), key: 'fixed-assets', icon: renderIcon(CubeOutline) },
   { label: t('nav.receiptInbox'), key: 'receipt-inbox', icon: renderIcon(AlbumsOutline) },
@@ -105,6 +107,7 @@ const activeKey = computed<string | null>(() => {
   if (typeof name === 'string' && name.startsWith('quote')) return 'quote-list'
   if (typeof name === 'string' && name.startsWith('estimate')) return 'estimate-list'
   if (typeof name === 'string' && name.startsWith('payment')) return 'payment-list'
+  if (name === 'bank-ledger') return 'bank-ledger'
   if (typeof name === 'string' && name.startsWith('recurring-expense')) return 'recurring-expense-list'
   if (typeof name === 'string' && name.startsWith('expense')) return 'expense-list'
   if (typeof name === 'string' && name.startsWith('fixed-asset')) return 'fixed-assets'
@@ -155,6 +158,7 @@ function handleNav(key: string) {
   else if (key === 'quote-list') void router.push('/quotes')
   else if (key === 'estimate-list') void router.push('/estimates')
   else if (key === 'payment-list') void router.push('/payments')
+  else if (key === 'bank-ledger') void router.push('/bank-ledger')
   else if (key === 'expense-list') void router.push({ path: '/expenses', query: { tab: 'purchase' } })
   else if (key === 'fixed-assets') void router.push('/fixed-assets')
   else if (key === 'receipt-inbox') void router.push('/receipt-inbox')

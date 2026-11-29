@@ -36,9 +36,10 @@ def test_m18_step2_follows_si4_with_one_unambiguous_head() -> None:
     assert scripts.get_revision("0057").down_revision == "0056"
     assert scripts.get_revision("0058").down_revision == "0057"
     assert scripts.get_revision("0061").down_revision == "0060"
-    assert scripts.get_heads() == ["0061"]
-    revisions = list(scripts.walk_revisions())
-    assert len(revisions) == len({revision.revision for revision in revisions})
+    revisions = list(scripts.walk_revisions(head="head"))
+    revision_ids = {revision.revision for revision in revisions}
+    assert "0061" in revision_ids
+    assert len(revisions) == len(revision_ids)
 
 
 @pytest.mark.integration

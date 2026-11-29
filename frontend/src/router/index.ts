@@ -167,6 +167,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true },
       },
       {
+        path: 'bank-ledger',
+        name: 'bank-ledger',
+        component: () => import('../views/bank/BankLedger.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
         path: 'expenses',
         name: 'expense-list',
         component: () => import('../views/expenses/ExpenseList.vue'),

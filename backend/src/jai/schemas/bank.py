@@ -1,0 +1,156 @@
+"""Contracts for company bank sources, confirmed openings and ledger reads."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+from jai.schemas.iban import normalize_iban
+
+_MAX_BANK_BALANCE = Decimal("999999999999999.99")
+
+
+def _validate_bank_amount(value: Decimal) -> Decimal:
+    if value.copy_abs() > _MAX_BANK_BALANCE:
+        raise ValueError("The balance exceeds the supported EUR range.")
+
+    # Check the original coefficient so the active Decimal context cannot
+    # round away a nonzero digit below the cent position.
+    _, digits, exponent = value.as_tuple()
+    if isinstance(exponent, int) and exponent < -2 and any(digits[exponent + 2 :]):
+        raise ValueError("The balance must be a whole number of cents.")
+    return value
+
+
+type BankAmountInput = Annotated[Decimal, AfterValidator(_validate_bank_amount)]
+
+
+def _reject_null_character(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Text cannot contain null characters.")
+    return value
+
+
+type NonBlankText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    AfterValidator(_reject_null_character),
+]
+
+
+class BankSourceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: NonBlankText
+    iban: Annotated[str, AfterValidator(normalize_iban)] = Field(
+        description="IBAN with valid checksum. Spaces and case are ignored."
+    )
+    currency: Literal["EUR"] = "EUR"
+    replaces_source_id: UUID | None = None
+
+
+class BankOpeningConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=0, strict=True, description="Use 0 for the first opening.")
+    opening_date: date
+    balance: BankAmountInput = Field(
+        description="EUR balance as a decimal string with up to 15 whole digits "
+        "and two decimal places."
+    )
+    reason: NonBlankText | None = Field(default=None, description="Required for corrections.")
+
+    @field_validator("opening_date", mode="before")
+    @classmethod
+    def require_date_string(cls, value: object) -> str:
+        if not isinstance(value, str) or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+            raise ValueError("Enter the opening date as YYYY-MM-DD.")
+        return value
+
+    @field_validator("balance", mode="before", json_schema_input_type=str)
+    @classmethod
+    def require_balance_string(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Enter the balance as a decimal string.")
+        return value
+
+    @model_validator(mode="after")
+    def require_revision_reason(self) -> Self:
+        if self.expected_version > 0 and self.reason is None:
+            raise ValueError("A reason is required to correct a confirmed opening.")
+        return self
+
+
+class BankOpeningRead(BaseModel):
+    version: int
+    opening_date: date
+    balance: Decimal
+    confirmed_at: datetime
+
+
+class BankSourceRead(BaseModel):
+    id: UUID
+    label: str
+    iban: str
+    currency: Literal["EUR"]
+    replaces_source_id: UUID | None
+    opening: BankOpeningRead | None
+
+
+class BankSourceListRead(BaseModel):
+    items: list[BankSourceRead]
+
+
+class BankLedgerBalanceRead(BaseModel):
+    source_id: UUID
+    currency: Literal["EUR"]
+    balance: Decimal | None
+    balance_as_of: date | None
+    verification_state: Literal["MISSING_OPENING", "OPENING_CONFIRMED"]
+    coverage_start: date | None
+    coverage_end: date | None
+
+
+class BankEntryRead(BaseModel):
+    id: UUID
+    source_id: UUID
+    booking_date: date | None
+    amount: Decimal
+
+
+class BankLedgerRead(BaseModel):
+    entries: list[BankEntryRead]
+    balances: list[BankLedgerBalanceRead]
+    sources: list[BankSourceRead] = Field(
+        description="Accounts and current opening versions from the same read as balances."
+    )
+
+
+class BankOpeningConflictDetail(BaseModel):
+    code: Literal["BANK_OPENING_VERSION_CONFLICT"]
+    current_version: int
+
+
+class BankOpeningConflictResponse(BaseModel):
+    detail: BankOpeningConflictDetail
+
+
+class BankSourceConflictDetail(BaseModel):
+    code: Literal["BANK_SOURCE_REPLACEMENT_CONFLICT"]
+
+
+class BankSourceConflictResponse(BaseModel):
+    detail: BankSourceConflictDetail
