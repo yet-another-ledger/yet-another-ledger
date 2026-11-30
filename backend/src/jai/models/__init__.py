@@ -9,6 +9,7 @@ from jai.models.bank_import import (  # noqa: F401
     BankImportFile,
     BankImportRevision,
     BankImportStatementRevision,
+    BankPdfPageAttempt,
 )
 from jai.models.battery import (  # noqa: F401
     BatteryAnnualConfirmation,

@@ -1158,10 +1158,10 @@ def test_0030_role_identifier_cannot_escape_grant_statement(
     assert _role_flags(admin_url)["current_user"] == admin_user
 
 
-def test_repeat_provisioning_preserves_agent_operation_append_only_grant(
+def test_repeat_provisioning_preserves_audit_table_grants(
     disposable_servers: list[_Postgres18],
 ) -> None:
-    """A pre-migration provision and post-0056 rerun keep their intended grants."""
+    """Fresh and repeated provisioning keep the audit tables' intended grants."""
     if not _docker_is_available():
         pytest.skip("requires a Docker daemon; CI integration runners must provide one")
 
@@ -1184,9 +1184,7 @@ def test_repeat_provisioning_preserves_agent_operation_append_only_grant(
         app_password=app_password,
     )
 
-    # The initial call must be safe while agent_operation is still absent.
-    _run_provision(
-        server,
+    provision_settings = dict(
         admin_user=admin_user,
         admin_password=admin_password,
         legacy_user="missing_legacy_role",
@@ -1196,11 +1194,15 @@ def test_repeat_provisioning_preserves_agent_operation_append_only_grant(
         app_user=app_user,
         app_password=app_password,
     )
+
+    # The initial call must be safe while the audit tables are still absent.
+    _run_provision(server, **provision_settings)
     assert server.psql(
-        "SELECT to_regclass('public.agent_operation') IS NOT NULL",
+        "SELECT to_regclass('public.agent_operation') IS NULL"
+        " AND to_regclass('public.bank_pdf_page_attempt') IS NULL",
         user=admin_user,
         password=admin_password,
-    ).strip() == "f"
+    ).strip() == "t"
 
     migration_env = _test_env(
         DATABASE_URL=migration_url,
@@ -1214,18 +1216,27 @@ def test_repeat_provisioning_preserves_agent_operation_append_only_grant(
         "can_update": True,
         "can_delete": False,
     }
-    assert _agent_operation_privilege_flags(runtime_url) == expected
+    def assert_audit_grants() -> None:
+        assert _agent_operation_privilege_flags(runtime_url) == expected
+        assert server.psql(
+            """
+            SELECT has_table_privilege(current_user, 'bank_pdf_page_attempt', 'SELECT')
+              AND has_table_privilege(current_user, 'bank_pdf_page_attempt', 'INSERT')
+              AND NOT has_table_privilege(current_user, 'bank_pdf_page_attempt', 'DELETE')
+              AND NOT has_table_privilege(current_user, 'bank_pdf_page_attempt', 'UPDATE')
+              AND array(
+                SELECT attname
+                FROM pg_attribute
+                WHERE attrelid = 'bank_pdf_page_attempt'::regclass AND attnum > 0
+                  AND has_column_privilege(current_user, attrelid, attnum, 'UPDATE')
+                ORDER BY attname
+              ) = ARRAY['finished_at', 'outcome']::name[]
+            """,
+            user=app_user,
+            password=app_password,
+        ).strip() == "t"
 
-    # This real script rerun used to restore DELETE via its all-tables grant.
-    _run_provision(
-        server,
-        admin_user=admin_user,
-        admin_password=admin_password,
-        legacy_user="missing_legacy_role",
-        legacy_password="unused",
-        migration_user=migration_user,
-        migration_password=migration_password,
-        app_user=app_user,
-        app_password=app_password,
-    )
-    assert _agent_operation_privilege_flags(runtime_url) == expected
+    assert_audit_grants()
+    for _ in range(2):
+        _run_provision(server, **provision_settings)
+        assert_audit_grants()

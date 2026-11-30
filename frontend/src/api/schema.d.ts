@@ -2300,6 +2300,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/imports/{import_id}/pdf/pages/{page_number}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Bank Pdf Page */
+        post: operations["retry_bank_pdf_page_api_v1_bank_imports__import_id__pdf_pages__page_number__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/imports/{import_id}/csv": {
         parameters: {
             query?: never;
@@ -4429,6 +4446,11 @@ export interface components {
              * @default
              */
             receipt_prompt?: string;
+            /**
+             * Bank Pdf Fallback Enabled
+             * @default false
+             */
+            bank_pdf_fallback_enabled?: boolean;
         };
         /**
          * AiSettingsUpdate
@@ -4456,6 +4478,8 @@ export interface components {
             model?: string | null;
             /** Receipt Prompt */
             receipt_prompt?: string | null;
+            /** Bank Pdf Fallback Enabled */
+            bank_pdf_fallback_enabled?: boolean | null;
         };
         /**
          * AiTestResult
@@ -4773,6 +4797,7 @@ export interface components {
             reference: string | null;
             camt?: components["schemas"]["BankCamtEntryRead"] | null;
             csv?: components["schemas"]["BankCsvCandidateRead"] | null;
+            pdf?: components["schemas"]["BankPdfCandidateRead"] | null;
         };
         /** BankCandidateRevision */
         BankCandidateRevision: {
@@ -5101,6 +5126,7 @@ export interface components {
             diagnostics: components["schemas"]["BankReviewDiagnostic"][];
             /** Statements */
             statements: components["schemas"]["BankStatementGroupRead"][];
+            pdf?: components["schemas"]["BankPdfPreviewRead"] | null;
         };
         /** BankImportRevisionError */
         BankImportRevisionError: {
@@ -5108,7 +5134,7 @@ export interface components {
              * Detail
              * @enum {string}
              */
-            detail: "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CAMT_SOURCE_MISMATCH" | "BANK_CSV_SOURCE_MISMATCH";
+            detail: "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CAMT_SOURCE_MISMATCH" | "BANK_CSV_SOURCE_MISMATCH" | "BANK_PDF_PAGE_NOT_SUGGESTED" | "BANK_PDF_SOURCE_MISMATCH";
         };
         /** BankImportRevisionRequest */
         BankImportRevisionRequest: {
@@ -5116,7 +5142,9 @@ export interface components {
             expected_review_version: number;
             reason: components["schemas"]["NonBlankText"];
             /** Statements */
-            statements: components["schemas"]["BankStatementGroupRevision"][];
+            statements?: components["schemas"]["BankStatementGroupRevision"][];
+            /** Accept Pdf Pages */
+            accept_pdf_pages?: number[];
         };
         /** @enum {string} */
         BankImportStatus: "PENDING_EXTRACTION" | "NEEDS_REVIEW" | "READY" | "CONFIRMED" | "DISCARDED";
@@ -5265,6 +5293,81 @@ export interface components {
              * Format: date-time
              */
             confirmed_at: string;
+        };
+        /** BankPdfCandidateRead */
+        BankPdfCandidateRead: {
+            /** Transaction Type */
+            transaction_type: string | null;
+            /** Money In */
+            money_in: string | null;
+            /** Money Out */
+            money_out: string | null;
+            /** Balance After */
+            balance_after: string | null;
+        };
+        /** BankPdfObservation */
+        BankPdfObservation: {
+            /** Source Label */
+            source_label: string;
+            /** Raw Value */
+            raw_value: string;
+            source_location: components["schemas"]["BankEvidenceLocation"];
+        };
+        /** BankPdfPageAttemptRead */
+        BankPdfPageAttemptRead: {
+            /** Review Version */
+            review_version: number;
+            /**
+             * Trigger
+             * @enum {string}
+             */
+            trigger: "AUTOMATIC" | "RETRY";
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Finished At */
+            finished_at: string | null;
+        };
+        /** @enum {string} */
+        BankPdfPageFailure: "FALLBACK_DISABLED" | "PROVIDER_UNAVAILABLE" | "TIMEOUT" | "PROVIDER_ERROR" | "INVALID_SUGGESTION" | "PAGE_UNREADABLE";
+        /** BankPdfPageRead */
+        BankPdfPageRead: {
+            /** Page Number */
+            page_number: number;
+            source_location: components["schemas"]["BankEvidenceLocation"];
+            status: components["schemas"]["BankPdfPageStatus"];
+            failure: components["schemas"]["BankPdfPageFailure"] | null;
+            /** Observations */
+            observations: components["schemas"]["BankPdfObservation"][];
+            /** Suggestions */
+            suggestions: components["schemas"]["BankCandidateRead"][];
+            attempt: components["schemas"]["BankPdfPageAttemptRead"] | null;
+        };
+        /** @enum {string} */
+        BankPdfPageStatus: "TEXT_EXTRACTED" | "SUMMARY_ONLY" | "EMPTY" | "PENDING" | "FAILED" | "SUGGESTED" | "REVIEWED";
+        /** BankPdfPreviewRead */
+        BankPdfPreviewRead: {
+            /** Total Pages */
+            total_pages: number;
+            /**
+             * Completed Pages
+             * @description Original pages fully extracted or reviewed.
+             */
+            completed_pages: number;
+            /** Summary Only */
+            summary_only: boolean;
+            /** Pages */
+            pages: components["schemas"]["BankPdfPageRead"][];
+        };
+        /** BankPdfRetryError */
+        BankPdfRetryError: {
+            /**
+             * Detail
+             * @enum {string}
+             */
+            detail: "BANK_PDF_PAGE_NOT_FOUND" | "BANK_PDF_PAGE_NOT_RETRYABLE";
         };
         /** @enum {string} */
         BankReviewCompleteness: "PENDING" | "INCOMPLETE" | "COMPLETE";
@@ -19766,6 +19869,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankCsvMappingRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_bank_pdf_page_api_v1_bank_imports__import_id__pdf_pages__page_number__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+                page_number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankImportVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankImportPreviewRead"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPdfRetryError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPdfRetryError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankImportConflictResponse"];
                 };
             };
             /** @description Validation Error */

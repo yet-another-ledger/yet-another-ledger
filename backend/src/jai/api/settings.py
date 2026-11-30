@@ -83,7 +83,12 @@ from jai.services.numbering import (
     validate_credit_template,
     validate_template,
 )
-from jai.services.settings import get_effective_setting, get_setting, set_setting
+from jai.services.settings import (
+    get_effective_setting,
+    get_setting,
+    lock_global_setting,
+    set_setting,
+)
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
@@ -783,6 +788,7 @@ def _ai_to_read_model(
         api_key_set=bool(cfg.api_key),
         model=cfg.model,
         receipt_prompt=cfg.receipt_prompt,
+        bank_pdf_fallback_enabled=cfg.bank_pdf_fallback_enabled,
     )
 
 
@@ -813,7 +819,7 @@ async def get_ai_settings(
 
     from jai.services.ai import _get_ai_config
 
-    return _ai_to_read_model(await _get_ai_config(session))
+    return _ai_to_read_model(await _get_ai_config(session, bypass_cache=True))
 
 
 @router.put(
@@ -837,12 +843,15 @@ async def update_ai_settings(
     """
     _owner_only(user)
 
-    # Resolve once, through the same cached typed setting used by workflow calls.
+    # Partial AI writes merge onto the latest committed row. Serialize the
+    # merge so a provider-only write cannot restore a prior fallback preference.
+    await lock_global_setting(session, SETTING_KEY_AI)
     existing = await get_setting(
         session,
         SETTING_KEY_AI,
         level=SettingLevel.GLOBAL,
         value_type=AiSettings,
+        bypass_cache=True,
     )
     from jai.services.ai import _resolve_ai_config
 

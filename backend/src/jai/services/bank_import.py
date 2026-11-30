@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Literal
 from uuid import UUID, uuid4
@@ -17,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from jai.db import set_rls_company
+from jai.db import get_session_maker, set_rls_company
 from jai.models.bank import BankSource
 from jai.models.bank_import import (
     BankCsvMappingRevision,
@@ -25,6 +27,7 @@ from jai.models.bank_import import (
     BankImportFile,
     BankImportRevision,
     BankImportStatementRevision,
+    BankPdfPageAttempt,
 )
 from jai.schemas.bank_import import (
     BankCandidateRead,
@@ -47,13 +50,19 @@ from jai.schemas.bank_import import (
     BankImportStatus,
     BankImportSummaryRead,
     BankImportUploadRead,
+    BankPdfPageAttemptRead,
+    BankPdfPageFailure,
+    BankPdfPageRead,
+    BankPdfPreviewRead,
     BankReviewCompleteness,
     BankReviewDiagnostic,
     BankStatementFormat,
     BankStatementGroupRead,
     BankStatementGroupRevision,
 )
-from jai.services import ai, bank_camt, bank_csv
+from jai.schemas.setting import SETTING_KEY_AI
+from jai.services import ai, bank_camt, bank_csv, bank_pdf
+from jai.services.settings import lock_global_setting
 from jai.services.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -71,6 +80,16 @@ _UPLOAD_TYPES: dict[str, tuple[BankStatementFormat, str, frozenset[str]]] = {
 _DIAGNOSTICS = TypeAdapter(list[BankReviewDiagnostic])
 _IMPORT_STATUS: TypeAdapter[BankImportStatus] = TypeAdapter(BankImportStatus)
 _COMPLETENESS: TypeAdapter[BankReviewCompleteness] = TypeAdapter(BankReviewCompleteness)
+_PDF_ATTEMPT_LEASE = timedelta(minutes=3)
+_PDF_MANUAL_RETRY_POLL_SECONDS = 0.25
+_PDF_RETRYABLE = {"PENDING", "FAILED", "SUGGESTED"}
+_PDF_CONTEXT_FIELDS = {
+    "account_identifier", "currency", "coverage_start", "coverage_end",
+    "opening_balance", "closing_balance",
+}
+_PDF_REVIEWED_CONTEXT = "reviewed_context_fields"
+_PDF_UPLOAD_SCANS = "upload_scanned_pages"
+_PDF_SOURCE_MISMATCH = "BANK_PDF_REPORTED_SOURCE_MISMATCH"
 
 type _Record = tuple[BankImport, BankImportFile, BankImportRevision]
 type _UploadError = Literal[
@@ -80,6 +99,10 @@ type _Operation = Literal["UPLOAD", "EXTRACTION", "OWNER_REVISION", "DISCARD"]
 
 
 class BankImportNotFound(LookupError):
+    pass
+
+
+class _PdfAttemptSuperseded(Exception):
     pass
 
 
@@ -114,6 +137,19 @@ class BankCsvConflict(ValueError):
 class BankCsvReviewError(ValueError):
     def __init__(self, detail: BankCsvErrorDetail) -> None:
         self.detail = detail
+
+
+class BankPdfPageError(ValueError):
+    def __init__(
+        self,
+        code: Literal[
+            "BANK_PDF_PAGE_NOT_FOUND", "BANK_PDF_PAGE_NOT_RETRYABLE", "BANK_PDF_PAGE_NOT_SUGGESTED",
+            "BANK_PDF_SOURCE_MISMATCH",
+        ],
+        status_code: int,
+    ) -> None:
+        self.code = code
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -351,14 +387,25 @@ def _review_evidence(
 
 
 async def _stored_statements(
-    session: AsyncSession, record: _Record
+    session: AsyncSession, record: _Record, *, original_pdf: bool = False
 ) -> list[BankStatementGroupRead]:
     _, _, review = record
+    # The first statement snapshot retains the printed fields before any edits.
+    version = (
+        select(BankImportStatementRevision.version)
+        .where(BankImportStatementRevision.import_id == review.import_id)
+        .order_by(BankImportStatementRevision.version)
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+        if original_pdf
+        else review.version
+    )
     rows = await session.scalars(
         select(BankImportStatementRevision)
         .where(
             BankImportStatementRevision.import_id == review.import_id,
-            BankImportStatementRevision.version == review.version,
+            BankImportStatementRevision.version == version,
         )
         .order_by(BankImportStatementRevision.position)
     )
@@ -383,7 +430,26 @@ def _preview(
         **_summary(record).model_dump(),
         diagnostics=diagnostics,
         statements=statements,
+        pdf=_stored_pdf(record[2]),
     )
+
+
+def _stored_pdf(review: BankImportRevision) -> BankPdfPreviewRead | None:
+    return BankPdfPreviewRead.model_validate(review.pdf_preview) if review.pdf_preview else None
+
+
+def _pdf_reviewed_context(review: BankImportRevision) -> set[str]:
+    payload = (review.pdf_preview or {}).get(_PDF_REVIEWED_CONTEXT)
+    if not isinstance(payload, list):
+        return set()
+    return {field for field in payload if isinstance(field, str)}
+
+
+def _pdf_upload_scans(review: BankImportRevision) -> frozenset[int]:
+    payload = (review.pdf_preview or {}).get(_PDF_UPLOAD_SCANS)
+    if not isinstance(payload, list):
+        return frozenset()
+    return frozenset(page for page in payload if type(page) is int)
 
 
 async def _append_review(
@@ -398,7 +464,17 @@ async def _append_review(
     *,
     actor_id: UUID | None = None,
     reason: str | None = None,
+    pdf: BankPdfPreviewRead | None = None,
+    pdf_reviewed_context: set[str] | None = None,
+    pdf_upload_scans: frozenset[int] = frozenset(),
 ) -> BankImportRevision:
+    pdf_data = pdf.model_dump(mode="json") if pdf is not None else None
+    if pdf_data is not None and pdf_reviewed_context:
+        # Persist explicit edits (including a cleared field) beside the PDF
+        # snapshot. The public preview only exposes its declared fields.
+        pdf_data[_PDF_REVIEWED_CONTEXT] = sorted(pdf_reviewed_context)
+    if pdf_data is not None and pdf_upload_scans:
+        pdf_data[_PDF_UPLOAD_SCANS] = sorted(pdf_upload_scans)
     review = BankImportRevision(
         company_id=item.company_id,
         import_id=item.id,
@@ -408,6 +484,7 @@ async def _append_review(
         status=status,
         completeness=completeness,
         diagnostics=[diagnostic.model_dump(mode="json") for diagnostic in diagnostics],
+        pdf_preview=pdf_data,
         actor_id=actor_id,
         reason=reason,
     )
@@ -496,6 +573,51 @@ async def _publish_camt_upload(
     )
 
 
+async def _publish_pdf_upload(
+    session: AsyncSession, record: _Record, content: bytes
+) -> BankImportPreviewRead:
+    parsed = await asyncio.to_thread(bank_pdf.extract, content)
+    parsed = await bank_pdf.inspect_scans(content, parsed)
+    pdf = parsed.preview
+    if _has_pending_pdf(pdf) and not (
+        await ai._get_ai_config(session, bypass_cache=True)
+    ).bank_pdf_fallback_enabled:
+        pdf = bank_pdf.progress(
+            [
+                page.model_copy(update={"status": "FAILED", "failure": "FALLBACK_DISABLED"})
+                if page.status == "PENDING"
+                else page
+                for page in pdf.pages
+            ],
+            has_rows=any(statement.candidates for statement in parsed.statements),
+        )
+    statements = []
+    for statement in parsed.statements:
+        if iban := bank_pdf.reported_iban(statement.account_identifier):
+            source_id = await session.scalar(
+                select(BankSource.id).where(BankSource.iban == iban)
+            )
+            if record[0].source_id is not None and record[0].source_id != source_id:
+                parsed.diagnostics.append(
+                    BankReviewDiagnostic(
+                        code="BANK_PDF_SOURCE_SELECTION_MISMATCH",
+                        severity="WARNING",
+                        message="The upload source does not match the account reported in the PDF.",
+                    )
+                )
+        else:
+            source_id = record[0].source_id
+        statements.append(statement.model_copy(update={"source_id": source_id}))
+    return await _write_review(
+        session, record, "EXTRACTION", parsed.diagnostics, statements, pdf=pdf,
+        pdf_upload_scans=parsed.scanned_pages,
+    )
+
+
+def _has_pending_pdf(pdf: BankPdfPreviewRead | None) -> bool:
+    return pdf is not None and any(page.status == "PENDING" for page in pdf.pages)
+
+
 async def upload_statement(
     session: AsyncSession,
     company_id: UUID,
@@ -504,7 +626,7 @@ async def upload_statement(
     upload: BankStatementUpload,
     max_bytes: int,
     storage: Storage,
-) -> BankImportUploadRead:
+) -> tuple[BankImportUploadRead, bool]:
     filename, format_name, content_type = _validate_upload(upload, max_bytes)
     digest = hashlib.sha256(upload.content).hexdigest()
     lock_key = f"{_NAMESPACE}:{company_id}:{digest}"
@@ -531,16 +653,25 @@ async def upload_statement(
             result = await session.execute(_records().where(BankImport.sha256 == digest))
             record = result.tuples().one()
             summary = _summary(record)
-            if record[1].format == "CAMT" and record[2].status == "PENDING_EXTRACTION":
-                # Upgrade originals that were uploaded before CAMT extraction shipped.
+            pdf = _stored_pdf(record[2])
+            if record[1].format in {"CAMT", "PDF"} and record[2].status == "PENDING_EXTRACTION":
+                # Upgrade originals that were uploaded before format extraction shipped.
                 await _lock_parent(session, record[0].id)
                 record = await _record(session, record[0].id)
                 if record[2].status == "PENDING_EXTRACTION":
-                    summary = await _publish_camt_upload(session, record, upload.content)
+                    if record[1].format == "CAMT":
+                        summary = await _publish_camt_upload(session, record, upload.content)
+                    else:
+                        preview = await _publish_pdf_upload(session, record, upload.content)
+                        summary = BankImportSummaryRead.model_validate(preview.model_dump())
+                        pdf = preview.pdf
                 else:
                     summary = _summary(record)
+                    pdf = _stored_pdf(record[2])
             await session.commit()
-            return BankImportUploadRead(item=summary, duplicate=True)
+            return BankImportUploadRead(item=summary, duplicate=True), (
+                summary.status == "NEEDS_REVIEW" and _has_pending_pdf(pdf)
+            )
 
         # No committed import exists for this digest. The lock lets a retry
         # reclaim the same LocalStorage key if verification was unavailable.
@@ -567,12 +698,17 @@ async def upload_statement(
             session, item, 1, "UPLOAD", "PENDING_EXTRACTION", "PENDING", [], [], actor_id=actor_id
         )
         record = (item, file, review)
+        pdf = None
         if format_name == "CAMT":
             summary = await _publish_camt_upload(session, record, upload.content)
+        elif format_name == "PDF":
+            preview = await _publish_pdf_upload(session, record, upload.content)
+            summary = BankImportSummaryRead.model_validate(preview.model_dump())
+            pdf = preview.pdf
         else:
             summary = _summary(record)
         await session.commit()
-        return BankImportUploadRead(item=summary, duplicate=False)
+        return BankImportUploadRead(item=summary, duplicate=False), _has_pending_pdf(pdf)
     except BaseException:
         await _compensate_upload(session, company_id, lock_key, storage, storage_key)
         raise
@@ -585,10 +721,24 @@ async def list_imports(session: AsyncSession, company_id: UUID) -> BankImportLis
 
 
 async def get_preview(
-    session: AsyncSession, company_id: UUID, import_id: UUID
-) -> BankImportPreviewRead:
+    session: AsyncSession,
+    company_id: UUID,
+    import_id: UUID,
+    storage: Storage,
+) -> tuple[BankImportPreviewRead, bool]:
     await set_rls_company(session, company_id)
     record = await _record(session, import_id)
+    if record[1].format == "PDF" and record[2].status == "PENDING_EXTRACTION":
+        await _lock_parent(session, import_id)
+        record = await _record(session, import_id)
+        if record[2].status == "PENDING_EXTRACTION":
+            preview = await _publish_pdf_upload(session, record, _open_file(record[1], storage))
+            await session.commit()
+            return preview, _has_pending_pdf(preview.pdf)
+    return await _read_preview(session, record), False
+
+
+async def _read_preview(session: AsyncSession, record: _Record) -> BankImportPreviewRead:
     # Statement snapshots are immutable, so the version from the first query
     # remains a consistent preview even if a new review commits before this read.
     diagnostics, statements = _review_evidence(
@@ -596,6 +746,8 @@ async def get_preview(
         await _stored_statements(session, record),
     )
     preview = _preview(record, diagnostics, statements)
+    if preview.pdf is not None and preview.status not in {"DISCARDED", "CONFIRMED"}:
+        preview.pdf.pages = await _pdf_pages_during_retry(session, record, preview.pdf)
     if preview.status in {"READY", "NEEDS_REVIEW"} and any(group.csv for group in statements):
         status, completeness = _review_state(diagnostics, statements)
         return preview.model_copy(update={"status": status, "completeness": completeness})
@@ -628,8 +780,24 @@ async def _write_review(
     *,
     actor_id: UUID | None = None,
     reason: str | None = None,
+    pdf: BankPdfPreviewRead | None = None,
+    pdf_context_edits: set[str] | None = None,
+    pdf_upload_scans: frozenset[int] = frozenset(),
 ) -> BankImportPreviewRead:
     item, file, current = record
+    reviewed_fields = _pdf_reviewed_context(current) | (pdf_context_edits or set())
+    if pdf is not None:
+        # When any writer advances the generation, other in-flight retries
+        # become stale. Persist the hidden state so their old suggestions
+        # cannot reappear when the new generation has no live attempt yet.
+        pdf = bank_pdf.progress(
+            await _pdf_pages_during_retry(session, record, pdf, advancing=True),
+            has_rows=any(statement.candidates for statement in statements),
+        )
+        statements = [
+            bank_pdf.review_pages(pdf, statement, reviewed_fields=reviewed_fields)
+            for statement in statements
+        ]
     active_diagnostics, reviewed_statements = _review_evidence(
         diagnostics, statements, extracting=operation == "EXTRACTION"
     )
@@ -651,6 +819,9 @@ async def _write_review(
         statements,
         actor_id=actor_id,
         reason=reason,
+        pdf=pdf,
+        pdf_reviewed_context=reviewed_fields,
+        pdf_upload_scans=_pdf_upload_scans(current) | pdf_upload_scans,
     )
     return _preview((item, file, revision), active_diagnostics, reviewed_statements)
 
@@ -665,6 +836,416 @@ def _review_state(
     ):
         return "READY", "COMPLETE"
     return "NEEDS_REVIEW", "INCOMPLETE"
+
+
+def _active_pdf_attempts(record: _Record) -> Select[tuple[BankPdfPageAttempt]]:
+    return select(BankPdfPageAttempt).where(
+        BankPdfPageAttempt.import_id == record[0].id,
+        BankPdfPageAttempt.review_version == record[2].version,
+        BankPdfPageAttempt.finished_at.is_(None),
+    )
+
+
+def _pdf_attempt_read(attempt: BankPdfPageAttempt) -> BankPdfPageAttemptRead:
+    return BankPdfPageAttemptRead.model_validate(
+        attempt,
+        from_attributes=True,
+    )
+
+
+async def _pdf_pages_during_retry(
+    session: AsyncSession, record: _Record, pdf: BankPdfPreviewRead, *, advancing: bool = False
+) -> list[BankPdfPageRead]:
+    active = await session.scalars(_active_pdf_attempts(record))
+    by_page = {}
+    for attempt in active:
+        by_page[attempt.page_number] = None if advancing else _pdf_attempt_read(attempt)
+        if advancing:
+            attempt.finished_at = datetime.now(UTC)
+            attempt.outcome = "STALE"
+    return [
+        page.model_copy(update={
+            "status": "PENDING",
+            "failure": None,
+            "suggestions": [],
+            "attempt": by_page[page.page_number],
+        })
+        if page.page_number in by_page
+        else page
+        for page in pdf.pages
+    ]
+
+
+def _pdf_page(record: _Record, page_number: int) -> tuple[BankPdfPreviewRead, BankPdfPageRead]:
+    pdf = _stored_pdf(record[2])
+    if pdf is None or page_number > pdf.total_pages:
+        raise BankPdfPageError("BANK_PDF_PAGE_NOT_FOUND", 404)
+    return pdf, pdf.pages[page_number - 1]
+
+
+def _replace_pdf_page(pdf: BankPdfPreviewRead, page: BankPdfPageRead) -> BankPdfPreviewRead:
+    pages = list(pdf.pages)
+    pages[page.page_number - 1] = page
+    return pdf.model_copy(update={"pages": pages})
+
+
+async def _refresh_pdf_context(
+    session: AsyncSession,
+    review: BankImportRevision,
+    before: BankPdfPreviewRead,
+    after: BankPdfPreviewRead,
+    statement: BankStatementGroupRead,
+) -> BankStatementGroupRead:
+    previous = bank_pdf.reported_statement(before.pages, [])
+    reported = bank_pdf.reported_statement(after.pages, [])
+    reviewed = _pdf_reviewed_context(review)
+    additions = {
+        field: value
+        for field in _PDF_CONTEXT_FIELDS - reviewed
+        if (value := getattr(reported, field)) is not None
+        and getattr(previous, field) is None
+        and (
+            getattr(statement, field) is None
+            or field == "currency" and bank_pdf.reported_currency(statement.currency) is None
+        )
+    }
+    diagnostics = [
+        item for item in statement.diagnostics if not item.code.startswith("BANK_PDF_REPORTED_")
+    ]
+    if iban := bank_pdf.reported_iban(reported.account_identifier):
+        source_id = await session.scalar(select(BankSource.id).where(BankSource.iban == iban))
+        if (
+            statement.source_id is None
+            and "source_id" not in reviewed
+            and bank_pdf.reported_iban(previous.account_identifier) is None
+        ):
+            additions["source_id"] = source_id
+        elif statement.source_id is not None and statement.source_id != source_id:
+            diagnostics.append(bank_pdf.issue(
+                _PDF_SOURCE_MISMATCH,
+                "The reviewed source differs from the IBAN reported in the PDF.",
+            ))
+    return statement.model_copy(update={**additions, "diagnostics": diagnostics})
+
+
+async def _publish_pdf_page(
+    session: AsyncSession,
+    record: _Record,
+    pdf: BankPdfPreviewRead,
+    page: BankPdfPageRead,
+    actor_id: UUID,
+) -> BankImportPreviewRead:
+    statements = await _stored_statements(session, record)
+    updated = _replace_pdf_page(pdf, page)
+    previous = pdf.pages[page.page_number - 1]
+    if page.observations != previous.observations:
+        originals = {
+            statement.id: statement.candidates
+            for statement in await _stored_statements(session, record, original_pdf=True)
+        }
+        for index, statement in enumerate(statements):
+            pages, candidates = bank_pdf.guard_annual_continuations(
+                updated.pages, statement.candidates, original_candidates=originals[statement.id],
+            )
+            updated = updated.model_copy(update={"pages": pages})
+            statements[index] = await _refresh_pdf_context(
+                session, record[2], pdf, updated,
+                statement.model_copy(update={"candidates": candidates}),
+            )
+    preview = await _write_review(
+        session,
+        record,
+        "EXTRACTION",
+        _DIAGNOSTICS.validate_python(record[2].diagnostics),
+        statements,
+        actor_id=actor_id,
+        pdf=updated,
+    )
+    await session.commit()
+    return preview
+
+
+async def _active_printed_pdf_rows(
+    session: AsyncSession, record: _Record, statements: Sequence[BankStatementGroupRead],
+) -> list[BankCandidateRead]:
+    current = {row.id for statement in statements for row in statement.candidates}
+    return [
+        row
+        for statement in await _stored_statements(session, record, original_pdf=True)
+        for row in statement.candidates
+        if row.id in current
+    ]
+
+
+async def retry_pdf_page(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    import_id: UUID,
+    page_number: int,
+    expected_version: int,
+    storage: Storage,
+) -> BankImportPreviewRead:
+    await set_rls_company(session, company_id)
+    record = await _lock_review(session, import_id, expected_version)
+    return await _retry_pdf_page(session, record, actor_id, page_number, storage, trigger="RETRY")
+
+
+async def _retry_pdf_page(
+    session: AsyncSession,
+    record: _Record,
+    actor_id: UUID,
+    page_number: int,
+    storage: Storage,
+    *,
+    trigger: Literal["AUTOMATIC", "RETRY"],
+) -> BankImportPreviewRead:
+    item, _, review = record
+    company_id, import_id, expected_version = item.company_id, item.id, review.version
+    pdf, page = _pdf_page(record, page_number)
+    if page.status not in _PDF_RETRYABLE or (trigger == "AUTOMATIC" and page.status != "PENDING"):
+        raise BankPdfPageError("BANK_PDF_PAGE_NOT_RETRYABLE", 400)
+    now = datetime.now(UTC)
+    active = await session.scalar(
+        _active_pdf_attempts(record).where(BankPdfPageAttempt.page_number == page_number)
+    )
+    if active is not None and active.started_at >= now - _PDF_ATTEMPT_LEASE:
+        preview = await _read_preview(session, record)
+        await session.commit()
+        return preview
+    fallback_was_enabled = (
+        await ai._get_ai_config(session, bypass_cache=True)
+    ).bank_pdf_fallback_enabled
+    if trigger == "AUTOMATIC" and active is None and not fallback_was_enabled:
+        return await _publish_pdf_page(
+            session,
+            record,
+            pdf,
+            page.model_copy(
+                update={
+                    "status": "FAILED",
+                    "failure": "FALLBACK_DISABLED",
+                    "suggestions": [],
+                    "attempt": None,
+                }
+            ),
+            actor_id,
+        )
+    if active is not None:
+        active.finished_at = now
+        active.outcome = "ABANDONED"
+        await session.flush()
+    original_rows = await _active_printed_pdf_rows(
+        session, record, await _stored_statements(session, record),
+    )
+    printed = [row for row in original_rows if row.source_location.page == page_number]
+    scanned_at_upload = page_number in _pdf_upload_scans(record[2])
+    attempt_id = uuid4()
+    session.add(
+        BankPdfPageAttempt(
+            id=attempt_id,
+            company_id=company_id,
+            import_id=import_id,
+            review_version=expected_version,
+            page_number=page_number,
+            trigger=trigger,
+            actor_id=actor_id,
+            started_at=now,
+        )
+    )
+    # Commit the same reservation used for both local and provider work. Old
+    # suggestions are already hidden when this transaction releases the lock.
+    await session.commit()
+
+    async def require_dispatch_review() -> None:
+        await set_rls_company(session, company_id)
+        current = await _record(session, import_id)
+        _require_current_review(current, expected_version)
+        if await session.scalar(
+            _active_pdf_attempts(current).where(BankPdfPageAttempt.id == attempt_id)
+        ) is None:
+            raise _PdfAttemptSuperseded
+
+    # The reservation is already committed and its review lock is released.
+    # Order all page sends against settings writes with a fresh committed read
+    # under their advisory key. Keep the lock through transport, including any
+    # protocol retry. Check the review without a write lock after that wait and
+    # after local page preparation, immediately before entering transport.
+    suggestions: list[BankCandidateRead] = []
+    failure: BankPdfPageFailure | None = None
+    stopped: BaseException | None = None
+    remaining_lease = now + _PDF_ATTEMPT_LEASE - datetime.now(UTC)
+    try:
+        async with asyncio.timeout(remaining_lease.total_seconds()):
+            content = _open_file(record[1], storage)
+            if trigger == "RETRY" or not scanned_at_upload:
+                page = await bank_pdf.inspect_scan(
+                    content, page, has_printed_rows=bool(printed), single_page=pdf.total_pages == 1,
+                )
+                pages, remaining = bank_pdf.guard_annual_continuations(
+                    _replace_pdf_page(pdf, page).pages, original_rows,
+                )
+                page = pages[page_number - 1]
+                printed = [row for row in remaining if row.source_location.page == page_number]
+            if page.status not in {"SUMMARY_ONLY", "EMPTY"}:
+                await lock_global_setting(session, SETTING_KEY_AI, shared=True)
+                cfg = await ai._get_ai_config(session, bypass_cache=True)
+                await require_dispatch_review()
+                suggestions, failure = await ai.suggest_bank_pdf_page(
+                    cfg, content, page_number, before_dispatch=require_dispatch_review
+                )
+    except TimeoutError:
+        failure = "TIMEOUT"
+    except (BankImportConflict, _PdfAttemptSuperseded):
+        # No request began. Recheck the generation and lease under the parent lock.
+        pass
+    except (Exception, asyncio.CancelledError) as exc:
+        stopped = exc
+    finally:
+        await session.rollback()
+
+    # The provider held no review/file lock. Record even a stale completion,
+    # but never add it to a newer review.
+    await set_rls_company(session, company_id)
+    await _lock_parent(session, import_id)
+    record = await _record(session, import_id)
+    attempt = await session.get(BankPdfPageAttempt, attempt_id)
+    assert attempt is not None
+    try:
+        _require_current_review(record, expected_version)
+    except BankImportConflict:
+        if attempt.finished_at is None:
+            attempt.finished_at = datetime.now(UTC)
+            attempt.outcome = "STALE"
+        await session.commit()
+        if stopped is not None:
+            raise stopped from None
+        raise
+    if attempt.finished_at is not None:
+        # The caller's lease expired while another attempt took possession.
+        preview = await _read_preview(session, record)
+        await session.commit()
+        if stopped is not None:
+            raise stopped
+        return preview
+    if stopped is not None:
+        attempt.finished_at = datetime.now(UTC)
+        attempt.outcome = "ABANDONED"
+        pending = page.model_copy(update={
+            "status": "PENDING", "failure": None, "suggestions": [], "attempt": None,
+        })
+        await _publish_pdf_page(session, record, pdf, pending, actor_id)
+        raise stopped
+    if page.status in {"SUMMARY_ONLY", "EMPTY"}:
+        attempt.finished_at = datetime.now(UTC)
+        attempt.outcome = page.status
+        finished = page.model_copy(update={
+            "failure": None, "suggestions": [], "attempt": _pdf_attempt_read(attempt),
+        })
+        return await _publish_pdf_page(session, record, pdf, finished, actor_id)
+    if (
+        not fallback_was_enabled and failure == "FALLBACK_DISABLED" and page.failure == failure
+        and page == pdf.pages[page_number - 1]
+    ):
+        # An unchanged local re-read while already opted out still has an
+        # audited attempt. It does not need another statement snapshot.
+        attempt.finished_at = datetime.now(UTC)
+        attempt.outcome = failure
+        preview = await _read_preview(session, record)
+        await session.commit()
+        return preview
+    if not failure:
+        evidence = _replace_pdf_page(pdf, page)
+        transcribed_all = bool(suggestions) and len(suggestions) == len(printed)
+        valid_order = bank_pdf.allows_suggested_rows(evidence, page, printed, suggestions)
+        if not valid_order:
+            # The provider can transcribe the selectable rows as well. First
+            # test the full list as additions so equal rows aren't lost.
+            suggestions = bank_pdf.additional_rows(printed, suggestions)
+            valid_order = bank_pdf.allows_suggested_rows(evidence, page, printed, suggestions)
+        if valid_order:
+            if not suggestions and not (
+                transcribed_all
+                and bank_pdf.supports_coverage_confirmation(
+                    evidence,
+                    [
+                        row
+                        for statement in await _stored_statements(session, record)
+                        for row in statement.candidates
+                    ],
+                )
+            ):
+                failure = "INVALID_SUGGESTION"
+        else:
+            suggestions = []
+            failure = "INVALID_SUGGESTION"
+    attempt.finished_at = datetime.now(UTC)
+    attempt.outcome = failure or "SUGGESTED"
+    page = page.model_copy(
+        update={
+            "status": "FAILED" if failure else "SUGGESTED",
+            "failure": failure,
+            "suggestions": suggestions,
+            "attempt": _pdf_attempt_read(attempt),
+        }
+    )
+    return await _publish_pdf_page(session, record, pdf, page, actor_id)
+
+
+async def process_pending_pdf(
+    company_id: UUID, actor_id: UUID, import_id: UUID, storage: Storage
+) -> None:
+    """Run after the immutable upload commits. A pending page can also be retried."""
+    async with get_session_maker()() as session:
+        owner_superseded: set[int] = set()
+        try:
+            while True:
+                await set_rls_company(session, company_id)
+                await _lock_parent(session, import_id)
+                record = await _record(session, import_id)
+                review = record[2]
+                pdf = _stored_pdf(review)
+                if pdf is None or review.status in {"CONFIRMED", "DISCARDED"}:
+                    return
+                page = next((
+                    page for page in pdf.pages
+                    if page.status == "PENDING" and page.page_number not in owner_superseded
+                ), None)
+                if page is None:
+                    return
+                active = list(await session.scalars(_active_pdf_attempts(record).where(
+                    BankPdfPageAttempt.started_at >= datetime.now(UTC) - _PDF_ATTEMPT_LEASE
+                )))
+                # The durable reservation is claimed under this same parent lock.
+                # Its automatic owner will pick up the remaining pages.
+                if any(attempt.trigger == "AUTOMATIC" for attempt in active):
+                    return
+                if active:
+                    await session.rollback()
+                    await asyncio.sleep(_PDF_MANUAL_RETRY_POLL_SECONDS)
+                    continue
+                attempted_version = review.version
+                try:
+                    await _retry_pdf_page(
+                        session, record, actor_id, page.page_number, storage, trigger="AUTOMATIC",
+                    )
+                except BankImportConflict:
+                    # A competing explicit page retry can advance the snapshot.
+                    # The pending page is eligible again unless an owner edit
+                    # superseded the in-flight automatic work.
+                    await set_rls_company(session, company_id)
+                    owner_edit = await session.scalar(
+                        select(BankImportRevision.version).where(
+                            BankImportRevision.import_id == import_id,
+                            BankImportRevision.version > attempted_version,
+                            BankImportRevision.operation == "OWNER_REVISION",
+                        ).limit(1)
+                    )
+                    if owner_edit is not None:
+                        owner_superseded.add(page.page_number)
+                    await session.rollback()
+        except BankImportNotFound:
+            return
 
 
 async def _current_csv_mapping(
@@ -994,9 +1575,50 @@ async def revise_import(
     statements = {
         statement.id: statement for statement in await _stored_statements(session, record)
     }
+    pdf = _stored_pdf(record[2])
+    accepted = set(body.accept_pdf_pages)
+    page_orders: dict[int, list[BankCandidateRead]] = {}
+    if accepted:
+        if pdf is None:
+            raise BankPdfPageError("BANK_PDF_PAGE_NOT_SUGGESTED", 400)
+        printed_rows = await _active_printed_pdf_rows(session, record, list(statements.values()))
+        for page in pdf.pages:
+            if page.page_number in accepted and page.status == "SUGGESTED":
+                order = bank_pdf.suggested_page_rows(pdf, page, printed_rows, page.suggestions)
+                if order is not None:
+                    page_orders[page.page_number] = order
+        if accepted - page_orders.keys() or await session.scalar(
+            _active_pdf_attempts(record).where(BankPdfPageAttempt.page_number.in_(accepted)).limit(1)
+        ):
+            raise BankPdfPageError("BANK_PDF_PAGE_NOT_SUGGESTED", 400)
+    if pdf is not None and statements:
+        # PDF extraction produces one statement. The existing candidates can
+        # include anchored, editable rows on the pages undergoing review.
+        pdf_statement = next(iter(statements.values()))
+        by_page: dict[int | None, list[BankCandidateRead]] = {}
+        for row in pdf_statement.candidates:
+            by_page.setdefault(row.source_location.page, []).append(row)
+        pages = []
+        for page in pdf.pages:
+            if (order := page_orders.get(page.page_number)) is not None:
+                current_rows = [*by_page.get(page.page_number, []), *page.suggestions]
+                by_id = {row.id: row for row in current_rows}
+                if len(current_rows) != len(order) or len(by_id) != len(order) or (
+                    by_id.keys() != {row.id for row in order}
+                ):
+                    raise BankPdfPageError("BANK_PDF_PAGE_NOT_SUGGESTED", 400)
+                by_page[page.page_number] = [by_id[row.id] for row in order]
+                page = page.model_copy(update={"status": "REVIEWED", "suggestions": []})
+            pages.append(page)
+        rows = [
+            row for number in sorted(by_page, key=lambda key: key or 0) for row in by_page[number]
+        ]
+        statements[pdf_statement.id] = pdf_statement.model_copy(update={"candidates": rows})
+        pdf = pdf.model_copy(update={"pages": pages})
     sources = await _require_sources(
         session, {change.source_id for change in body.statements if change.source_id}
     )
+    pdf_context_edits: set[str] = set()
     for change in body.statements:
         statement = statements.get(change.id)
         if statement is None:
@@ -1011,6 +1633,21 @@ async def revise_import(
             and sources[change.source_id] != statement.account_identifier
         ):
             raise BankCsvSourceMismatch
+        if pdf is not None:
+            pdf_context_edits.update(
+                change.model_fields_set & (_PDF_CONTEXT_FIELDS | {"source_id"})
+            )
+            if "source_id" in change.model_fields_set:
+                iban = bank_pdf.reported_iban(statement.account_identifier)
+                if (
+                    change.source_id is not None
+                    and iban is not None
+                    and sources[change.source_id] != iban
+                ):
+                    raise BankPdfPageError("BANK_PDF_SOURCE_MISMATCH", 400)
+                statement = statement.model_copy(update={"diagnostics": [
+                    item for item in statement.diagnostics if item.code != _PDF_SOURCE_MISMATCH
+                ]})
         statements[change.id] = _updated_statement(statement, change)
 
     preview = await _write_review(
@@ -1021,6 +1658,8 @@ async def revise_import(
         list(statements.values()),
         actor_id=actor_id,
         reason=body.reason,
+        pdf=pdf,
+        pdf_context_edits=pdf_context_edits,
     )
     await session.commit()
     return preview
@@ -1042,6 +1681,7 @@ async def discard_import(
         _DIAGNOSTICS.validate_python(record[2].diagnostics),
         await _stored_statements(session, record),
         actor_id=actor_id,
+        pdf=_stored_pdf(record[2]),
     )
     await session.commit()
     return preview

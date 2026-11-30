@@ -1,22 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
 import {
+  bankImportOriginalPath,
   discardBankImport,
   downloadBankImport,
   readBankImport,
   readBankImportConflict,
   reviseBankImport,
+  retryBankPdfPage,
   type BankCandidate,
   type BankCsvConfirmation,
   type BankImportPreview,
   type BankStatementGroup,
 } from '../../api/bank'
+import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
 import { useTheme } from '../../composables/useTheme'
 import BankCsvMappingEditor from './BankCsvMappingEditor.vue'
 import BankImportReviewResults from './BankImportReviewResults.vue'
-import { bankImportErrorKey, statusTag, useBankImportPresentation } from './bankImportPresentation'
+import BankPdfPages from './BankPdfPages.vue'
+import { bankImportErrorKey, isBankPdfPageOutstanding, statusTag, useBankImportPresentation } from './bankImportPresentation'
 import {
   candidateFields,
   rebaseRevision,
@@ -35,7 +39,7 @@ const { sourcesLoading, sourcesFailed, sourceOptions, loadSources, sourceName, e
 
 const preview = ref<BankImportPreview | null>(null)
 const loading = ref(false)
-const action = ref<'revise' | 'discard' | null>(null)
+const action = ref<'revise' | 'discard' | 'retryPdf' | 'acceptPdf' | null>(null)
 const downloading = ref(false)
 const discardOpen = ref(false)
 const draft = ref<RevisionDraft | null>(null)
@@ -45,12 +49,19 @@ const downloadError = ref('')
 const notice = ref('')
 const conflict = ref<ReturnType<typeof readBankImportConflict>>(null)
 const csvOpen = ref(false)
+const originalPage = ref<number | null>(null)
+const retryingPdfPage = ref<number | null>(null)
+const acceptance = ref<{ page: number; version: number } | null>(null)
+let queuedPdfRefreshes = 0
 
 const editable = computed(() => {
   const status = preview.value?.status
   return status === 'PENDING_EXTRACTION' || status === 'NEEDS_REVIEW' || status === 'READY'
 })
 const editsEnabled = computed(() => editable.value && !loading.value && !action.value && !loadError.value && !conflict.value && !csvOpen.value)
+const reviewActionsEnabled = computed(() => editsEnabled.value && !draft.value && !discardOpen.value)
+const canRefreshPdf = computed(() => !loading.value && !action.value && !draft.value &&
+  !discardOpen.value && !acceptance.value && !conflict.value)
 const request = computed(() =>
   draft.value && preview.value ? revisionRequest(draft.value, preview.value.review_version) : null,
 )
@@ -104,8 +115,23 @@ async function load() {
   }
 }
 
+watch([preview, canRefreshPdf], ([current, canRefresh], _, onCleanup) => {
+  if (!canRefresh || loadError.value || !editable.value) return
+  const pending = current?.pdf?.pages.filter(page => page.status === 'PENDING')
+  if (!pending?.length) return
+  const activeAttempt = pending.some(page => page.attempt?.finished_at === null)
+  if (activeAttempt) queuedPdfRefreshes = 0
+  // A queued page may be about to start or may be waiting for an explicit retry after an edit.
+  if (!activeAttempt && queuedPdfRefreshes >= 2) return
+  const timer = window.setTimeout(() => {
+    if (!activeAttempt) queuedPdfRefreshes += 1
+    void load()
+  }, 3000)
+  onCleanup(() => window.clearTimeout(timer))
+})
+
 function edit(statement: BankStatementGroup, candidate?: BankCandidate) {
-  if (!editsEnabled.value || draft.value || discardOpen.value) return
+  if (!reviewActionsEnabled.value || acceptance.value) return
   actionError.value = ''
   notice.value = ''
   draft.value = startRevision(statement, candidate)
@@ -114,6 +140,7 @@ function edit(statement: BankStatementGroup, candidate?: BankCandidate) {
 
 function cancel() {
   draft.value = null
+  acceptance.value = null
   discardOpen.value = false
   actionError.value = ''
   if (latestLoaded.value) conflict.value = null
@@ -127,38 +154,85 @@ function useLatest() {
 }
 
 async function save() {
-  if (!editsEnabled.value || !request.value || !selectedRevision.value) return
-  await mutate('revise', request.value)
+  const body = request.value
+  if (!editsEnabled.value || !body || !selectedRevision.value) return
+  await mutate('revise', () => reviseBankImport(props.id, body), 'bankImport.revisionFailed', 'bankImport.saved')
 }
 
 async function discard() {
   if (!editsEnabled.value || !discardOpen.value || !preview.value) return
-  await mutate('discard')
+  const body = { expected_review_version: preview.value.review_version }
+  await mutate('discard', () => discardBankImport(props.id, body), 'bankImport.discardFailed', 'bankImport.discarded')
 }
 
-async function mutate(kind: 'revise' | 'discard', body?: NonNullable<typeof request.value>) {
-  if (!preview.value) return
+async function mutate(
+  kind: NonNullable<typeof action.value>,
+  submit: () => Promise<BankImportPreview>,
+  failure: string,
+  success = '',
+) {
   action.value = kind
   actionError.value = ''
   notice.value = ''
   try {
-    preview.value = body
-      ? await reviseBankImport(props.id, body)
-      : await discardBankImport(props.id, { expected_review_version: preview.value.review_version })
+    preview.value = await submit()
     cancel()
-    notice.value = kind === 'revise' ? 'bankImport.saved' : 'bankImport.discarded'
+    notice.value = success
   } catch (error) {
     conflict.value = readBankImportConflict(error)
     if (conflict.value) {
       discardOpen.value = false
+      acceptance.value = null
       await load()
     } else {
-      actionError.value = bankImportErrorKey(error) ??
-        (kind === 'revise' ? 'bankImport.revisionFailed' : 'bankImport.discardFailed')
+      actionError.value = bankImportErrorKey(error) ?? failure
+      if (actionError.value === 'bankImport.pdf.pageNotSuggested') acceptance.value = null
     }
   } finally {
     action.value = null
   }
+}
+
+async function retryPdfPage(page: number) {
+  const current = preview.value
+  const pageStatus = current?.pdf?.pages.find(item => item.page_number === page)?.status
+  if (!reviewActionsEnabled.value || acceptance.value || !current || !pageStatus ||
+    !isBankPdfPageOutstanding(pageStatus)) return
+  const body = { expected_review_version: current.review_version }
+  retryingPdfPage.value = page
+  try {
+    await mutate('retryPdf', () => retryBankPdfPage(props.id, page, body), 'bankImport.pdf.retryFailed')
+  } finally {
+    retryingPdfPage.value = null
+  }
+}
+
+function beginPdfAcceptance(page: number) {
+  const current = preview.value
+  if (!reviewActionsEnabled.value || acceptance.value || !current ||
+    !current.pdf?.pages.some(item => item.page_number === page && item.status === 'SUGGESTED')) return
+  actionError.value = ''
+  notice.value = ''
+  acceptance.value = { page, version: current.review_version }
+}
+
+async function acceptPdfPage(reason: string) {
+  const review = acceptance.value
+  if (!reviewActionsEnabled.value || !review || !reason ||
+    preview.value?.review_version !== review.version) return
+  const body = { expected_review_version: review.version, reason, accept_pdf_pages: [review.page] }
+  await mutate('acceptPdf', () => reviseBankImport(props.id, body), 'bankImport.revisionFailed', 'bankImport.saved')
+}
+
+function refreshPdf() {
+  if (!canRefreshPdf.value) return
+  queuedPdfRefreshes = 0
+  void load()
+}
+
+function showOriginalPage(page: number) {
+  if (preview.value?.file.format !== 'PDF' || !Number.isSafeInteger(page) || page < 1) return
+  originalPage.value = page
 }
 
 function openCsvEditor() {
@@ -201,7 +275,7 @@ onMounted(load)
       <h1>{{ preview?.file.filename ?? t('bankImport.previewTitle') }}</h1>
     </header>
 
-    <p v-if="loading" role="status">{{ t('bankImport.loadingPreview') }}</p>
+    <p v-if="loading && preview?.file.format !== 'PDF'" role="status">{{ t('bankImport.loadingPreview') }}</p>
     <n-alert v-if="loadError" type="error">
       {{ t(loadError) }}
       <n-button text @click="load">{{ t('common.retry') }}</n-button>
@@ -243,7 +317,7 @@ onMounted(load)
           <n-button
             v-if="editable && !discardOpen && !csvOpen"
             id="bank-import-discard"
-            :disabled="!editsEnabled || !!draft"
+            :disabled="!reviewActionsEnabled || !!acceptance"
             @click="discardOpen = true"
           >
             {{ t('bankImport.discard') }}
@@ -271,6 +345,38 @@ onMounted(load)
         <p v-if="preview.status !== 'CONFIRMED'">{{ t('bankImport.noBalanceEffect') }}</p>
       </n-card>
 
+      <PdfPreviewDialog
+        v-if="originalPage !== null"
+        :show="true"
+        :page="originalPage"
+        :src="bankImportOriginalPath(preview.id)"
+        :fallback-filename="preview.file.filename"
+        @update:show="originalPage = null"
+      />
+
+      <BankPdfPages
+        v-if="preview.pdf"
+        :pdf="preview.pdf"
+        :editable="editable"
+        :actions-disabled="!reviewActionsEnabled"
+        :refresh-disabled="!canRefreshPdf"
+        :retrying-page="retryingPdfPage"
+        :accepting-page="acceptance?.page ?? null"
+        :accepting="action === 'acceptPdf'"
+        :evidence-location="evidenceLocation"
+        :show-value="showValue"
+        @original="showOriginalPage"
+        @refresh="refreshPdf"
+        @retry="retryPdfPage"
+        @begin-acceptance="beginPdfAcceptance"
+        @cancel-acceptance="cancel"
+        @accept="acceptPdfPage"
+      />
+      <n-alert v-else-if="preview.file.format === 'PDF'" type="info">
+        {{ t('bankImport.pdf.noPageData') }}
+        <n-button text :disabled="!canRefreshPdf" @click="refreshPdf">{{ t('bankImport.pdf.refresh') }}</n-button>
+      </n-alert>
+
       <n-card v-if="discardOpen" size="small">
         <p>{{ t('bankImport.discardPrompt') }}</p>
         <div class="import-actions import-discard-actions">
@@ -291,6 +397,9 @@ onMounted(load)
           </p>
           <p v-else-if="selectedRevision?.statement.camt" class="import-form-feedback">
             {{ selectedRevision.statement.account_identifier || evidenceLocation(selectedRevision.statement.source_location) }}
+          </p>
+          <p v-if="preview.file.format === 'PDF' && draft.kind === 'statement'" class="import-form-feedback">
+            {{ t('bankImport.pdf.statementHelp') }}
           </p>
           <n-alert v-if="sourcesFailed && draft.kind === 'statement'" type="warning" class="import-form-feedback">
             {{ t('bankImport.sourcesFailed') }}
@@ -388,8 +497,9 @@ onMounted(load)
         :evidence-location="evidenceLocation"
         :show-value="showValue"
         :show-revision="editable"
-        :revision-disabled="!editsEnabled || !!draft || discardOpen"
+        :revision-disabled="!reviewActionsEnabled || !!acceptance"
         @edit="edit"
+        @original="showOriginalPage"
       />
     </template>
   </div>

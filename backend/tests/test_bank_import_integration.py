@@ -236,6 +236,7 @@ async def test_original_review_and_discard_leave_ledger_unchanged(
         **item,
         "diagnostics": [],
         "statements": [],
+        "pdf": None,
     }
     assert (await db_client.get(ENTRIES)).json() == before
 
@@ -514,8 +515,11 @@ async def test_supported_originals_are_retained_when_no_candidates_are_available
             "BANK_CAMT_UNSUPPORTED_VERSION"
         ]
     else:
-        assert item["status"] == "PENDING_EXTRACTION" and item["review_version"] == 1
-        assert preview == {**item, "diagnostics": [], "statements": []}
+        assert item["status"] == "NEEDS_REVIEW" and item["review_version"] == 2
+        assert preview["pdf"]["total_pages"] == 0
+        assert [issue["code"] for issue in preview["diagnostics"]] == [
+            "BANK_PDF_UNREADABLE_DOCUMENT"
+        ]
     assert (await db_client.get(f"{path}/original")).content == content
 
 

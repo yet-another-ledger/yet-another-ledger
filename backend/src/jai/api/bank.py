@@ -5,7 +5,17 @@ from __future__ import annotations
 from typing import NoReturn
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Path,
+    Response,
+    UploadFile,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.auth.deps import current_mfa_user
@@ -42,6 +52,7 @@ from jai.schemas.bank_import import (
     BankImportUploadError,
     BankImportUploadRead,
     BankImportVersionRequest,
+    BankPdfRetryError,
 )
 from jai.services import bank, bank_import
 from jai.services.pdf import build_content_disposition
@@ -161,6 +172,7 @@ def _raise_import_error(
     },
 )
 async def upload_bank_import(
+    background: BackgroundTasks,
     file: UploadFile = File(),
     source_id: UUID | None = Form(None),
     user: User = Depends(_owner),
@@ -173,9 +185,16 @@ async def upload_bank_import(
         content_type=file.content_type or "",
     )
     try:
-        return await bank_import.upload_statement(
-            session, _company(user), user.id, source_id, upload, max_bytes, get_storage()
+        storage = get_storage()
+        company_id = _company(user)
+        result, run_fallback = await bank_import.upload_statement(
+            session, company_id, user.id, source_id, upload, max_bytes, storage
         )
+        if run_fallback:
+            background.add_task(
+                bank_import.process_pending_pdf, company_id, user.id, result.item.id, storage
+            )
+        return result
     except (bank_import.BankImportNotFound, bank_import.BankImportUploadRejected) as exc:
         _raise_import_error(exc)
 
@@ -191,11 +210,21 @@ async def list_bank_imports(
 @router.get("/imports/{import_id}/preview", response_model=BankImportPreviewRead)
 async def preview_bank_import(
     import_id: UUID,
+    background: BackgroundTasks,
     user: User = Depends(_owner),
     session: AsyncSession = Depends(get_session),
 ) -> BankImportPreviewRead:
     try:
-        return await bank_import.get_preview(session, _company(user), import_id)
+        storage = get_storage()
+        company_id = _company(user)
+        preview, run_fallback = await bank_import.get_preview(
+            session, company_id, import_id, storage
+        )
+        if run_fallback:
+            background.add_task(
+                bank_import.process_pending_pdf, company_id, user.id, import_id, storage
+            )
+        return preview
     except bank_import.BankImportNotFound as exc:
         _raise_import_error(exc)
 
@@ -210,6 +239,40 @@ async def read_bank_csv_mapping(
         return await bank_import.read_csv_mapping(session, _company(user), source_id)
     except bank_import.BankImportNotFound as exc:
         _raise_import_error(exc)
+
+
+@router.post(
+    "/imports/{import_id}/pdf/pages/{page_number}/retry",
+    response_model=BankImportPreviewRead,
+    responses={
+        400: {"model": BankPdfRetryError},
+        404: {"model": BankPdfRetryError},
+        409: {"model": BankImportConflictResponse},
+    },
+)
+async def retry_bank_pdf_page(
+    import_id: UUID,
+    body: BankImportVersionRequest,
+    page_number: int = Path(ge=1),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportPreviewRead:
+    try:
+        return await bank_import.retry_pdf_page(
+            session,
+            _company(user),
+            user.id,
+            import_id,
+            page_number,
+            body.expected_review_version,
+            get_storage(),
+        )
+    except bank_import.BankImportConflict as exc:
+        _raise_import_error(exc)
+    except bank_import.BankImportNotFound as exc:
+        raise HTTPException(status_code=404, detail="BANK_PDF_PAGE_NOT_FOUND") from exc
+    except bank_import.BankPdfPageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
 
 
 @router.get(
@@ -360,6 +423,8 @@ async def revise_bank_import(
         bank_import.BankCsvSourceMismatch,
     ) as exc:
         _raise_import_error(exc)
+    except bank_import.BankPdfPageError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
 
 
 @router.post(

@@ -387,6 +387,7 @@ async def test_ai_settings_update_keeps_legacy_protocol_when_omitted_and_switche
     user = SimpleNamespace(role="owner")
     session = MagicMock()
     session.commit = AsyncMock()
+    session.execute = AsyncMock()
     retained = await api_settings.update_ai_settings(
         AiSettingsUpdate(enabled=False),
         user=user,  # type: ignore[arg-type]

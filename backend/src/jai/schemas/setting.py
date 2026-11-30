@@ -378,6 +378,7 @@ class AiSettings(BaseModel):
     api_key_base_url: str = ""
     model: str = ""
     receipt_prompt: str = ""
+    bank_pdf_fallback_enabled: bool = False
 
 
 class AiSettingsRead(BaseModel):
@@ -395,6 +396,7 @@ class AiSettingsRead(BaseModel):
     api_key_set: bool = False
     model: str = ""
     receipt_prompt: str = ""
+    bank_pdf_fallback_enabled: bool = False
 
 
 class AiSettingsUpdate(BaseModel):
@@ -417,6 +419,7 @@ class AiSettingsUpdate(BaseModel):
     expected_base_url: str | None = None
     model: str | None = None
     receipt_prompt: str | None = None
+    bank_pdf_fallback_enabled: bool | None = None
 
 
 class AiSettingsConflictDetail(BaseModel):

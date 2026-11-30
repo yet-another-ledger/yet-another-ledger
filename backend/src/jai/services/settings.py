@@ -28,7 +28,7 @@ import uuid
 from typing import Any, overload
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,6 +57,16 @@ def _cache_key(
     key: str,
 ) -> tuple[SettingLevel, uuid.UUID | None, str]:
     return (level, scope_id, key)
+
+
+async def lock_global_setting(session: AsyncSession, key: str, *, shared: bool = False) -> None:
+    """Serialize settings writes and reads that authorize external requests."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+        if shared
+        else text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"jai.setting.global.{key}"},
+    )
 
 
 @overload

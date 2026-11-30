@@ -1,6 +1,6 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listBankSources, type BankEvidenceLocation, type BankImportStatus, type BankSource } from '../../api/bank'
+import { listBankSources, type BankEvidenceLocation, type BankImportStatus, type BankPdfPage, type BankSource } from '../../api/bank'
 import { ApiError } from '../../api/http'
 
 export const statusTag = {
@@ -10,6 +10,10 @@ export const statusTag = {
   CONFIRMED: 'success',
   DISCARDED: 'default',
 } as const satisfies Record<BankImportStatus, string>
+
+export function isBankPdfPageOutstanding(status: BankPdfPage['status']): boolean {
+  return status === 'PENDING' || status === 'FAILED' || status === 'SUGGESTED'
+}
 
 export function useBankImportPresentation() {
   const { t } = useI18n()
@@ -59,15 +63,19 @@ export function useBankImportPresentation() {
 
 export function bankImportErrorKey(error: unknown): string | undefined {
   if (!(error instanceof ApiError)) return undefined
-  if (error.status === 404) return 'bankImport.unavailable'
   const body = error.detail
-  if (!body || typeof body !== 'object' || !('detail' in body)) return undefined
-  switch (body.detail) {
+  const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null
+  if (detail === 'BANK_PDF_PAGE_NOT_FOUND') return 'bankImport.pdf.pageNotFound'
+  if (error.status === 404) return 'bankImport.unavailable'
+  switch (detail) {
     case 'BANK_IMPORT_EMPTY_FILE': return 'bankImport.emptyFile'
     case 'BANK_IMPORT_FILE_TOO_LARGE': return 'bankImport.fileTooLarge'
     case 'BANK_IMPORT_FORMAT': return 'bankImport.unsupportedFormat'
     case 'BANK_IMPORT_COVERAGE_ORDER': return 'bankImport.coverageOrder'
     case 'BANK_CAMT_SOURCE_MISMATCH': return 'bankImport.camt.sourceMismatch'
     case 'BANK_CSV_SOURCE_MISMATCH': return 'bankImport.csv.sourceMismatch'
+    case 'BANK_PDF_SOURCE_MISMATCH': return 'bankImport.pdf.sourceMismatch'
+    case 'BANK_PDF_PAGE_NOT_RETRYABLE': return 'bankImport.pdf.pageNotRetryable'
+    case 'BANK_PDF_PAGE_NOT_SUGGESTED': return 'bankImport.pdf.pageNotSuggested'
   }
 }

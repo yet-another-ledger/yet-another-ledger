@@ -23,6 +23,9 @@ export type BankCsvConfirmationRequest = BankSchemas['BankCsvConfirmationRequest
 export type BankDateObservation = BankSchemas['BankDateObservation']
 export type BankEvidenceLocation = BankSchemas['BankEvidenceLocation']
 export type BankReviewDiagnostic = BankSchemas['BankReviewDiagnostic']
+export type BankPdfCandidate = BankSchemas['BankPdfCandidateRead']
+export type BankPdfPreview = BankSchemas['BankPdfPreviewRead']
+export type BankPdfPage = BankSchemas['BankPdfPageRead']
 type BankConflict = BankSchemas['BankOpeningConflictDetail'] | BankSchemas['BankSourceConflictDetail']
 type BankImportConflict = BankSchemas['BankImportConflictDetail']
 
@@ -104,7 +107,11 @@ export function readBankImport(id: string): Promise<BankImportPreview> {
 }
 
 export function downloadBankImport(item: BankImportSummary): Promise<void> {
-  return downloadBlob(`${importPath(item.id)}/original`, item.file.filename)
+  return downloadBlob(bankImportOriginalPath(item.id), item.file.filename)
+}
+
+export function bankImportOriginalPath(id: string): string {
+  return `${importPath(id)}/original`
 }
 
 export function reviseBankImport(id: string, body: BankImportRevision): Promise<BankImportPreview> {
@@ -116,6 +123,14 @@ export function discardBankImport(
   body: BankSchemas['BankImportVersionRequest'],
 ): Promise<BankImportPreview> {
   return post(`${importPath(id)}/discard`, body)
+}
+
+export function retryBankPdfPage(
+  id: string,
+  page: number,
+  body: BankSchemas['BankImportVersionRequest'],
+): Promise<BankImportPreview> {
+  return post(`${importPath(id)}/pdf/pages/${page}/retry`, body)
 }
 
 const importStatuses: readonly BankImportStatus[] = [

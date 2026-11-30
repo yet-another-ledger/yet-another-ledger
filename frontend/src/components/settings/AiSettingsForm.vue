@@ -16,11 +16,13 @@ import { get, put, post } from '../../api/http'
 import type { components } from '../../api/schema'
 
 type AiSettingsRead = components['schemas']['AiSettingsRead']
+type AiSettingsUpdate = components['schemas']['AiSettingsUpdate']
 type AiTestResult = components['schemas']['AiTestResult']
 
 const { t } = useI18n()
 
 const enabled = ref(false)
+const bankPdfFallbackEnabled = ref(false)
 const apiProtocol = ref<'responses' | 'chat_completions'>('responses')
 const baseUrl = ref('https://api.openai.com/v1')
 const model = ref('')
@@ -77,6 +79,7 @@ onMounted(async () => {
     const data = await get<AiSettingsRead>('/api/v1/settings/ai')
     loadedSettings.value = data
     enabled.value = data.enabled ?? false
+    bankPdfFallbackEnabled.value = data.bank_pdf_fallback_enabled ?? false
     apiProtocol.value = data.api_protocol ?? 'responses'
     baseUrl.value = data.base_url ?? 'https://api.openai.com/v1'
     apiKeySet.value = data.api_key_set ?? false
@@ -100,8 +103,7 @@ async function handleSave() {
   try {
     // api_key semantics: null=keep, ""=clear, non-empty=update (mirrors SMTP password)
     const previous = loadedSettings.value
-    const payload: Record<string, unknown> = {
-    }
+    const payload: AiSettingsUpdate = {}
     if (!previous || apiProtocol.value !== previous.api_protocol) payload.api_protocol = apiProtocol.value
     if (clearApiKey.value) payload.api_key = ''
     else if (apiKey.value) {
@@ -109,6 +111,9 @@ async function handleSave() {
       payload.expected_base_url = apiKeyExpectedBaseUrl.value ?? (baseUrl.value || environmentBaseUrl.value)
     }
     if (!previous || enabled.value !== previous.enabled) payload.enabled = enabled.value
+    if (bankPdfFallbackEnabled.value !== (previous?.bank_pdf_fallback_enabled ?? false)) {
+      payload.bank_pdf_fallback_enabled = bankPdfFallbackEnabled.value
+    }
     if (!previous || baseUrl.value !== previous.base_url) payload.base_url = baseUrl.value
     if (!previous || model.value !== previous.model) payload.model = model.value
     if (!previous || receiptPrompt.value !== previous.receipt_prompt) {
@@ -117,6 +122,7 @@ async function handleSave() {
     }
     const submitted = {
       enabled: enabled.value,
+      bankPdfFallbackEnabled: bankPdfFallbackEnabled.value,
       apiProtocol: apiProtocol.value,
       baseUrl: baseUrl.value,
       model: model.value,
@@ -131,6 +137,9 @@ async function handleSave() {
       apiProtocol.value = data.api_protocol ?? apiProtocol.value
     }
     if (enabled.value === submitted.enabled) enabled.value = data.enabled ?? enabled.value
+    if (bankPdfFallbackEnabled.value === submitted.bankPdfFallbackEnabled) {
+      bankPdfFallbackEnabled.value = data.bank_pdf_fallback_enabled ?? false
+    }
     if (baseUrl.value === submitted.baseUrl) baseUrl.value = data.base_url ?? baseUrl.value
     if (model.value === submitted.model) model.value = data.model ?? model.value
     if (receiptPrompt.value === submitted.receiptPrompt) {
@@ -211,6 +220,16 @@ function handleResetPrompt() {
     <n-form label-placement="left" label-width="130" @submit.prevent="handleSave">
       <n-form-item :label="t('settings.ai.enabled')">
         <n-switch v-model:value="enabled" />
+      </n-form-item>
+
+      <n-form-item :label="t('settings.ai.bankPdfFallback')">
+        <n-switch
+          id="ai-bank-pdf-fallback"
+          v-model:value="bankPdfFallbackEnabled"
+          :aria-label="t('settings.ai.bankPdfFallback')"
+          :disabled="!loadedSettings"
+        />
+        <template #feedback>{{ t('settings.ai.bankPdfFallbackHelp') }}</template>
       </n-form-item>
 
       <n-form-item :label="t('settings.ai.apiProtocol')">

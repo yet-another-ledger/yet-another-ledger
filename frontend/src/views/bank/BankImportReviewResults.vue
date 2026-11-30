@@ -6,6 +6,7 @@ import BankCamtBalanceEvidence from './BankCamtBalanceEvidence.vue'
 import BankCamtEntryEvidence from './BankCamtEntryEvidence.vue'
 import BankImportDateObservations from './BankImportDateObservations.vue'
 import BankImportDiagnostics from './BankImportDiagnostics.vue'
+import BankPdfPrintedFields from './BankPdfPrintedFields.vue'
 import { candidateFields, statementFields } from './bankImportRevision'
 
 defineProps<{
@@ -16,7 +17,10 @@ defineProps<{
   showRevision?: boolean
   revisionDisabled?: boolean
 }>()
-const emit = defineEmits<{ edit: [statement: BankStatementGroup, candidate?: BankCandidate] }>()
+const emit = defineEmits<{
+  edit: [statement: BankStatementGroup, candidate?: BankCandidate]
+  original: [page: number]
+}>()
 const { t } = useI18n()
 const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
 </script>
@@ -55,7 +59,16 @@ const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
       </div>
       <div>
         <dt>{{ t('bankImport.originalLocation') }}</dt>
-        <dd>{{ evidenceLocation(statement.source_location) }}</dd>
+        <dd>
+          <n-button
+            v-if="preview.file.format === 'PDF' && statement.source_location?.page != null"
+            text
+            @click="emit('original', statement.source_location.page)"
+          >
+            {{ evidenceLocation(statement.source_location) }}
+          </n-button>
+          <template v-else>{{ evidenceLocation(statement.source_location) }}</template>
+        </dd>
       </div>
       <template v-if="statement.csv">
         <div>
@@ -126,11 +139,21 @@ const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
             <dt>{{ t(`bankImport.field.${key}`) }}</dt>
             <dd>{{ showValue(candidate[key]) }}</dd>
           </div>
-          <div v-if="candidate.camt">
+          <div v-if="candidate.camt || (preview.file.format === 'PDF' && candidate.source_location.page != null)">
             <dt>{{ t('bankImport.originalLocation') }}</dt>
-            <dd>{{ evidenceLocation(candidate.source_location) }}</dd>
+            <dd>
+              <n-button
+                v-if="preview.file.format === 'PDF' && candidate.source_location.page != null"
+                text
+                @click="emit('original', candidate.source_location.page)"
+              >
+                {{ evidenceLocation(candidate.source_location) }}
+              </n-button>
+              <template v-else>{{ evidenceLocation(candidate.source_location) }}</template>
+            </dd>
           </div>
         </dl>
+        <BankPdfPrintedFields v-if="candidate.pdf" :printed="candidate.pdf" :show-value="showValue" />
         <BankImportDateObservations
           :observations="candidate.date_observations"
           :evidence-location="evidenceLocation"

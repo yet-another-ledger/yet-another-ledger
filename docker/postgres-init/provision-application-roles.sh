@@ -155,11 +155,19 @@ ALTER DATABASE :"DBNAME" OWNER TO :"migration_user";
 
 GRANT CONNECT ON DATABASE :"DBNAME" TO :"app_user";
 GRANT USAGE ON SCHEMA public TO :"app_user";
+BEGIN;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_user";
 -- M15's operation log is append-only. Provisioning may run again after
 -- migrations, so restore its narrower table grant when that table exists.
 SELECT format('REVOKE DELETE ON TABLE %I.%I FROM %I', 'public', 'agent_operation', :'app_user')
 WHERE to_regclass('public.agent_operation') IS NOT NULL \gexec
+-- Bank PDF attempts retain their original identity and can acknowledge a
+-- result once. Restore the migration's column grant on existing volumes.
+SELECT format('REVOKE UPDATE, DELETE ON TABLE public.bank_pdf_page_attempt FROM %I', :'app_user')
+WHERE to_regclass('public.bank_pdf_page_attempt') IS NOT NULL \gexec
+SELECT format('GRANT UPDATE (finished_at, outcome) ON TABLE public.bank_pdf_page_attempt TO %I', :'app_user')
+WHERE to_regclass('public.bank_pdf_page_attempt') IS NOT NULL \gexec
+COMMIT;
 -- ``UPDATE`` permits setval(), which lets the runtime role move application
 -- counters.  Explicitly revoke it as well as granting the minimum runtime
 -- sequence privileges so a rerun converges old provisioned volumes.

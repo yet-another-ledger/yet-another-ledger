@@ -20,9 +20,10 @@ vi.mock('naive-ui', () => {
   }
   const button = { props: ['attrType'], template: '<button :type="attrType || \'button\'"><slot /></button>' }
   const checkbox = { props: ['checked'], emits: ['update:checked'], template: '<input type="checkbox" :checked="checked" @change="$emit(\'update:checked\', $event.target.checked)" />' }
+  const toggle = { props: ['value'], emits: ['update:value'], template: '<input type="checkbox" :checked="value" @change="$emit(\'update:value\', $event.target.checked)" />' }
   return {
     NAlert: box, NButton: button, NCheckbox: checkbox, NForm: form,
-    NFormItem: box, NInput: input, NSelect: select, NSpace: box, NSpin: box, NSwitch: checkbox,
+    NFormItem: box, NInput: input, NSelect: select, NSpace: box, NSpin: box, NSwitch: toggle,
   }
 })
 
@@ -40,6 +41,46 @@ const envSettings = {
 afterEach(() => vi.clearAllMocks())
 
 describe('AiSettingsForm', () => {
+  it('loads the saved PDF preference and saves only the changed setting', async () => {
+    api.get.mockResolvedValue({ ...envSettings, bank_pdf_fallback_enabled: true })
+    api.put.mockResolvedValue({ ...envSettings, bank_pdf_fallback_enabled: false })
+    const wrapper = mount(AiSettingsForm, { global: { plugins: [i18n] } })
+    await flushPromises()
+    const toggle = wrapper.get<HTMLInputElement>('#ai-bank-pdf-fallback')
+    expect(toggle.element.checked).toBe(true)
+    await toggle.setValue(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/api/v1/settings/ai', { bank_pdf_fallback_enabled: false })
+    expect(api.post).not.toHaveBeenCalled()
+    expect(toggle.element.checked).toBe(false)
+  })
+
+  it('keeps a newer PDF fallback edit made while a save is pending', async () => {
+    const saved = { ...envSettings, bank_pdf_fallback_enabled: true }
+    api.get.mockResolvedValue(envSettings)
+    let finishSave!: (value: typeof saved) => void
+    api.put.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve }))
+    api.put.mockResolvedValue({ ...envSettings, bank_pdf_fallback_enabled: false })
+    const wrapper = mount(AiSettingsForm, { global: { plugins: [i18n] } })
+    await flushPromises()
+    const toggle = wrapper.get<HTMLInputElement>('#ai-bank-pdf-fallback')
+    expect(toggle.element.checked).toBe(false)
+
+    await toggle.setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.put).toHaveBeenLastCalledWith('/api/v1/settings/ai', { bank_pdf_fallback_enabled: true })
+    await toggle.setValue(false)
+    finishSave(saved)
+    await flushPromises()
+
+    expect(toggle.element.checked).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.put).toHaveBeenLastCalledWith('/api/v1/settings/ai', { bank_pdf_fallback_enabled: false })
+  })
+
   it('sends only the changed protocol when saving an environment-backed setup', async () => {
     api.get.mockResolvedValue(envSettings)
     api.put.mockResolvedValue({ ...envSettings, api_protocol: 'responses' })

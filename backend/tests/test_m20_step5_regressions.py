@@ -126,6 +126,7 @@ async def test_protocol_only_owner_save_keeps_environment_fields_live(
         "api_key_set": True,
         "model": "synthetic-model-one",
         "receipt_prompt": "",
+        "bank_pdf_fallback_enabled": False,
     }
     saved = await db_client.put(
         "/api/v1/settings/ai", json={"api_protocol": "responses"}
@@ -191,6 +192,7 @@ async def test_protocol_only_owner_save_keeps_environment_fields_live(
         "api_key_set": True,
         "model": "synthetic-model-two",
         "receipt_prompt": "",
+        "bank_pdf_fallback_enabled": False,
     }
     probe = await db_client.post(
         "/api/v1/settings/ai/test", json={"api_protocol": "responses"}
@@ -384,6 +386,7 @@ async def test_protocol_only_owner_save_keeps_environment_fields_live(
         "api_key_set": False,
         "model": "synthetic-model-two",
         "receipt_prompt": "",
+        "bank_pdf_fallback_enabled": False,
     }
     legacy_saved = await db_client.put(
         "/api/v1/settings/ai", json={"api_protocol": "responses"}

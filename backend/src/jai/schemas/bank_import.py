@@ -362,6 +362,13 @@ class BankCsvStatementRead(BaseModel):
     )
 
 
+class BankPdfCandidateRead(BaseModel):
+    transaction_type: str | None
+    money_in: str | None
+    money_out: str | None
+    balance_after: str | None
+
+
 class BankCandidateRead(BaseModel):
     id: UUID
     source_location: BankEvidenceLocation
@@ -376,6 +383,50 @@ class BankCandidateRead(BaseModel):
     reference: str | None
     camt: BankCamtEntryRead | None = None
     csv: BankCsvCandidateRead | None = None
+    pdf: BankPdfCandidateRead | None = None
+
+
+type BankPdfPageStatus = Literal[
+    "TEXT_EXTRACTED", "SUMMARY_ONLY", "EMPTY", "PENDING", "FAILED", "SUGGESTED", "REVIEWED"
+]
+type BankPdfPageFailure = Literal[
+    "FALLBACK_DISABLED",
+    "PROVIDER_UNAVAILABLE",
+    "TIMEOUT",
+    "PROVIDER_ERROR",
+    "INVALID_SUGGESTION",
+    "PAGE_UNREADABLE",
+]
+
+
+class BankPdfPageAttemptRead(BaseModel):
+    review_version: int = Field(ge=1)
+    trigger: Literal["AUTOMATIC", "RETRY"]
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class BankPdfObservation(BaseModel):
+    source_label: str
+    raw_value: str
+    source_location: BankEvidenceLocation
+
+
+class BankPdfPageRead(BaseModel):
+    page_number: int = Field(ge=1)
+    source_location: BankEvidenceLocation
+    status: BankPdfPageStatus
+    failure: BankPdfPageFailure | None
+    observations: list[BankPdfObservation]
+    suggestions: list[BankCandidateRead]
+    attempt: BankPdfPageAttemptRead | None
+
+
+class BankPdfPreviewRead(BaseModel):
+    total_pages: int = Field(ge=0)
+    completed_pages: int = Field(ge=0, description="Original pages fully extracted or reviewed.")
+    summary_only: bool
+    pages: list[BankPdfPageRead]
 
 
 class BankStatementGroupRead(BaseModel):
@@ -421,6 +472,7 @@ class BankImportSummaryRead(BaseModel):
 class BankImportPreviewRead(BankImportSummaryRead):
     diagnostics: list[BankReviewDiagnostic]
     statements: list[BankStatementGroupRead]
+    pdf: BankPdfPreviewRead | None = None
 
 
 class BankImportListRead(BaseModel):
@@ -539,12 +591,17 @@ class BankCsvConfirmationRead(BaseModel):
 
 class BankImportRevisionRequest(BankImportVersionRequest):
     reason: NonBlankText
-    statements: list[BankStatementGroupRevision] = Field(min_length=1)
+    statements: list[BankStatementGroupRevision] = Field(default_factory=list)
+    accept_pdf_pages: list[Annotated[int, Field(ge=1, strict=True)]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def require_unique_statements(self) -> Self:
         if len({statement.id for statement in self.statements}) != len(self.statements):
             raise ValueError("Each statement can be revised once per request.")
+        if len(set(self.accept_pdf_pages)) != len(self.accept_pdf_pages):
+            raise ValueError("Each page can be accepted once per request.")
+        if not self.statements and not self.accept_pdf_pages:
+            raise ValueError("Supply a statement or page to review.")
         return self
 
 
@@ -582,5 +639,13 @@ class BankImportUploadError(BaseModel):
 
 class BankImportRevisionError(BaseModel):
     detail: Literal[
-        "BANK_IMPORT_COVERAGE_ORDER", "BANK_CAMT_SOURCE_MISMATCH", "BANK_CSV_SOURCE_MISMATCH"
+        "BANK_IMPORT_COVERAGE_ORDER",
+        "BANK_CAMT_SOURCE_MISMATCH",
+        "BANK_CSV_SOURCE_MISMATCH",
+        "BANK_PDF_PAGE_NOT_SUGGESTED",
+        "BANK_PDF_SOURCE_MISMATCH",
     ]
+
+
+class BankPdfRetryError(BaseModel):
+    detail: Literal["BANK_PDF_PAGE_NOT_FOUND", "BANK_PDF_PAGE_NOT_RETRYABLE"]

@@ -24,6 +24,8 @@ const props = defineProps<{
   fallbackFilename?: string
   /** Quote context enables localized appendix-specific composition errors. */
   quoteId?: string
+  /** One-based original page. Also supports PDF downloads served as octet streams. */
+  page?: number
 }>()
 
 const emit = defineEmits<{
@@ -54,10 +56,16 @@ async function load(src: string) {
   loading.value = true
   try {
     const { blob, filename } = await fetchBlob(src, props.fallbackFilename ?? 'document.pdf')
+    let pdf = blob
+    if (props.page !== undefined) {
+      // Do not render unexpected content from the original-file endpoint inline.
+      if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error(t('pdf.previewFailed'))
+      pdf = blob.slice(0, blob.size, 'application/pdf')
+    }
     if (generation !== requestGeneration) return
     currentBlob = blob
     currentFilename = filename
-    objectUrl.value = URL.createObjectURL(blob)
+    objectUrl.value = URL.createObjectURL(pdf)
   } catch (e: unknown) {
     if (generation !== requestGeneration) return
     const quoteMessage = props.quoteId
@@ -124,9 +132,10 @@ onBeforeUnmount(() => {
       </div>
       <iframe
         v-else-if="objectUrl"
-        :src="objectUrl"
+        :key="page"
+        :src="page === undefined ? objectUrl : `${objectUrl}#page=${page}`"
         class="pdf-preview-frame"
-        title="PDF preview"
+        :title="t('pdf.preview')"
       />
     </div>
     <template #footer>

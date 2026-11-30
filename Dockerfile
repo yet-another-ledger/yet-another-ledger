@@ -29,8 +29,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # parts and Settings safely assembles runtime/migration URLs; explicit full
 # URLs remain available for external or legacy deployments.
 FROM python:3.12-slim-bookworm AS runtime
-# WeasyPrint system libraries (D1 – M9 PDF rendering) + Noto fonts for
-# full Unicode/CJK coverage.  Cleaned in the same layer to keep image size down.
+# WeasyPrint libraries, Noto fonts and local English/Dutch bank-statement OCR.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libpango-1.0-0 \
         libpangocairo-1.0-0 \
@@ -40,6 +39,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         shared-mime-info \
         fonts-noto-core \
         fonts-noto-cjk \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-nld \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
