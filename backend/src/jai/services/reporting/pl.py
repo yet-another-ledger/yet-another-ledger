@@ -61,8 +61,10 @@ Granularity
 
 from __future__ import annotations
 
+import re
 import uuid
 from calendar import isleap
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Literal
@@ -81,7 +83,10 @@ from jai.models._enums import (
 from jai.models.document import InvoiceCorrection
 from jai.models.expense import Expense
 from jai.models.external_sales import ExternalSale
+from jai.models.fixed_asset import FixedAsset, FixedAssetAnnualUse
 from jai.models.invoice import Invoice
+from jai.models.mileage import MileageTrip
+from jai.schemas.income_tax import IncomeTaxSourceKind
 from jai.schemas.report import ExternalSaleReportReference, ProfitLossReport, ProfitLossSeriesItem
 from jai.services.expense import compute_annual_pl_cost, compute_pl_cost_basis
 from jai.services.money import quantize_to_minor_unit
@@ -201,179 +206,178 @@ def _build_empty_buckets(
     return buckets
 
 
-async def compute_profit_loss(
+@dataclass(frozen=True, slots=True)
+class ProfitLossContribution:
+    """One sourced amount recognized by the established accrual report."""
+
+    kind: IncomeTaxSourceKind
+    document_id: uuid.UUID
+    recognized_on: date
+    amount: Decimal
+    currency: str | None = None
+    document_reference: str | None = None
+    related_document_id: uuid.UUID | None = None
+    category_id: uuid.UUID | None = None
+    category_label: str | None = None
+    provisional: bool = False
+    external_source_name: str | None = None
+
+    @property
+    def id(self) -> str:
+        return f"{self.kind}:{self.document_id}:{self.recognized_on.isoformat()}"
+
+    @property
+    def is_revenue(self) -> bool:
+        return self.kind in {"invoice", "invoice_credit", "external_sale"}
+
+
+def _persisted_basis_currency(currency: str | None, exchange_rate: object) -> str | None:
+    # Legacy base-money mirrors are denominated in the document currency at rate 1.
+    # A different rate carries no separate persisted base-currency code.
+    if (isinstance(currency, str) and exchange_rate == Decimal("1")
+            and re.fullmatch(r"[A-Z]{3}", currency)):
+        return currency
+    return None
+
+
+async def read_profit_loss_contributions(
     session: AsyncSession,
     company_id: uuid.UUID,
     date_from: date,
     date_to: date,
-    granularity: Literal["month", "quarter"],
-) -> ProfitLossReport:
-    """Compute the P/L report for [date_from, date_to] for *company_id*.
-
-    Parameters
-    ----------
-    session:
-        Async SQLAlchemy session (read-only usage).
-    company_id:
-        Tenant scope.
-    date_from, date_to:
-        Inclusive date range (D2: by document date).
-    granularity:
-        ``'month'`` or ``'quarter'``.
-
-    Returns
-    -------
-    ProfitLossReport
-        Aggregated report with series and top-level totals.
-    """
+) -> list[ProfitLossContribution]:
+    """Read the recognized inputs, already rounded at their existing recognition points."""
     await set_rls_company(session, company_id)
-    buckets = _build_empty_buckets(date_from, date_to, granularity)
+    contributions: list[ProfitLossContribution] = []
 
-    # -------------------------------------------------------------------
-    # 1. Revenue: qualifying invoices (D3, D4)
-    # -------------------------------------------------------------------
     revenue_statuses = [InvoiceStatus.SENT, InvoiceStatus.COMPLETED]
-    stmt_inv = select(Invoice).where(
-        and_(
-            Invoice.company_id == company_id,
-            # Advance never creates revenue; Final is the full edited project
-            # event (not its residual payable amount).
-            Invoice.document_kind.in_(
-                [
-                    InvoiceDocumentKind.STANDARD,
-                    InvoiceDocumentKind.FINAL,
-                ]
-            ),
-            Invoice.status.in_(revenue_statuses),
-            Invoice.invoice_date >= date_from,
-            Invoice.invoice_date <= date_to,
-        )
+    invoice_query = select(Invoice).where(
+        Invoice.company_id == company_id,
+        # Advance never creates revenue. Final contributes the full edited project.
+        Invoice.document_kind.in_([InvoiceDocumentKind.STANDARD, InvoiceDocumentKind.FINAL]),
+        Invoice.status.in_(revenue_statuses),
+        Invoice.invoice_date.between(date_from, date_to),
     )
-    result_inv = await session.execute(stmt_inv)
-    invoices = result_inv.scalars().all()
+    invoices = (await session.execute(invoice_query)).scalars().all()
+    for invoice in invoices:
+        contributions.append(ProfitLossContribution(
+            "invoice", invoice.id, invoice.invoice_date,
+            quantize_to_minor_unit(Decimal(str(invoice.base_taxable_amount))),
+            currency=_persisted_basis_currency(invoice.currency, invoice.exchange_rate),
+            document_reference=invoice.invoice_number,
+        ))
 
-    for inv in invoices:
-        inv_date = inv.invoice_date
-        key = _bucket_key(inv_date, granularity)
-        # D4: use base_taxable_amount (EUR base, post-discount taxable net).
-        # Quantise to minor unit to normalise DB NUMERIC(18,3) scale → 2 dp,
-        # keeping revenue_net / profit output at the same precision as
-        # expense_actual (M7.5 / D6).  The value is already to-the-cent from
-        # M7.5 line-level rounding, so this is a pure scale normalisation
-        # (no numeric change).
-        amount = quantize_to_minor_unit(Decimal(str(inv.base_taxable_amount)))
-        if key in buckets:
-            buckets[key]["revenue_net"] = buckets[key]["revenue_net"] + amount
-
-    # Credit revenue timing is an immutable issue-time fact.  In particular,
-    # a pre-Final Advance Credit has affects_revenue=false and must not reduce
-    # P/L, while its later Final naturally restates the project net.
+    # The issue-time fact excludes pre-Final Advance Credits from revenue.
     credit_result = await session.execute(
         select(Invoice, InvoiceCorrection)
-        .join(InvoiceCorrection, InvoiceCorrection.credit_note_id == Invoice.id)
+        .join(
+            InvoiceCorrection,
+            and_(
+                InvoiceCorrection.credit_note_id == Invoice.id,
+                InvoiceCorrection.company_id == Invoice.company_id,
+            ),
+        )
         .where(
             Invoice.company_id == company_id,
             Invoice.document_kind == InvoiceDocumentKind.CREDIT_NOTE,
             Invoice.status.in_(revenue_statuses),
             InvoiceCorrection.affects_revenue.is_(True),
-            Invoice.invoice_date >= date_from,
-            Invoice.invoice_date <= date_to,
+            Invoice.invoice_date.between(date_from, date_to),
         )
     )
     for credit, correction in credit_result.all():
-        key = _bucket_key(credit.invoice_date, granularity)
-        if key in buckets:
-            buckets[key]["revenue_net"] = buckets[key]["revenue_net"] - quantize_to_minor_unit(
-                Decimal(str(correction.issued_base_net_amount))
-            )
+        contributions.append(ProfitLossContribution(
+            "invoice_credit", credit.id, credit.invoice_date,
+            -quantize_to_minor_unit(Decimal(str(correction.issued_base_net_amount))),
+            currency=_persisted_basis_currency(credit.currency, credit.exchange_rate),
+            document_reference=credit.invoice_number,
+            related_document_id=correction.source_invoice_id,
+        ))
 
-    external_sales: list[ExternalSaleReportReference] = []
     external_result = await session.scalars(
         select(ExternalSale)
         .where(
             ExternalSale.status == "POSTED",
             ExternalSale.include_in_pl.is_(True),
-            ExternalSale.document_date >= date_from,
-            ExternalSale.document_date <= date_to,
+            ExternalSale.document_date.between(date_from, date_to),
         )
         .order_by(ExternalSale.document_date, ExternalSale.id)
     )
     for sale in external_result.all():
         if sale.document_date is None or sale.original_net_total is None:
             continue
-        amount = quantize_to_minor_unit(Decimal(str(sale.original_net_total)))
-        key = _bucket_key(sale.document_date, granularity)
-        if key in buckets:
-            buckets[key]["revenue_net"] += amount
-            external_sales.append(
-                ExternalSaleReportReference(
-                    external_sale_id=str(sale.id),
-                    source_name=sale.posted_source_name or "External source",
-                    original_number=sale.original_number or "",
-                    event_date=sale.document_date,
-                )
-            )
+        contributions.append(ProfitLossContribution(
+            "external_sale", sale.id, sale.document_date,
+            quantize_to_minor_unit(Decimal(str(sale.original_net_total))),
+            currency="EUR",  # M16 accepts posted external sales in EUR only.
+            document_reference=sale.original_number,
+            external_source_name=sale.posted_source_name or "External source",
+        ))
 
-    # -------------------------------------------------------------------
-    # 2. Expenses: confirmed expenses with depreciation/business% (D3, D-DEP, D-PCT)
-    # -------------------------------------------------------------------
-    # We need ALL confirmed expenses whose depreciation windows overlap with
-    # [date_from, date_to].  An expense started on year(expense_date) and
-    # covering years [start_year .. start_year + depreciation_years - 1].
-    # Its anniversary dates can fall in any of those years.
-    # We fetch all confirmed expenses and filter anniversary dates in Python
-    # (avoids complex SQL year arithmetic; expense counts are small).
-    stmt_exp = select(Expense).where(
-        and_(
-            Expense.company_id == company_id,
-            Expense.is_draft.is_(False),
-            Expense.include_in_pl.is_(True),
-        )
+    # A confirmed expense can contribute on later purchase anniversaries.
+    expense_query = select(Expense).where(
+        Expense.company_id == company_id,
+        Expense.is_draft.is_(False),
+        Expense.include_in_pl.is_(True),
     )
-    result_exp = await session.execute(stmt_exp)
-    expenses = result_exp.scalars().all()
-
-    from jai.models.fixed_asset import FixedAsset
-
+    expenses = (await session.execute(expense_query)).scalars().all()
     fixed_assets = (await session.scalars(select(FixedAsset))).all()
-    from jai.models.fixed_asset import FixedAssetAnnualUse
-    from jai.services.fixed_asset_preview import apply_yearly_business_use
-
     annual_rows = (await session.scalars(select(FixedAssetAnnualUse))).all()
     annual_by_asset: dict[uuid.UUID, list[FixedAssetAnnualUse]] = {}
     for annual in annual_rows:
         annual_by_asset.setdefault(annual.asset_id, []).append(annual)
     converted_source_ids = {asset.acquisition_expense_id for asset in fixed_assets}
+    asset_currencies: dict[uuid.UUID, str | None] = {}
+    if converted_source_ids:
+        asset_expenses = await session.execute(
+            select(Expense.id, Expense.currency, Expense.exchange_rate)
+            .where(Expense.id.in_(converted_source_ids))
+        )
+        asset_currencies = {
+            expense_id: _persisted_basis_currency(currency, rate)
+            for expense_id, currency, rate in asset_expenses
+        }
 
-    for exp in expenses:
-        if exp.id in converted_source_ids:
+    mileage_ids = {
+        expense.id for expense in expenses if ExpenseKind(expense.kind) == ExpenseKind.MILEAGE
+    }
+    trip_ids: dict[uuid.UUID, uuid.UUID] = {}
+    if mileage_ids:
+        trips = (await session.execute(
+            select(MileageTrip.expense_id, MileageTrip.id).where(
+                MileageTrip.company_id == company_id, MileageTrip.expense_id.in_(mileage_ids)
+            )
+        )).all()
+        trip_ids = {expense_id: trip_id for expense_id, trip_id in trips}
+
+    for expense in expenses:
+        if expense.id in converted_source_ids:
             continue
-        slice_amount = _annual_slice(exp)
-        start_year = exp.expense_date.year
-        dep_years = int(exp.depreciation_years)
+        amount = _annual_slice(expense)
+        kind: IncomeTaxSourceKind = (
+            "mileage" if ExpenseKind(expense.kind) == ExpenseKind.MILEAGE else "expense"
+        )
+        for year in range(expense.expense_date.year, expense.expense_date.year + int(
+            expense.depreciation_years
+        )):
+            anniversary = _anniversary_date(expense.expense_date, year)
+            if date_from <= anniversary <= date_to:
+                contributions.append(ProfitLossContribution(
+                    kind, expense.id, anniversary, amount,
+                    currency=_persisted_basis_currency(expense.currency, expense.exchange_rate),
+                    document_reference=expense.reference,
+                    related_document_id=trip_ids.get(expense.id),
+                    category_id=expense.category_id,
+                    category_label=expense.category_name,
+                ))
 
-        for yr_offset in range(dep_years):
-            year = start_year + yr_offset
-            ann_date = _anniversary_date(exp.expense_date, year)
-            # Only attribute this slice if the anniversary falls in [from, to]
-            if ann_date < date_from or ann_date > date_to:
-                continue
-            key = _bucket_key(ann_date, granularity)
-            if key in buckets:
-                buckets[key]["expense_actual"] = buckets[key]["expense_actual"] + slice_amount
-                cost_key = (
-                    "mileage_expense_actual"
-                    if ExpenseKind(exp.kind) == ExpenseKind.MILEAGE
-                    else "other_expense_actual"
-                )
-                buckets[key][cost_key] += slice_amount
-
-    # Converted purchases stop contributing the legacy Expense amortization.
-    # The register and P/L share the Step 1 schedule calculation.
-    from jai.services.fixed_asset_preview import build_monthly_fixed_asset_schedule
+    # Converted purchases contribute the register's completed monthly schedule.
+    from jai.services.fixed_asset_preview import (
+        apply_yearly_business_use,
+        build_monthly_fixed_asset_schedule,
+    )
 
     today = date.today()
-    provisional_buckets: set[tuple[int, int]] = set()
     for asset in fixed_assets:
         if asset.in_service_date is None:
             continue
@@ -389,16 +393,51 @@ async def compute_profit_loss(
             schedule, Decimal(str(asset.business_percentage)), annuals, asset.use_type
         )
         for row in schedule:
-            if row.period_end > today or row.period_end < date_from or row.period_end > date_to:
-                continue
-            key = _bucket_key(row.period_end, granularity)
-            if key in buckets:
-                amount = row.business_amount
-                buckets[key]["expense_actual"] += amount
-                buckets[key]["other_expense_actual"] += amount
-                buckets[key]["fixed_asset_depreciation"] += amount
-                if row.period_end.year in provisional_years:
-                    provisional_buckets.add(key)
+            if date_from <= row.period_end <= min(date_to, today):
+                contributions.append(ProfitLossContribution(
+                    "fixed_asset_depreciation", asset.id, row.period_end, row.business_amount,
+                    currency=asset_currencies.get(asset.acquisition_expense_id),
+                    document_reference=asset.name,
+                    related_document_id=asset.acquisition_expense_id,
+                    provisional=row.period_end.year in provisional_years,
+                ))
+    return contributions
+
+
+async def compute_profit_loss(
+    session: AsyncSession,
+    company_id: uuid.UUID,
+    date_from: date,
+    date_to: date,
+    granularity: Literal["month", "quarter"],
+) -> ProfitLossReport:
+    """Compute the existing time-series view of the recognized contributions."""
+    contributions = await read_profit_loss_contributions(session, company_id, date_from, date_to)
+    buckets = _build_empty_buckets(date_from, date_to, granularity)
+    external_sales: list[ExternalSaleReportReference] = []
+    provisional_buckets: set[tuple[int, int]] = set()
+    for contribution in contributions:
+        key = _bucket_key(contribution.recognized_on, granularity)
+        bucket = buckets[key]
+        if contribution.is_revenue:
+            bucket["revenue_net"] += contribution.amount
+            if contribution.kind == "external_sale":
+                external_sales.append(ExternalSaleReportReference(
+                    external_sale_id=str(contribution.document_id),
+                    source_name=contribution.external_source_name or "External source",
+                    original_number=contribution.document_reference or "",
+                    event_date=contribution.recognized_on,
+                ))
+            continue
+        bucket["expense_actual"] += contribution.amount
+        if contribution.kind == "mileage":
+            bucket["mileage_expense_actual"] += contribution.amount
+        else:
+            bucket["other_expense_actual"] += contribution.amount
+        if contribution.kind == "fixed_asset_depreciation":
+            bucket["fixed_asset_depreciation"] += contribution.amount
+            if contribution.provisional:
+                provisional_buckets.add(key)
 
     # -------------------------------------------------------------------
     # 3. Build series (sorted by period) and compute top-level totals

@@ -91,6 +91,7 @@ const navOptions = computed<MenuOption[]>(() => [
     icon: renderIcon(BarChartOutline),
     children: [
       { label: t('reports.pl.title'), key: 'report-profit-loss' },
+      { label: t('incomeTax.title'), key: 'report-income-tax' },
       { label: t('reports.vat.navLink'), key: 'report-vat-return' },
       { label: t('reports.icp.navLink'), key: 'report-icp' },
       { label: t('reports.expenses.navLink'), key: 'report-expenses' },
@@ -115,6 +116,7 @@ const activeKey = computed<string | null>(() => {
   if (typeof name === 'string' && name.startsWith('external-sales')) return 'external-sales-list'
   if (typeof name === 'string' && name.startsWith('battery-asset')) return 'battery-assets'
   if (name === 'report-profit-loss') return 'report-profit-loss'
+  if (name === 'report-income-tax') return 'report-income-tax'
   if (name === 'report-vat-return') return 'report-vat-return'
   if (name === 'report-icp') return 'report-icp'
   if (name === 'report-expenses') return 'report-expenses'
@@ -166,6 +168,7 @@ function handleNav(key: string) {
   else if (key === 'battery-assets') void router.push('/battery-assets')
   else if (key === 'recurring-expense-list') void router.push('/recurring-expenses')
   else if (key === 'report-profit-loss') void router.push('/reports/profit-loss')
+  else if (key === 'report-income-tax') void router.push({ name: 'report-income-tax' })
   else if (key === 'report-vat-return') void router.push('/reports/vat-return')
   else if (key === 'report-icp') void router.push('/reports/icp')
   else if (key === 'report-expenses') void router.push('/reports/expenses')

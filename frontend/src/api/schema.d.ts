@@ -4131,6 +4131,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/income-tax/{year}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Income Tax Worksheet
+         * @description Read the annual accrued accounts and the available filing worksheet.
+         */
+        get: operations["get_income_tax_worksheet_api_v1_reports_income_tax__year__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/allocations/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Income Tax Allocations
+         * @description Preview an allocation without changing the audit history or current worksheet.
+         */
+        post: operations["preview_income_tax_allocations_api_v1_reports_income_tax__year__allocations_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/allocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Income Tax Allocations
+         * @description Save a reasoned allocation revision for the expected accounting basis.
+         */
+        put: operations["save_income_tax_allocations_api_v1_reports_income_tax__year__allocations_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/allocations/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Income Tax Allocation Revision
+         * @description Read an immutable allocation revision, including a historical filing edition.
+         */
+        get: operations["get_income_tax_allocation_revision_api_v1_reports_income_tax__year__allocations__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/receipt-inbox": {
         parameters: {
             query?: never;
@@ -10678,6 +10758,333 @@ export interface components {
              * @description Dated advisory warnings for cross-period Credit corrections; no filing state.
              */
             correction_warnings?: components["schemas"]["ReportWarning"][];
+        };
+        /** @enum {string} */
+        IncomeTaxAccountingBasis: "empty" | "supported" | "mixed_currency" | "unsupported_currency" | "unknown_currency";
+        /** IncomeTaxAllocationChange */
+        IncomeTaxAllocationChange: {
+            source: components["schemas"]["IncomeTaxSource"];
+            /** Previous Splits */
+            previous_splits: components["schemas"]["IncomeTaxSplit-Output"][];
+            /**
+             * Previous Mode
+             * @enum {string}
+             */
+            previous_mode: "automatic" | "manual" | "unassigned";
+            /** Previous Can Restore Automatic */
+            previous_can_restore_automatic: boolean;
+        };
+        /** IncomeTaxAllocationCommand */
+        IncomeTaxAllocationCommand: {
+            /** Expected Version */
+            expected_version: number;
+            /** Expected Basis */
+            expected_basis: string;
+            reason: components["schemas"]["IncomeTaxReferenceText"];
+            /**
+             * Edits
+             * @default []
+             */
+            edits?: components["schemas"]["IncomeTaxAllocationEdit"][];
+            /**
+             * Supplement Edits
+             * @default []
+             */
+            supplement_edits?: components["schemas"]["IncomeTaxSupplementEdit"][];
+        };
+        /** IncomeTaxAllocationEdit */
+        IncomeTaxAllocationEdit: {
+            /** Source Id */
+            source_id: string;
+            /**
+             * Splits
+             * @description Complete allocation for this source. Null restores its automatic mapping.
+             */
+            splits: components["schemas"]["IncomeTaxSplit-Input"][] | null;
+        };
+        /** IncomeTaxAllocationError */
+        IncomeTaxAllocationError: {
+            detail: components["schemas"]["IncomeTaxAllocationErrorDetail"];
+        };
+        /** @enum {string} */
+        IncomeTaxAllocationErrorCode: "invalid_allocation" | "version_conflict" | "basis_conflict" | "edition_unavailable" | "accounting_basis_unavailable" | "allocation_version_not_found" | "ambiguous_edition";
+        /** IncomeTaxAllocationErrorDetail */
+        IncomeTaxAllocationErrorDetail: {
+            code: components["schemas"]["IncomeTaxAllocationErrorCode"];
+            /** Current Version */
+            current_version: number | null;
+            /** Current Basis */
+            current_basis: string | null;
+            /** Issues */
+            issues: components["schemas"]["IncomeTaxAllocationIssue"][];
+        };
+        /** IncomeTaxAllocationIssue */
+        IncomeTaxAllocationIssue: {
+            code: components["schemas"]["IncomeTaxIssueCode"];
+            /** Source Id */
+            source_id?: string | null;
+            /** Row Id */
+            row_id?: string | null;
+        };
+        /** IncomeTaxAllocationRevision */
+        IncomeTaxAllocationRevision: {
+            edition: components["schemas"]["IncomeTaxEdition"];
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number;
+            /** Basis Version */
+            basis_version: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Changes */
+            changes: components["schemas"]["IncomeTaxAllocationChange"][];
+            /** Supplement Changes */
+            supplement_changes: components["schemas"]["IncomeTaxSupplementChange"][];
+        };
+        /** IncomeTaxAmountSupplement */
+        "IncomeTaxAmountSupplement-Input": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** IncomeTaxAmountSupplement */
+        "IncomeTaxAmountSupplement-Output": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** @enum {string} */
+        IncomeTaxAvailability: "supported" | "missing_country" | "unsupported_country" | "unavailable_year";
+        /** IncomeTaxCitation */
+        IncomeTaxCitation: {
+            /** Url */
+            url: string;
+            /** Section */
+            section: string;
+        };
+        /** IncomeTaxEdition */
+        IncomeTaxEdition: {
+            /** Country Code */
+            country_code: string;
+            /** Year */
+            year: number;
+            /** Version */
+            version: string;
+        };
+        "IncomeTaxEntryAmount-Input": string;
+        "IncomeTaxEntryAmount-Output": string;
+        /** @enum {string} */
+        IncomeTaxInputMode: "allocation" | "evidence_or_applicability" | "derived_or_evidence" | "derived";
+        /** @enum {string} */
+        IncomeTaxInputStatus: "calculated" | "needs_input" | "confirmed_zero" | "not_applicable";
+        /** @enum {string} */
+        IncomeTaxIssueCode: "unknown_source" | "duplicate_source" | "invalid_row" | "duplicate_row" | "invalid_split_amount" | "unbalanced_split" | "no_change" | "invalid_supplement" | "duplicate_supplement" | "duplicate_evidence" | "not_applicable_with_native_amount";
+        /** IncomeTaxNotApplicableSupplement */
+        IncomeTaxNotApplicableSupplement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "not_applicable";
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** IncomeTaxProfitLoss */
+        IncomeTaxProfitLoss: {
+            /** Revenue */
+            revenue: string;
+            /** Expenses */
+            expenses: string;
+            /** Profit */
+            profit: string;
+            /** Unassigned Revenue */
+            unassigned_revenue: string;
+            /** Unassigned Expenses */
+            unassigned_expenses: string;
+            /** Fixed Asset Depreciation */
+            fixed_asset_depreciation: string;
+            /** Fixed Asset Depreciation Provisional */
+            fixed_asset_depreciation_provisional: boolean;
+            /** Supplemental Revenue */
+            supplemental_revenue: string | null;
+            /** Supplemental Expenses */
+            supplemental_expenses: string | null;
+            /** Supplemental Profit Delta */
+            supplemental_profit_delta: string | null;
+            /** Period Result */
+            period_result: string | null;
+        };
+        IncomeTaxReferenceText: string;
+        /** IncomeTaxRow */
+        IncomeTaxRow: {
+            /** Id */
+            id: string;
+            section: components["schemas"]["IncomeTaxRowSection"];
+            /** Label */
+            label: string;
+            /**
+             * Label Kind
+             * @enum {string}
+             */
+            label_kind: "official" | "worksheet_detail";
+            /** Explanation Key */
+            explanation_key: string;
+            /**
+             * Applicability
+             * @enum {string}
+             */
+            applicability: "always" | "when_relevant" | "requires_assessment";
+            citation: components["schemas"]["IncomeTaxCitation"];
+            sign: components["schemas"]["IncomeTaxRowSign"];
+            input_mode: components["schemas"]["IncomeTaxInputMode"];
+            /** Parent Total */
+            parent_total: string;
+            /** System Amount */
+            system_amount: string | null;
+            /** Allocation Delta */
+            allocation_delta: string | null;
+            /** Supplemental Delta */
+            supplemental_delta: string | null;
+            /** Amount */
+            amount: string | null;
+            input_status: components["schemas"]["IncomeTaxInputStatus"];
+            /** Provisional */
+            provisional: boolean;
+            /** Source Ids */
+            source_ids: string[];
+            /** Can Edit Supplement */
+            can_edit_supplement: boolean;
+            supplement: components["schemas"]["IncomeTaxSupplement-Output"] | null;
+            /** Supplement Needs Review */
+            supplement_needs_review: boolean;
+        };
+        IncomeTaxRowId: string;
+        /** @enum {string} */
+        IncomeTaxRowSection: "profit_loss" | "assets" | "liabilities_equity" | "equity_reconciliation" | "fiscal";
+        /** @enum {string} */
+        IncomeTaxRowSign: "add" | "deduct" | "balance" | "signed";
+        /** @enum {string} */
+        IncomeTaxSide: "income" | "expense";
+        /** IncomeTaxSource */
+        IncomeTaxSource: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["IncomeTaxSourceKind"];
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Document Reference */
+            document_reference: string | null;
+            /** Related Document Id */
+            related_document_id: string | null;
+            /** Category Id */
+            category_id: string | null;
+            /** Category Label */
+            category_label: string | null;
+            /**
+             * Recognized On
+             * Format: date
+             */
+            recognized_on: string;
+            side: components["schemas"]["IncomeTaxSide"];
+            /** Amount */
+            amount: string;
+            /** Currency */
+            currency: string | null;
+            /** Provisional */
+            provisional: boolean;
+            /** Automatic Row Id */
+            automatic_row_id: string | null;
+            /** Eligible Row Ids */
+            eligible_row_ids: string[];
+            /**
+             * Allocation Mode
+             * @enum {string}
+             */
+            allocation_mode: "automatic" | "manual" | "unassigned";
+            /** Can Restore Automatic */
+            can_restore_automatic: boolean;
+            /** Splits */
+            splits: components["schemas"]["IncomeTaxSplit-Output"][];
+        };
+        /** @enum {string} */
+        IncomeTaxSourceKind: "invoice" | "invoice_credit" | "external_sale" | "expense" | "mileage" | "fixed_asset_depreciation";
+        /** IncomeTaxSplit */
+        "IncomeTaxSplit-Input": {
+            row_id: components["schemas"]["IncomeTaxRowId"];
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+        };
+        /** IncomeTaxSplit */
+        "IncomeTaxSplit-Output": {
+            row_id: components["schemas"]["IncomeTaxRowId"];
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+        };
+        "IncomeTaxSupplement-Input": components["schemas"]["IncomeTaxAmountSupplement-Input"] | components["schemas"]["IncomeTaxNotApplicableSupplement"];
+        "IncomeTaxSupplement-Output": components["schemas"]["IncomeTaxAmountSupplement-Output"] | components["schemas"]["IncomeTaxNotApplicableSupplement"];
+        /** IncomeTaxSupplementChange */
+        IncomeTaxSupplementChange: {
+            /** Row Id */
+            row_id: string;
+            previous_decision: components["schemas"]["IncomeTaxSupplement-Output"] | null;
+            decision: components["schemas"]["IncomeTaxSupplement-Output"] | null;
+        };
+        /** IncomeTaxSupplementEdit */
+        IncomeTaxSupplementEdit: {
+            row_id: components["schemas"]["IncomeTaxRowId"];
+            /** @description A sourced P&L decision. Null removes the current decision. */
+            decision: components["schemas"]["IncomeTaxSupplement-Input"] | null;
+        };
+        /** IncomeTaxWorksheet */
+        IncomeTaxWorksheet: {
+            /** Country Code */
+            country_code: string | null;
+            /** Year */
+            year: number;
+            availability: components["schemas"]["IncomeTaxAvailability"];
+            /** Availability Key */
+            availability_key: string;
+            /** Available Years */
+            available_years: number[];
+            edition: components["schemas"]["IncomeTaxEdition"] | null;
+            accounting_basis: components["schemas"]["IncomeTaxAccountingBasis"];
+            /** Currency */
+            currency: string | null;
+            /**
+             * Basis Status
+             * @enum {string}
+             */
+            basis_status: "provisional" | "finalized";
+            /** Basis Version */
+            basis_version: string | null;
+            /** Allocation Version */
+            allocation_version: number | null;
+            profit_loss: components["schemas"]["IncomeTaxProfitLoss"] | null;
+            /** Rows */
+            rows: components["schemas"]["IncomeTaxRow"][];
+            /** Sources */
+            sources: components["schemas"]["IncomeTaxSource"][];
+            /** Unassigned Source Ids */
+            unassigned_source_ids: string[];
         };
         /**
          * InvoiceBusinessSnapshot
@@ -25471,6 +25878,198 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_income_tax_worksheet_api_v1_reports_income_tax__year__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxWorksheet"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_income_tax_allocations_api_v1_reports_income_tax__year__allocations_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncomeTaxAllocationCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxWorksheet"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_income_tax_allocations_api_v1_reports_income_tax__year__allocations_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncomeTaxAllocationCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxWorksheet"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_income_tax_allocation_revision_api_v1_reports_income_tax__year__allocations__version__get: {
+        parameters: {
+            query?: {
+                /** @description Historical filing edition. */
+                edition_version?: string | null;
+                /** @description Country of the historical edition. */
+                country_code?: string | null;
+            };
+            header?: never;
+            path: {
+                year: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationRevision"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
                 };
             };
             /** @description Validation Error */

@@ -282,6 +282,12 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true },
       },
       {
+        path: 'reports/income-tax',
+        name: 'report-income-tax',
+        component: () => import('../views/reports/IncomeTaxWorksheet.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
         path: 'reports/vat-return',
         name: 'report-vat-return',
         component: () => import('../views/reports/VatReturn.vue'),

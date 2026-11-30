@@ -18,7 +18,7 @@ import uuid
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,12 @@ from jai.db import get_session, set_rls_company
 from jai.models._enums import SettingLevel
 from jai.models.company import Company
 from jai.models.user import User
+from jai.schemas.income_tax import (
+    IncomeTaxAllocationCommand,
+    IncomeTaxAllocationError,
+    IncomeTaxAllocationRevision,
+    IncomeTaxWorksheet,
+)
 from jai.schemas.report import (
     DashboardSummary,
     ExpenseReport,
@@ -35,6 +41,7 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
+from jai.services.reporting import income_tax
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -351,3 +358,100 @@ async def get_dashboard(
         year=year,
         tiers=tiers,
     )
+
+
+# Annual income-tax worksheet (M21).
+IncomeTaxYear = Annotated[int, Path(ge=2000, le=2100)]
+IncomeTaxVersion = Annotated[int, Path(ge=1, le=2_147_483_647)]
+_INCOME_TAX_ALLOCATION_ERRORS: dict[int | str, dict[str, object]] = {
+    400: {"model": IncomeTaxAllocationError},
+    409: {"model": IncomeTaxAllocationError},
+}
+
+
+async def _income_tax_actor(
+    user: User = Depends(current_mfa_user),
+    session: AsyncSession = Depends(get_session),
+) -> tuple[uuid.UUID, uuid.UUID]:
+    _owner_only(user)
+    company_id, actor_id = _require_company_id(user), user.id
+    # Release the authentication read before the worksheet chooses its snapshot isolation.
+    await session.rollback()
+    return company_id, actor_id
+
+
+@router.get("/reports/income-tax/{year}")
+async def get_income_tax_worksheet(
+    year: IncomeTaxYear,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> IncomeTaxWorksheet:
+    """Read the annual accrued accounts and the available filing worksheet."""
+    return await income_tax.read_worksheet(session, actor[0], year)
+
+
+async def _income_tax_allocation(
+    session: AsyncSession,
+    actor: tuple[uuid.UUID, uuid.UUID],
+    year: int,
+    body: IncomeTaxAllocationCommand,
+    *,
+    save: bool,
+) -> IncomeTaxWorksheet:
+    company_id, actor_id = actor
+    try:
+        return await income_tax.review_allocations(
+            session, company_id, actor_id, year, body, save=save
+        )
+    except income_tax.IncomeTaxAllocationRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.post(
+    "/reports/income-tax/{year}/allocations/preview",
+    responses=_INCOME_TAX_ALLOCATION_ERRORS,
+)
+async def preview_income_tax_allocations(
+    year: IncomeTaxYear,
+    body: IncomeTaxAllocationCommand,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> IncomeTaxWorksheet:
+    """Preview an allocation without changing the audit history or current worksheet."""
+    return await _income_tax_allocation(session, actor, year, body, save=False)
+
+
+@router.put("/reports/income-tax/{year}/allocations", responses=_INCOME_TAX_ALLOCATION_ERRORS)
+async def save_income_tax_allocations(
+    year: IncomeTaxYear,
+    body: IncomeTaxAllocationCommand,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> IncomeTaxWorksheet:
+    """Save a reasoned allocation revision for the expected accounting basis."""
+    return await _income_tax_allocation(session, actor, year, body, save=True)
+
+
+@router.get(
+    "/reports/income-tax/{year}/allocations/{version}",
+    responses={404: {"model": IncomeTaxAllocationError}, 409: {"model": IncomeTaxAllocationError}},
+)
+async def get_income_tax_allocation_revision(
+    year: IncomeTaxYear,
+    version: IncomeTaxVersion,
+    edition_version: Annotated[
+        str | None, Query(min_length=1, max_length=64, description="Historical filing edition.")
+    ] = None,
+    country_code: Annotated[
+        str | None, Query(pattern=r"^[A-Z]{2}$", description="Country of the historical edition.")
+    ] = None,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> IncomeTaxAllocationRevision:
+    """Read an immutable allocation revision, including a historical filing edition."""
+    try:
+        return await income_tax.read_allocation_revision(
+            session, actor[0], year, version, edition_version, country_code
+        )
+    except income_tax.IncomeTaxAllocationRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc

@@ -74,6 +74,12 @@ from jai.models.fixed_asset import (  # noqa: F401
     FixedAssetAnnualUse,
     FixedAssetRevision,
 )
+from jai.models.income_tax import (  # noqa: F401
+    IncomeTaxAllocationRevisionRecord,
+    IncomeTaxAllocationSourceRecord,
+    IncomeTaxAllocationSplitRecord,
+    IncomeTaxSupplementRecord,
+)
 from jai.models.invoice import Invoice, InvoiceLine, InvoiceLineTax, InvoiceTax  # noqa: F401
 from jai.models.mileage import (  # noqa: F401
     MileageRate,
