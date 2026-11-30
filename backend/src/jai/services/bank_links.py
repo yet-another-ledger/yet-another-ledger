@@ -1,0 +1,187 @@
+"""Trace-only reconciliation of posted entries with existing business records."""
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Literal, cast
+from uuid import UUID
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from jai.db import set_rls_company
+from jai.models.bank_links import BankBusinessLinkRevision, BankBusinessLinkTarget
+from jai.models.bank_posting import BankPostedEntry
+from jai.schemas.bank_links import (
+    BankBusinessLinkAllocation,
+    BankBusinessLinkCommand,
+    BankBusinessLinkConfirm,
+    BankBusinessLinkConflictCode,
+    BankBusinessLinkConflictDetail,
+    BankBusinessLinkKind,
+    BankBusinessLinkNotFoundCode,
+    BankBusinessLinkRead,
+    BankBusinessLinkRevisionRead,
+    BankBusinessLinksRead,
+)
+from jai.services.bank_link_candidates import list_candidates, lock_records
+
+_ENTRY_WRITE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+
+
+class BankBusinessLinkNotFound(LookupError):
+    def __init__(self, code: BankBusinessLinkNotFoundCode) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class BankBusinessLinkConflict(Exception):
+    def __init__(self, code: BankBusinessLinkConflictCode, current_version: int) -> None:
+        self.detail = BankBusinessLinkConflictDetail(code=code, current_version=current_version)
+        super().__init__(code)
+
+
+async def _entry(session: AsyncSession, entry_id: UUID) -> BankPostedEntry:
+    entry = await session.get(BankPostedEntry, entry_id)
+    if entry is None:
+        raise BankBusinessLinkNotFound("BANK_BUSINESS_LINK_ENTRY_NOT_FOUND")
+    return entry
+
+
+async def _history(session: AsyncSession, entry_id: UUID) -> list[BankBusinessLinkRevisionRead]:
+    rows = await session.scalars(select(BankBusinessLinkRevision).where(
+        BankBusinessLinkRevision.entry_id == entry_id,
+    ).order_by(BankBusinessLinkRevision.version))
+    return [BankBusinessLinkRevisionRead(
+        version=row.version, action=cast(Literal["CONFIRM", "REMOVE"], row.action),
+        reason=row.reason, actor_id=row.actor_id, changed_at=row.changed_at,
+        link=BankBusinessLinkRead.model_validate(row.link),
+    ) for row in rows]
+
+
+async def _detail(
+    session: AsyncSession, company_id: UUID, entry: BankPostedEntry,
+    history: list[BankBusinessLinkRevisionRead], kind: BankBusinessLinkKind | None = None,
+    search: str | None = None,
+) -> BankBusinessLinksRead:
+    current = history[-1] if history else None
+    return BankBusinessLinksRead(
+        entry_id=entry.id, bank_amount=entry.amount, currency="EUR",
+        version=current.version if current is not None else 0,
+        candidates=await list_candidates(session, company_id, entry, kind, search),
+        confirmed=current.link if current is not None and current.action == "CONFIRM" else None,
+        history=history,
+    )
+
+
+async def read_links(
+    session: AsyncSession, company_id: UUID, entry_id: UUID,
+    kind: BankBusinessLinkKind | None, search: str | None,
+) -> BankBusinessLinksRead:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    await set_rls_company(session, company_id)
+    entry = await _entry(session, entry_id)
+    return await _detail(
+        session, company_id, entry, await _history(session, entry.id), kind, search,
+    )
+
+
+async def _begin_write(
+    session: AsyncSession, company_id: UUID, entry_id: UUID, expected_version: int,
+) -> tuple[BankPostedEntry, list[BankBusinessLinkRevisionRead]]:
+    await set_rls_company(session, company_id)
+    entry = await _entry(session, entry_id)
+    # Serialize revisions of this immutable entry without updating its bank facts.
+    await session.execute(_ENTRY_WRITE_LOCK, {"key": f"bank-business-links:{entry_id}"})
+    history = await _history(session, entry_id)
+    current = history[-1].version if history else 0
+    if current != expected_version:
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_VERSION_CONFLICT", current)
+    return entry, history
+
+
+def compare_amounts(
+    bank_amount: Decimal, allocations: list[BankBusinessLinkAllocation], version: int,
+) -> BankBusinessLinkRead:
+    comparable_values = []
+    for allocation in allocations:
+        amount = allocation.target.comparable_amount
+        portion = allocation.allocated_amount
+        if portion is not None:
+            if amount is None or portion > abs(amount):
+                raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_INVALID_ALLOCATION", version)
+            amount = portion.copy_sign(amount)
+        comparable_values.append(amount)
+    business_amount = None
+    difference = None
+    if all(amount is not None for amount in comparable_values):
+        business_amount = sum(
+            (amount for amount in comparable_values if amount is not None), Decimal(0),
+        )
+        if bank_amount * business_amount < 0:
+            raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_DIRECTION_MISMATCH", version)
+        difference = bank_amount - business_amount
+    return BankBusinessLinkRead(
+        targets=allocations, bank_amount=bank_amount, business_amount=business_amount,
+        difference=difference,
+    )
+
+
+def _append_revision(
+    session: AsyncSession, entry: BankPostedEntry, actor_id: UUID, body: BankBusinessLinkCommand,
+    action: Literal["CONFIRM", "REMOVE"], link: BankBusinessLinkRead,
+) -> BankBusinessLinkRevisionRead:
+    event = BankBusinessLinkRevisionRead(
+        version=body.expected_version + 1, action=action, reason=body.reason,
+        actor_id=actor_id, changed_at=datetime.now(UTC), link=link,
+    )
+    session.add(BankBusinessLinkRevision(
+        company_id=entry.company_id, entry_id=entry.id, version=event.version,
+        previous_version=body.expected_version or None, action=event.action, reason=event.reason,
+        actor_id=event.actor_id, changed_at=event.changed_at, link=link.model_dump(mode="json"),
+    ))
+    return event
+
+
+async def confirm_links(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankBusinessLinkConfirm,
+) -> BankBusinessLinksRead:
+    version = body.expected_version
+    entry, history = await _begin_write(session, company_id, entry_id, version)
+    if history and history[-1].action == "CONFIRM":
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_ALREADY_CONFIRMED", version)
+    records = await lock_records(session, company_id, body.targets)
+    if len(records) != len(body.targets):
+        raise BankBusinessLinkNotFound("BANK_BUSINESS_LINK_TARGET_NOT_FOUND")
+    invoice_ids = {target.id for target in body.targets if target.kind == "INVOICE"}
+    if any(record.target.kind in {"PAYMENT", "REFUND"} and record.invoice_id in invoice_ids
+           for record in records.values()):
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_OVERLAPPING_TARGETS", version)
+    allocations = [BankBusinessLinkAllocation(
+        target=records[target.kind, target.id].target, allocated_amount=target.allocated_amount,
+    ) for target in body.targets]
+    link = compare_amounts(entry.amount, allocations, version)
+    event = _append_revision(session, entry, actor_id, body, "CONFIRM", link)
+    await session.flush()
+    session.add_all([BankBusinessLinkTarget(
+        company_id=entry.company_id, entry_id=entry.id, version=event.version, position=position,
+        kind=target.kind, invoice_id=target.id if target.kind == "INVOICE" else None,
+        payment_id=target.id if target.kind in {"PAYMENT", "REFUND"} else None,
+        purchase_id=target.id if target.kind == "PURCHASE" else None,
+    ) for position, target in enumerate(body.targets, start=1)])
+    result = await _detail(session, company_id, entry, [*history, event])
+    await session.commit()
+    return result
+
+
+async def remove_links(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankBusinessLinkCommand,
+) -> BankBusinessLinksRead:
+    entry, history = await _begin_write(session, company_id, entry_id, body.expected_version)
+    if not history or history[-1].action != "CONFIRM":
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_NOT_CONFIRMED", body.expected_version)
+    event = _append_revision(session, entry, actor_id, body, "REMOVE", history[-1].link)
+    result = await _detail(session, company_id, entry, [*history, event])
+    await session.commit()
+    return result

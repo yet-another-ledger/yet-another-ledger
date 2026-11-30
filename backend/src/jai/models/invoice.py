@@ -303,6 +303,7 @@ class Invoice(Base):
     # -- Table constraints ----------------------------------------------------
     __table_args__ = (
         UniqueConstraint("company_id", "invoice_number", name="uq_invoice_company_number"),
+        UniqueConstraint("company_id", "id", name="uq_invoice_company_id"),
     )
 
 

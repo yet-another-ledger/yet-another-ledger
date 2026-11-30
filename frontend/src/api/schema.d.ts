@@ -2282,6 +2282,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/entries/{entry_id}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Bank Business Links */
+        get: operations["read_bank_business_links_api_v1_bank_entries__entry_id__links_get"];
+        put?: never;
+        /** Confirm Bank Business Links */
+        post: operations["confirm_bank_business_links_api_v1_bank_entries__entry_id__links_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/entries/{entry_id}/links/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remove Bank Business Links */
+        post: operations["remove_bank_business_links_api_v1_bank_entries__entry_id__links_remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/owner-movements": {
         parameters: {
             query?: never;
@@ -4642,6 +4677,183 @@ export interface components {
             api_protocol?: "responses" | "chat_completions";
             /** Detail */
             detail: string;
+        };
+        /** BankBusinessLinkAllocation */
+        BankBusinessLinkAllocation: {
+            target: components["schemas"]["BankBusinessLinkTarget"];
+            /** Allocated Amount */
+            allocated_amount: string | null;
+        };
+        /** BankBusinessLinkCandidate */
+        BankBusinessLinkCandidate: {
+            kind: components["schemas"]["BankBusinessLinkKind"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Number */
+            number: string | null;
+            /** Label */
+            label: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /**
+             * Amount
+             * @description Signed amount in the business record's currency.
+             */
+            amount: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Comparable Amount
+             * @description Signed amount in EUR when directly comparable to the bank entry.
+             */
+            comparable_amount: string | null;
+            /** Match Sources */
+            match_sources: components["schemas"]["BankBusinessLinkMatchSource"][];
+        };
+        /** BankBusinessLinkCommand */
+        BankBusinessLinkCommand: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+        };
+        /** BankBusinessLinkConfirm */
+        BankBusinessLinkConfirm: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /** Targets */
+            targets: components["schemas"]["BankBusinessLinkTargetInput"][];
+        };
+        /** @enum {string} */
+        BankBusinessLinkConflictCode: "BANK_BUSINESS_LINK_VERSION_CONFLICT" | "BANK_BUSINESS_LINK_ALREADY_CONFIRMED" | "BANK_BUSINESS_LINK_NOT_CONFIRMED" | "BANK_BUSINESS_LINK_DIRECTION_MISMATCH" | "BANK_BUSINESS_LINK_INVALID_ALLOCATION" | "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS";
+        /** BankBusinessLinkConflictDetail */
+        BankBusinessLinkConflictDetail: {
+            code: components["schemas"]["BankBusinessLinkConflictCode"];
+            /** Current Version */
+            current_version: number;
+        };
+        /** BankBusinessLinkConflictResponse */
+        BankBusinessLinkConflictResponse: {
+            detail: components["schemas"]["BankBusinessLinkConflictDetail"];
+        };
+        /** @enum {string} */
+        BankBusinessLinkKind: "INVOICE" | "PAYMENT" | "REFUND" | "PURCHASE";
+        /** @enum {string} */
+        BankBusinessLinkMatchSource: "REFERENCE" | "DESCRIPTION";
+        /** @enum {string} */
+        BankBusinessLinkNotFoundCode: "BANK_BUSINESS_LINK_ENTRY_NOT_FOUND" | "BANK_BUSINESS_LINK_TARGET_NOT_FOUND";
+        /** BankBusinessLinkNotFoundResponse */
+        BankBusinessLinkNotFoundResponse: {
+            detail: components["schemas"]["BankBusinessLinkNotFoundCode"];
+        };
+        /** BankBusinessLinkRead */
+        BankBusinessLinkRead: {
+            /** Targets */
+            targets: components["schemas"]["BankBusinessLinkAllocation"][];
+            /** Bank Amount */
+            bank_amount: string;
+            /**
+             * Business Amount
+             * @description Signed, comparable group total in EUR.
+             */
+            business_amount: string | null;
+            /**
+             * Difference
+             * @description Bank amount less the signed business amount.
+             */
+            difference: string | null;
+        };
+        /** BankBusinessLinkRevisionRead */
+        BankBusinessLinkRevisionRead: {
+            /** Version */
+            version: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "CONFIRM" | "REMOVE";
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+            link: components["schemas"]["BankBusinessLinkRead"];
+        };
+        /** BankBusinessLinkTarget */
+        BankBusinessLinkTarget: {
+            kind: components["schemas"]["BankBusinessLinkKind"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Number */
+            number: string | null;
+            /** Label */
+            label: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /**
+             * Amount
+             * @description Signed amount in the business record's currency.
+             */
+            amount: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Comparable Amount
+             * @description Signed amount in EUR when directly comparable to the bank entry.
+             */
+            comparable_amount: string | null;
+        };
+        /** BankBusinessLinkTargetInput */
+        BankBusinessLinkTargetInput: {
+            kind: components["schemas"]["BankBusinessLinkKind"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** @description Optional positive EUR portion. The server applies the target's sign. */
+            allocated_amount?: string | null;
+        };
+        /** BankBusinessLinksRead */
+        BankBusinessLinksRead: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Bank Amount */
+            bank_amount: string;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "EUR";
+            /** Version */
+            version: number;
+            /** Candidates */
+            candidates: components["schemas"]["BankBusinessLinkCandidate"][];
+            confirmed: components["schemas"]["BankBusinessLinkRead"] | null;
+            /** History */
+            history: components["schemas"]["BankBusinessLinkRevisionRead"][];
         };
         /** BankCamtBalanceObservation */
         BankCamtBalanceObservation: {
@@ -20565,6 +20777,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankLedgerRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_bank_business_links_api_v1_bank_entries__entry_id__links_get: {
+        parameters: {
+            query?: {
+                kind?: components["schemas"]["BankBusinessLinkKind"] | null;
+                search?: string | null;
+            };
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinksRead"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinkNotFoundResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_bank_business_links_api_v1_bank_entries__entry_id__links_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankBusinessLinkConfirm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinksRead"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinkNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_bank_business_links_api_v1_bank_entries__entry_id__links_remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankBusinessLinkCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinksRead"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinkNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"];
                 };
             };
             /** @description Validation Error */

@@ -268,10 +268,11 @@
     <div class="content-block-body">{{ invoice.payment_terms_text }}</div>
 </div>
 {% endif %}
-{% if invoice.bank_text %}
+{% if invoice.bank_text or payment_reference %}
 <div class="content-block">
-    <div class="content-block-title">{{ labels.bank_details }}</div>
-    <div class="content-block-body">{{ invoice.bank_text }}</div>
+    <div class="content-block-title">{{ labels.bank_details }}</div>{% if invoice.bank_text %}
+    <div class="content-block-body">{{ invoice.bank_text }}</div>{% endif %}{% if payment_reference %}
+    <div class="content-block-body">{{ labels.payment_reference }} <strong>{{ payment_reference }}</strong></div>{% endif %}
 </div>
 {% endif %}
 {% if invoice.terms_text %}

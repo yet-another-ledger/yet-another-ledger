@@ -55,6 +55,14 @@ from jai.schemas.bank_import import (
     BankImportVersionRequest,
     BankPdfRetryError,
 )
+from jai.schemas.bank_links import (
+    BankBusinessLinkCommand,
+    BankBusinessLinkConfirm,
+    BankBusinessLinkConflictResponse,
+    BankBusinessLinkKind,
+    BankBusinessLinkNotFoundResponse,
+    BankBusinessLinksRead,
+)
 from jai.schemas.bank_owner import (
     BankDecisionConflictResponse,
     BankDecisionVersionRequest,
@@ -73,7 +81,7 @@ from jai.schemas.bank_posting import (
     BankPostingRequest,
     BankPostingResult,
 )
-from jai.services import bank, bank_import, bank_owner, bank_posting
+from jai.services import bank, bank_import, bank_links, bank_owner, bank_posting
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
 
@@ -198,6 +206,72 @@ async def list_bank_entries(
         return await bank.read_ledger(session, _company(user), source_id)
     except bank.BankSourceNotFound as exc:
         raise HTTPException(status_code=404, detail="Bank source not found.") from exc
+
+
+def _raise_bank_business_link_error(
+    exc: bank_links.BankBusinessLinkNotFound | bank_links.BankBusinessLinkConflict,
+) -> NoReturn:
+    if isinstance(exc, bank_links.BankBusinessLinkConflict):
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump()) from exc
+    raise HTTPException(status_code=404, detail=exc.code) from exc
+
+
+@router.get(
+    "/entries/{entry_id}/links",
+    response_model=BankBusinessLinksRead,
+    responses={404: {"model": BankBusinessLinkNotFoundResponse}},
+)
+async def read_bank_business_links(
+    entry_id: UUID,
+    kind: BankBusinessLinkKind | None = None,
+    search: str | None = Query(default=None, min_length=1, max_length=200),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBusinessLinksRead:
+    try:
+        return await bank_links.read_links(session, _company(user), entry_id, kind, search)
+    except bank_links.BankBusinessLinkNotFound as exc:
+        _raise_bank_business_link_error(exc)
+
+
+@router.post(
+    "/entries/{entry_id}/links",
+    response_model=BankBusinessLinksRead,
+    responses={
+        404: {"model": BankBusinessLinkNotFoundResponse},
+        409: {"model": BankBusinessLinkConflictResponse},
+    },
+)
+async def confirm_bank_business_links(
+    entry_id: UUID,
+    body: BankBusinessLinkConfirm,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankBusinessLinksRead:
+    try:
+        return await bank_links.confirm_links(session, _company(user), user.id, entry_id, body)
+    except (bank_links.BankBusinessLinkNotFound, bank_links.BankBusinessLinkConflict) as exc:
+        _raise_bank_business_link_error(exc)
+
+
+@router.post(
+    "/entries/{entry_id}/links/remove",
+    response_model=BankBusinessLinksRead,
+    responses={
+        404: {"model": BankBusinessLinkNotFoundResponse},
+        409: {"model": BankBusinessLinkConflictResponse},
+    },
+)
+async def remove_bank_business_links(
+    entry_id: UUID,
+    body: BankBusinessLinkCommand,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankBusinessLinksRead:
+    try:
+        return await bank_links.remove_links(session, _company(user), user.id, entry_id, body)
+    except (bank_links.BankBusinessLinkNotFound, bank_links.BankBusinessLinkConflict) as exc:
+        _raise_bank_business_link_error(exc)
 
 
 def _raise_bank_decision_error(

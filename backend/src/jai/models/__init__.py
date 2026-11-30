@@ -11,6 +11,10 @@ from jai.models.bank_import import (  # noqa: F401
     BankImportStatementRevision,
     BankPdfPageAttempt,
 )
+from jai.models.bank_links import (  # noqa: F401
+    BankBusinessLinkRevision,
+    BankBusinessLinkTarget,
+)
 from jai.models.bank_owner import (  # noqa: F401
     BankClassificationRevision,
     BankOwnerMovement,

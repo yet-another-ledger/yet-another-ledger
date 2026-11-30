@@ -1,0 +1,365 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { NAlert, NButton } from 'naive-ui'
+import {
+  confirmBankBusinessLinks,
+  readBankBusinessLinkConflict,
+  readBankBusinessLinks,
+  removeBankBusinessLinks,
+  type BankBusinessLinkCandidate,
+  type BankBusinessLinkKind,
+  type BankBusinessLinks,
+  type BankBusinessLinkTarget,
+} from '../../api/bank'
+import { ApiError } from '../../api/http'
+import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
+import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
+
+const props = defineProps<{ entryId: string }>()
+const emit = defineEmits<{ saving: [active: boolean] }>()
+const { t } = useI18n()
+const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies readonly BankBusinessLinkKind[]
+const targetLimit = 50
+
+const heading = ref<HTMLElement | null>(null)
+const removalInput = ref<HTMLTextAreaElement | null>(null)
+const detail = shallowRef<BankBusinessLinks | null>(null)
+const loading = ref(false)
+const loadFailed = ref(false)
+const saving = ref(false)
+const writeError = ref<string | null>(null)
+const notice = ref<string | null>(null)
+const review = ref<{ version: number; message: string } | null>(null)
+const searchKind = ref<BankBusinessLinkKind | ''>('')
+const searchText = ref('')
+const searchResults = shallowRef<BankBusinessLinkCandidate[] | null>(null)
+const searching = ref(false)
+const searchFailed = ref(false)
+const selected = ref<Array<{ target: BankBusinessLinkTarget; allocation: string }>>([])
+const reason = ref('')
+const removing = ref(false)
+const removalReason = ref('')
+
+const busy = computed(() => loading.value || searching.value || saving.value)
+const controlsDisabled = computed(() => busy.value || loadFailed.value)
+const canWrite = computed(() => !controlsDisabled.value && !review.value && !!detail.value)
+const hasLinkDraft = computed(() => !!selected.value.length || !!reason.value.trim())
+const canSearch = computed(() => !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
+const canConfirm = computed(() => canWrite.value && !detail.value?.confirmed &&
+  selected.value.length > 0 && !!reason.value.trim())
+const canRemove = computed(() => canWrite.value && !!detail.value?.confirmed && !!removalReason.value.trim())
+const candidateGroups = computed(() => [
+  {
+    key: 'suggestions', title: 'suggested', empty: 'noSuggestions', candidates: detail.value?.candidates ?? [],
+  },
+  {
+    key: 'manual', title: 'searchResults', empty: 'noSearchResults', candidates: searchResults.value,
+  },
+])
+
+async function reload() {
+  loading.value = true
+  loadFailed.value = false
+  try {
+    const next = await readBankBusinessLinks(props.entryId)
+    if (next.version < Math.max(detail.value?.version ?? 0, review.value?.version ?? 0)) {
+      loadFailed.value = true
+      return
+    }
+    detail.value = next
+  } catch {
+    loadFailed.value = true
+  } finally {
+    loading.value = false
+  }
+}
+
+async function searchManual() {
+  if (!canSearch.value) return
+  searching.value = true
+  searchFailed.value = false
+  searchResults.value = null
+  try {
+    const next = await readBankBusinessLinks(props.entryId, {
+      kind: searchKind.value || undefined, search: searchText.value.trim() || undefined,
+    })
+    if (detail.value && next.version > detail.value.version) {
+      if (hasLinkDraft.value || removing.value) {
+        review.value = { version: next.version, message: 'bankBusinessLinks.changed' }
+      }
+      await reload()
+    }
+    searchResults.value = next.candidates
+  } catch {
+    searchFailed.value = true
+  } finally {
+    searching.value = false
+  }
+}
+
+function targetKey(target: BankBusinessLinkTarget) {
+  return `${target.kind}/${target.id}`
+}
+
+function isSelected(target: BankBusinessLinkTarget) {
+  return selected.value.some(item => targetKey(item.target) === targetKey(target))
+}
+
+function removeSelected(target: BankBusinessLinkTarget) {
+  selected.value = selected.value.filter(item => targetKey(item.target) !== targetKey(target))
+}
+
+function toggleTarget(target: BankBusinessLinkTarget) {
+  if (isSelected(target)) removeSelected(target)
+  else if (selected.value.length < targetLimit) selected.value.push({ target, allocation: '' })
+}
+
+function beginRemoval() {
+  if (!canWrite.value) return
+  removing.value = true
+  notice.value = null
+  void nextTick(() => removalInput.value?.focus())
+}
+
+function clearRemoval() {
+  removing.value = false
+  removalReason.value = ''
+}
+
+function clearLinkDraft() {
+  selected.value = []
+  reason.value = ''
+}
+
+async function save(action: 'confirm' | 'remove') {
+  const current = detail.value
+  if (!current || (action === 'confirm' ? !canConfirm.value : !canRemove.value)) return
+  saving.value = true
+  writeError.value = null
+  notice.value = null
+  try {
+    if (action === 'confirm') {
+      detail.value = await confirmBankBusinessLinks(props.entryId, {
+        expected_version: current.version,
+        reason: reason.value.trim(),
+        targets: selected.value.map(({ target, allocation }) => ({
+          kind: target.kind,
+          id: target.id,
+          allocated_amount: allocation.trim() || undefined,
+        })),
+      })
+      clearLinkDraft()
+      clearRemoval()
+    } else {
+      detail.value = await removeBankBusinessLinks(props.entryId, {
+        expected_version: current.version, reason: removalReason.value.trim(),
+      })
+      clearRemoval()
+    }
+    notice.value = action === 'confirm' ? 'bankBusinessLinks.confirmedNotice' : 'bankBusinessLinks.removedNotice'
+    void nextTick(() => heading.value?.focus())
+  } catch (error) {
+    const conflict = readBankBusinessLinkConflict(error)
+    if (conflict) {
+      const message = `bankBusinessLinks.conflict.${conflict.code}`
+      if (conflict.current_version !== current.version || conflict.code === 'BANK_BUSINESS_LINK_VERSION_CONFLICT' ||
+        conflict.code === 'BANK_BUSINESS_LINK_ALREADY_CONFIRMED' || conflict.code === 'BANK_BUSINESS_LINK_NOT_CONFIRMED') {
+        review.value = { version: conflict.current_version, message }
+        await reload()
+      } else {
+        writeError.value = message
+      }
+    } else if (error instanceof ApiError && error.status === 422) {
+      writeError.value = 'bankBusinessLinks.invalidInput'
+    } else if (error instanceof ApiError && error.status === 404) {
+      writeError.value = 'bankBusinessLinks.recordUnavailable'
+    } else {
+      writeError.value = 'bankBusinessLinks.writeFailed'
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+watch(saving, active => emit('saving', active))
+onMounted(() => {
+  heading.value?.focus()
+  void reload()
+})
+</script>
+
+<template>
+  <section class="bank-decision-stack bank-business-links" aria-labelledby="bank-business-links-heading">
+    <h4 id="bank-business-links-heading" ref="heading" tabindex="-1">{{ t('bankBusinessLinks.title') }}</h4>
+    <p v-if="loading" role="status">{{ t('bankBusinessLinks.loading') }}</p>
+    <n-alert v-if="loadFailed" type="error" role="alert">
+      {{ t('bankBusinessLinks.loadFailed') }}
+      <n-button text :disabled="busy" @click="reload">{{ t('common.retry') }}</n-button>
+    </n-alert>
+    <n-alert v-if="review" type="warning" role="alert">
+      <p>{{ t(review.message) }} {{ t('bankBusinessLinks.reviewHint') }}</p>
+      <n-button v-if="!controlsDisabled && detail" @click="review = null">{{ t('bankBusinessLinks.useLatest') }}</n-button>
+    </n-alert>
+    <n-alert v-if="writeError" type="error" role="alert">{{ t(writeError) }}</n-alert>
+    <p v-if="notice" role="status">{{ t(notice) }}</p>
+
+    <template v-if="detail">
+      <section v-if="detail.confirmed" class="bank-decision-stack" aria-labelledby="bank-business-confirmed">
+        <h5 id="bank-business-confirmed">{{ t('bankBusinessLinks.confirmed') }}</h5>
+        <BankBusinessLinkSnapshot :link="detail.confirmed" :currency="detail.currency" />
+        <div v-if="!removing" class="bank-decision-actions">
+          <n-button :disabled="!canWrite" @click="beginRemoval">{{ t('bankBusinessLinks.remove') }}</n-button>
+        </div>
+      </section>
+      <div v-else class="bank-decision-stack">
+        <p>{{ t('bankBusinessLinks.noLink') }}</p>
+        <p>{{ t('bankBusinessLinks.draftBankAmount', { currency: detail.currency, amount: detail.bank_amount }) }}</p>
+      </div>
+
+      <form v-if="removing" class="bank-decision-stack bank-decision-form" @submit.prevent="save('remove')">
+        <label class="bank-decision-field">
+          {{ t('bankBusinessLinks.removalReason') }}
+          <textarea ref="removalInput" v-model="removalReason" class="bank-decision-control" :disabled="busy" required />
+        </label>
+        <div class="bank-decision-actions">
+          <n-button :disabled="busy" @click="clearRemoval">{{ t('common.cancel') }}</n-button>
+          <n-button attr-type="submit" type="error" :loading="saving" :disabled="!canRemove">
+            {{ t('bankBusinessLinks.confirmRemoval') }}
+          </n-button>
+        </div>
+      </form>
+
+      <template v-if="!detail.confirmed || hasLinkDraft">
+        <form class="bank-decision-stack bank-decision-form" @submit.prevent="searchManual">
+          <label class="bank-decision-field">
+            {{ t('bankBusinessLinks.recordType') }}
+            <select v-model="searchKind" class="bank-decision-control" :disabled="controlsDisabled">
+              <option value="">{{ t('bankBusinessLinks.allTypes') }}</option>
+              <option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`bankBusinessLinks.kind.${kind}`) }}</option>
+            </select>
+          </label>
+          <label class="bank-decision-field">
+            {{ t('bankBusinessLinks.searchLabel') }}
+            <input v-model="searchText" type="search" class="bank-decision-control" maxlength="200" :disabled="controlsDisabled" />
+          </label>
+          <div class="bank-decision-actions">
+            <n-button attr-type="submit" :loading="searching" :disabled="!canSearch">{{ t('bankBusinessLinks.search') }}</n-button>
+          </div>
+          <p v-if="searchFailed" role="alert">{{ t('bankBusinessLinks.searchFailed') }}</p>
+        </form>
+
+        <template v-for="group in candidateGroups" :key="group.key">
+          <section v-if="group.candidates" class="bank-decision-stack" :aria-labelledby="`bank-business-${group.key}`">
+            <h5 :id="`bank-business-${group.key}`">{{ t(`bankBusinessLinks.${group.title}`) }}</h5>
+            <p v-if="!group.candidates.length">{{ t(`bankBusinessLinks.${group.empty}`) }}</p>
+            <ul v-else class="bank-business-candidates">
+              <li v-for="candidate in group.candidates" :key="targetKey(candidate)">
+                <label class="bank-business-candidate">
+                  <input
+                    type="checkbox" :checked="isSelected(candidate)"
+                    :disabled="controlsDisabled || (selected.length === targetLimit && !isSelected(candidate))"
+                    @change="toggleTarget(candidate)"
+                  />
+                  <span>
+                    <BankBusinessLinkTargetFacts :target="candidate" />
+                    <small v-for="source in candidate.match_sources" :key="source" class="bank-business-match">
+                      {{ t(`bankBusinessLinks.match.${source}`) }}
+                    </small>
+                  </span>
+                </label>
+              </li>
+            </ul>
+          </section>
+        </template>
+
+        <form v-if="hasLinkDraft" class="bank-decision-stack bank-decision-form" @submit.prevent="save('confirm')">
+          <h5>{{ t('bankBusinessLinks.selected') }}</h5>
+          <p v-if="selected.length === targetLimit">{{ t('bankBusinessLinks.selectionLimit', { count: targetLimit }) }}</p>
+          <p v-if="detail.confirmed">{{ t('bankBusinessLinks.confirmedDraft') }}</p>
+          <ul v-if="selected.length" class="bank-decision-history">
+            <li v-for="item in selected" :key="targetKey(item.target)" class="bank-decision-stack">
+              <div class="bank-decision-actions">
+                <BankBusinessLinkTargetFacts :target="item.target" />
+                <n-button
+                  text :disabled="controlsDisabled"
+                  :aria-label="t('bankBusinessLinks.removeSelection', { record: item.target.number || item.target.label || item.target.id })"
+                  @click="removeSelected(item.target)"
+                >{{ t('bankBusinessLinks.removeFromDraft') }}</n-button>
+              </div>
+              <label v-if="item.target.comparable_amount !== null" class="bank-decision-field">
+                {{ t('bankBusinessLinks.allocationLabel', { currency: detail.currency }) }}
+                <input v-model="item.allocation" class="bank-decision-control" type="text" inputmode="decimal" :disabled="controlsDisabled" />
+              </label>
+            </li>
+          </ul>
+          <label class="bank-decision-field">
+            {{ t('bankBusinessLinks.linkReason') }}
+            <textarea v-model="reason" class="bank-decision-control" :disabled="controlsDisabled" required />
+          </label>
+          <div class="bank-decision-actions">
+            <n-button :disabled="busy" @click="clearLinkDraft">{{ t('bankBusinessLinks.cancelDraft') }}</n-button>
+            <n-button attr-type="submit" type="primary" :loading="saving && !removing" :disabled="!canConfirm">
+              {{ t('bankBusinessLinks.confirm') }}
+            </n-button>
+          </div>
+        </form>
+      </template>
+
+      <section v-if="detail.history.length" class="bank-decision-stack" aria-labelledby="bank-business-history">
+        <h5 id="bank-business-history">{{ t('bankBusinessLinks.history') }}</h5>
+        <ol class="bank-decision-history">
+          <li v-for="revision in detail.history" :key="revision.version">
+            <p>
+              <strong>{{ t(`bankBusinessLinks.action.${revision.action}`) }}</strong>
+              · {{ t('bankDecision.version', { version: revision.version }) }}
+              · <time :datetime="revision.changed_at">{{ revision.changed_at }}</time>
+            </p>
+            <p>{{ t('bankDecision.auditReason', { reason: revision.reason }) }}</p>
+            <p>{{ t('bankDecision.actor', { id: revision.actor_id }) }}</p>
+            <details>
+              <summary>{{ t('bankBusinessLinks.auditDetails') }}</summary>
+              <BankBusinessLinkSnapshot :link="revision.link" :currency="detail.currency" />
+            </details>
+          </li>
+        </ol>
+      </section>
+    </template>
+  </section>
+</template>
+
+<style src="./bankLedgerDecisions.css" scoped></style>
+<style scoped>
+.bank-business-links {
+  border-block: 1px solid var(--n-border-color, currentColor);
+  padding-block: 1rem;
+}
+
+h5 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.bank-business-candidates {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bank-business-candidate {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.bank-business-match {
+  display: block;
+}
+
+details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+</style>

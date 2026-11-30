@@ -12,6 +12,7 @@ import {
   type BankEntryClassification,
   type BankOwnerMovement,
 } from '../../api/bank'
+import BankBusinessLinks from './BankBusinessLinks.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
 import BankPostingObservation from './BankPostingObservation.vue'
@@ -36,6 +37,8 @@ const { evidenceLocation, showValue } = useBankObservationPresentation()
 const draft = ref<Draft | null>(null)
 const notice = ref(false)
 const heading = ref<HTMLElement | null>(null)
+const businessLinksOpen = ref(false)
+const businessLinksSaving = ref(false)
 const dates = ['booking_date', 'value_date', 'transaction_date'] as const
 const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
 const classifications = [
@@ -266,7 +269,9 @@ onMounted(() => {
     <section id="bank-entry-review" class="bank-decision-stack" aria-labelledby="bank-entry-review-heading">
       <header class="bank-decision-actions bank-decision-review-header">
         <h3 id="bank-entry-review-heading" ref="heading" tabindex="-1">{{ t('bankDecision.reviewEntry') }}</h3>
-        <n-button :disabled="busy" @click="$emit('close')">{{ t('bankDecision.closeEntry') }}</n-button>
+        <n-button :disabled="busy || businessLinksSaving" @click="$emit('close')">
+          {{ t('bankDecision.closeEntry') }}
+        </n-button>
       </header>
       <BankDecisionFeedback
         :loading="loading"
@@ -438,6 +443,13 @@ onMounted(() => {
             </n-button>
           </div>
         </form>
+
+        <BankBusinessLinks
+          v-if="businessLinksOpen" :entry-id="entryId" @saving="businessLinksSaving = $event"
+        />
+        <div v-else class="bank-decision-actions">
+          <n-button @click="businessLinksOpen = true">{{ t('bankBusinessLinks.open') }}</n-button>
+        </div>
 
         <section class="bank-decision-stack" aria-labelledby="bank-entry-observations">
           <h4 id="bank-entry-observations">{{ t('bankDecision.bankEvidence') }}</h4>

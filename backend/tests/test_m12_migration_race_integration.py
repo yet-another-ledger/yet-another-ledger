@@ -8,6 +8,7 @@ import uuid
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -34,6 +35,10 @@ async def test_0040_downgrade_lock_blocks_live_refund_delete_without_resurrectio
     assert isinstance(bind, AsyncEngine)
     assert bind.url.database not in {None, "jai_test_template"}
     migration_url = bind.url.render_as_string(hide_password=False)
+    # Seed through the current API, then isolate 0040's lock ordering from
+    # newer revisions that require their own exclusive lock on payment.
+    prepare = await asyncio.to_thread(_run_alembic, "downgrade", "0040", url=migration_url)
+    assert prepare.returncode == 0, prepare.stderr
     blocker = create_async_engine(migration_url, pool_size=1, max_overflow=0)
     try:
         async with blocker.connect() as conn:
@@ -69,7 +74,10 @@ async def test_0040_downgrade_lock_blocks_live_refund_delete_without_resurrectio
 
     # After 0039 has removed deleted_at, the queued runtime DELETE cannot
     # apply a tombstone and fails instead of reviving/altering cash history.
-    assert isinstance(delete_result[0], Exception)
+    delete_error, = delete_result
+    assert isinstance(delete_error, DBAPIError)
+    assert getattr(delete_error.orig, "sqlstate", None) == "42703"  # undefined column
+    assert "payment.deleted_at" in str(delete_error.orig)
     upgrade = _run_alembic("upgrade", "0040", url=migration_url)
     assert upgrade.returncode == 0, upgrade.stderr
     async with db_session_maker() as session:

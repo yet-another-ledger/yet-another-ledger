@@ -580,7 +580,9 @@ def _formal_email_template_defaults() -> dict[str, EmailTemplateLocaleMap]:
                 body=(
                     "Dear {CUSTOMER_NAME},\n\nPlease find attached Advance Invoice "
                     "{INVOICE_NUMBER} dated {DATE}.\n\nAmount due: {CURRENCY} "
-                    "{AMOUNT_DUE}\nDue date: {DUE_DATE}\n\nKind regards,\n{COMPANY_NAME}"
+                    "{AMOUNT_DUE}\nDue date: {DUE_DATE}\n"
+                    "For any outstanding payment, use {INVOICE_NUMBER} as the transfer reference."
+                    "\n\nKind regards,\n{COMPANY_NAME}"
                 ),
             ),
             zh=EmailTemplate(
@@ -588,7 +590,8 @@ def _formal_email_template_defaults() -> dict[str, EmailTemplateLocaleMap]:
                 body=(
                     "尊敬的 {CUSTOMER_NAME}：\n\n请查收附件中的预付款发票 "
                     "{INVOICE_NUMBER}，开票日期：{DATE}。\n\n应付金额：{CURRENCY} "
-                    "{AMOUNT_DUE}\n付款截止日：{DUE_DATE}\n\n此致\n{COMPANY_NAME}"
+                    "{AMOUNT_DUE}\n付款截止日：{DUE_DATE}\n"
+                    "如尚有款项待付，请使用 {INVOICE_NUMBER} 作为转账附言。\n\n此致\n{COMPANY_NAME}"
                 ),
             ),
         ),
@@ -598,7 +601,9 @@ def _formal_email_template_defaults() -> dict[str, EmailTemplateLocaleMap]:
                 body=(
                     "Dear {CUSTOMER_NAME},\n\nPlease find attached Final Invoice "
                     "{INVOICE_NUMBER} dated {DATE}.\n\nAmount due: {CURRENCY} "
-                    "{AMOUNT_DUE}\nDue date: {DUE_DATE}\n\nKind regards,\n{COMPANY_NAME}"
+                    "{AMOUNT_DUE}\nDue date: {DUE_DATE}\n"
+                    "For any outstanding payment, use {INVOICE_NUMBER} as the transfer reference."
+                    "\n\nKind regards,\n{COMPANY_NAME}"
                 ),
             ),
             zh=EmailTemplate(
@@ -606,7 +611,8 @@ def _formal_email_template_defaults() -> dict[str, EmailTemplateLocaleMap]:
                 body=(
                     "尊敬的 {CUSTOMER_NAME}：\n\n请查收附件中的最终结算发票 "
                     "{INVOICE_NUMBER}，开票日期：{DATE}。\n\n应付金额：{CURRENCY} "
-                    "{AMOUNT_DUE}\n付款截止日：{DUE_DATE}\n\n此致\n{COMPANY_NAME}"
+                    "{AMOUNT_DUE}\n付款截止日：{DUE_DATE}\n"
+                    "如尚有款项待付，请使用 {INVOICE_NUMBER} 作为转账附言。\n\n此致\n{COMPANY_NAME}"
                 ),
             ),
         ),
@@ -726,7 +732,8 @@ DEFAULT_EMAIL_TEMPLATES = EmailTemplatesSetting(
                 "Dear {CUSTOMER_NAME},\n\n"
                 "Please find attached invoice {INVOICE_NUMBER} dated {DATE}.\n\n"
                 "Amount due: {CURRENCY} {AMOUNT_DUE}\n"
-                "Due date: {DUE_DATE}\n\n"
+                "Due date: {DUE_DATE}\n"
+                "For any outstanding payment, use {INVOICE_NUMBER} as the transfer reference.\n\n"
                 "If you have any questions, please do not hesitate to contact us.\n\n"
                 "Kind regards,\n{COMPANY_NAME}"
             ),
@@ -737,7 +744,8 @@ DEFAULT_EMAIL_TEMPLATES = EmailTemplatesSetting(
                 "尊敬的 {CUSTOMER_NAME}，\n\n"
                 "请查收附件中的发票 {INVOICE_NUMBER}，开票日期：{DATE}。\n\n"
                 "应付金额：{CURRENCY} {AMOUNT_DUE}\n"
-                "付款截止日：{DUE_DATE}\n\n"
+                "付款截止日：{DUE_DATE}\n"
+                "如尚有款项待付，请使用 {INVOICE_NUMBER} 作为转账附言。\n\n"
                 "如有任何疑问，请随时与我们联系。\n\n"
                 "此致\n{COMPANY_NAME}"
             ),

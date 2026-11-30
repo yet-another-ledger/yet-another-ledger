@@ -25,6 +25,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -132,6 +133,7 @@ class Payment(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", "direction", name="uq_payment_company_id_direction"),
         CheckConstraint(
             "(direction = 'INCOMING' AND credit_note_id IS NULL "
             "AND (invoice_id IS NOT NULL OR quote_id IS NOT NULL)) OR "

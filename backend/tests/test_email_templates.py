@@ -13,6 +13,8 @@ Integration tests (marked ``integration``) cover:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from httpx import AsyncClient
 
@@ -22,7 +24,7 @@ from jai.schemas.setting import (
     EmailTemplateLocaleMap,
     EmailTemplatesSetting,
 )
-from jai.services.email import render_email_template
+from jai.services.email import _build_template_context, render_email_template
 
 # ---------------------------------------------------------------------------
 # Unit tests – render_email_template
@@ -34,6 +36,16 @@ class TestRenderEmailTemplate:
 
     def _make_template(self, subject: str, body: str) -> EmailTemplate:
         return EmailTemplate(subject=subject, body=body)
+
+    @pytest.mark.parametrize("kind", ["invoice", "advance", "final"])
+    def test_invoice_payment_reference_reuses_existing_placeholder(self, kind: str) -> None:
+        templates = getattr(DEFAULT_EMAIL_TEMPLATES, kind)
+        doc = SimpleNamespace(invoice_number="INV-2026-041")
+        context = _build_template_context("invoice", doc, object(), object())
+        assert "use INV-2026-041 as the transfer reference" in (
+            render_email_template(templates.en, context)[1]
+        )
+        assert "使用 INV-2026-041 作为转账附言" in render_email_template(templates.zh, context)[1]
 
     def test_happy_path_subject_and_body(self) -> None:
         """Known placeholders are substituted in both subject and body."""

@@ -43,6 +43,7 @@ from jai.models.email_log import EmailLog
 from jai.models.payment import Payment
 from jai.schemas.setting import SmtpSettings
 from jai.services import payment as payment_service
+from jai.services import pdf
 from jai.services.artifacts import retain_invoice_artifact, retain_refund_artifact
 
 pytestmark = pytest.mark.integration
@@ -120,6 +121,40 @@ async def _refund_artifacts(client: AsyncClient, refund_id: str) -> list[dict[st
     response = await client.get(f"/api/v1/payments/{refund_id}/artifacts")
     assert response.status_code == 200, response.text
     return response.json()["items"]
+
+
+async def test_payment_reference_renders_without_replacing_retained_invoice_pdf(
+    db_client: AsyncClient,
+) -> None:
+    await _full_auth(db_client)
+    seeds = await _setup_company(db_client)
+    invoice = await _issued_standard(db_client, seeds["rates"]["NL standard (21%)"]["id"])
+    invoice_id = str(invoice["id"])
+    number = str(invoice["invoice_number"])
+    label = pdf.PDF_LABELS["en"]["payment_reference"]
+    path = f"/api/v1/invoices/{invoice_id}"
+    render = pdf.build_invoice_html
+
+    def render_old_layout(*args: Any, **kwargs: Any) -> str:
+        return render(*args, **kwargs).replace(
+            f'<div class="content-block-body">{label} <strong>{number}</strong></div>', "",
+        )
+
+    with patch.object(pdf, "build_invoice_html", side_effect=render_old_layout):
+        previous = await db_client.get(f"{path}/pdf", params={"locale": "en"})
+    assert previous.status_code == 200, previous.text
+    assert label not in _pdf_text(previous.content)
+    previous_artifact, = await _invoice_artifacts(db_client, invoice_id)
+
+    current = await db_client.get(f"{path}/pdf", params={"locale": "en"})
+    assert current.status_code == 200, current.text
+    assert f"{label} {number}" in " ".join(_pdf_text(current.content).split())
+    assert current.content != previous.content
+    assert len(await _invoice_artifacts(db_client, invoice_id)) == 2
+    retained = await db_client.get(f"{path}/artifacts/{previous_artifact['id']}")
+    assert retained.status_code == 200
+    assert retained.content == previous.content
+    assert hashlib.sha256(retained.content).hexdigest() == previous_artifact["sha256"]
 
 
 async def _assert_followup_artifact_outputs(

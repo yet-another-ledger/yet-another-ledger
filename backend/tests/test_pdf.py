@@ -122,6 +122,34 @@ def _make_invoice(
     )
 
 
+@pytest.mark.parametrize(
+    ("number", "status", "kind", "amount_due", "locale", "has_reference"),
+    [
+        ("INV-41", "SENT", "STANDARD", "120", "en", True),
+        ("INV-42", "COMPLETED", "ADVANCE", "1.12", "zh", True),
+        ("INV-43", "SENT", "FINAL", "20", "en", True),
+        ("INV-44", "SENT", "STANDARD", "0", "en", False),
+        ("INV-45", "CANCELLED", "STANDARD", "120", "en", False),
+        ("INV-46", "SENT", "CREDIT_NOTE", "20", "en", False),
+        ("INV-47", "DRAFT", "STANDARD", "120", "en", False),
+        (None, "SENT", "STANDARD", "120", "en", False),
+    ],
+)
+def test_pdf_payment_reference_requires_a_payable_issued_invoice(
+    number: str | None, status: str, kind: str, amount_due: str, locale: str, has_reference: bool,
+) -> None:
+    invoice = _make_invoice(due_amount=amount_due)
+    invoice.invoice_number = number
+    invoice.status = status
+    invoice.document_kind = kind
+    html = build_invoice_html(invoice, _make_company(), _make_customer(), locale, None)
+    label = PDF_LABELS[locale]["payment_reference"]
+    assert (label in html) is has_reference
+    if has_reference:
+        assert f"{label} <strong>{number}</strong>" in html
+        assert PDF_LABELS[locale]["bank_details"] in html
+
+
 def _make_company(
     name: str = "Test BV",
     vat_id: str | None = "NL123456789B01",

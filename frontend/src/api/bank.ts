@@ -1,5 +1,5 @@
 import { ApiError, downloadBlob, get, http, patch, post, put } from './http'
-import type { components } from './schema'
+import type { components, operations } from './schema'
 
 type BankSchemas = components['schemas']
 export type BankSource = BankSchemas['BankSourceRead']
@@ -45,6 +45,13 @@ export type BankOwnerMovementInput = Omit<BankOwnerMovementCreate, 'client_submi
 export type BankOwnerMovementDetail = BankSchemas['BankOwnerMovementDetail']
 export type BankOwnerMovementList = BankSchemas['BankOwnerMovementList']
 export type BankDecisionConflictCode = BankSchemas['BankDecisionConflictCode']
+export type BankBusinessLinks = BankSchemas['BankBusinessLinksRead']
+export type BankBusinessLink = BankSchemas['BankBusinessLinkRead']
+export type BankBusinessLinkKind = BankSchemas['BankBusinessLinkKind']
+export type BankBusinessLinkTarget = BankSchemas['BankBusinessLinkTarget']
+export type BankBusinessLinkCandidate = BankSchemas['BankBusinessLinkCandidate']
+type BankBusinessLinkQuery = operations['read_bank_business_links_api_v1_bank_entries__entry_id__links_get']['parameters']['query']
+type BankBusinessLinkConflict = BankSchemas['BankBusinessLinkConflictDetail']
 type BankPostingConflict = BankSchemas['BankPostingConflictDetail']
 type BankConflict = BankSchemas['BankOpeningConflictDetail'] | BankSchemas['BankSourceConflictDetail']
 type BankImportConflict = BankSchemas['BankImportConflictDetail']
@@ -86,6 +93,40 @@ export function voidBankOwnerMovement(id: string, body: BankSchemas['BankDecisio
 
 function bankEntryPath(id: string): string {
   return `${entriesPath}/${encodeURIComponent(id)}`
+}
+
+export function readBankBusinessLinks(id: string, filter?: BankBusinessLinkQuery): Promise<BankBusinessLinks> {
+  const path = `${bankEntryPath(id)}/links`
+  const query = new URLSearchParams()
+  if (filter?.kind) query.set('kind', filter.kind)
+  if (filter?.search) query.set('search', filter.search)
+  return get(query.size ? `${path}?${query}` : path)
+}
+
+export function confirmBankBusinessLinks(id: string, body: BankSchemas['BankBusinessLinkConfirm']): Promise<BankBusinessLinks> {
+  return post(`${bankEntryPath(id)}/links`, body)
+}
+
+export function removeBankBusinessLinks(id: string, body: BankSchemas['BankBusinessLinkCommand']): Promise<BankBusinessLinks> {
+  return post(`${bankEntryPath(id)}/links/remove`, body)
+}
+
+export function readBankBusinessLinkConflict(error: unknown): BankBusinessLinkConflict | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail = responseDetail(error.detail) as Partial<BankBusinessLinkConflict> | null
+  if (!detail || typeof detail.current_version !== 'number' ||
+    !Number.isSafeInteger(detail.current_version) || detail.current_version < 0) return null
+  switch (detail.code) {
+    case 'BANK_BUSINESS_LINK_VERSION_CONFLICT':
+    case 'BANK_BUSINESS_LINK_ALREADY_CONFIRMED':
+    case 'BANK_BUSINESS_LINK_NOT_CONFIRMED':
+    case 'BANK_BUSINESS_LINK_DIRECTION_MISMATCH':
+    case 'BANK_BUSINESS_LINK_INVALID_ALLOCATION':
+    case 'BANK_BUSINESS_LINK_OVERLAPPING_TARGETS':
+      return { code: detail.code, current_version: detail.current_version }
+    default:
+      return null
+  }
 }
 
 export function readBankEntryClassification(id: string): Promise<BankEntryClassification> {

@@ -159,6 +159,7 @@ PDF_LABELS: dict[str, dict[str, str]] = {
         "amount_due": "Amount Due",
         "notes": "Notes",
         "payment_terms": "Payment Terms",
+        "payment_reference": "Use this invoice number as the payment reference",
         "bank_details": "Bank Details",
         "terms": "Terms & Conditions",
         "warranty": "Warranty",
@@ -228,6 +229,7 @@ PDF_LABELS: dict[str, dict[str, str]] = {
         "amount_due": "应付款",
         "notes": "备注",
         "payment_terms": "付款条款",
+        "payment_reference": "付款时请使用此发票号作为转账附言",
         "bank_details": "银行信息",
         "terms": "条款与条件",
         "warranty": "质保说明",
@@ -470,11 +472,16 @@ def build_invoice_html(
     str
         Rendered HTML string (UTF-8).
     """
-    from jai.models._enums import AddressType
+    from jai.models._enums import AddressType, InvoiceStatus
 
     labels = _get_labels(locale)
     kind_value = getattr(getattr(invoice, "document_kind", None), "value", getattr(invoice, "document_kind", None))
     is_credit_note = kind_value == "CREDIT_NOTE"
+    is_payable = (
+        not is_credit_note
+        and getattr(invoice, "status", None) in {InvoiceStatus.SENT, InvoiceStatus.COMPLETED}
+        and Decimal(str(invoice.due_amount)) > 0
+    )
 
     # -- Resolve billing address ----------------------------------------------
     billing_address: Any = None
@@ -506,6 +513,7 @@ def build_invoice_html(
         "paid_total": paid_total,
         "document_kind_label": document_kind_label or labels["invoice"],
         "is_credit_note": is_credit_note,
+        "payment_reference": invoice.invoice_number if is_payable else None,
         "source_quote": source_quote,
         "source_invoice": source_invoice,
         "correction_lines": correction_lines or [],
