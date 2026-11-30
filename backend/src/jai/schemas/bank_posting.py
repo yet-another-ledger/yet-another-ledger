@@ -77,6 +77,7 @@ class BankPostingIssue(BaseModel):
         "BALANCE_MISMATCH",
         "BALANCE_CHAIN_CONFLICT",
         "ACCOUNT_OPENING_DATE_CONFLICT",
+        "ACCOUNT_CLOSURE_DATE_CONFLICT",
         "COVERAGE_GAP",
         "SUMMARY_ONLY",
         "BANK_IDENTITY_CONFLICT",
@@ -89,6 +90,7 @@ class BankPostingIssue(BaseModel):
     expected_balance: Decimal | None = None
     reported_balance: Decimal | None = None
     account_opened_on: date | None = None
+    account_closed_on: date | None = None
 
 
 class BankPostingMatch(BaseModel):

@@ -39,6 +39,7 @@ from jai.schemas.bank_posting import (
 from jai.services import bank, bank_camt, bank_import
 from jai.services.bank_posting_chain import (
     Period,
+    account_closed_on_issue,
     account_opened_on_issue,
     chain_issues,
     coverage_from_opening,
@@ -249,9 +250,17 @@ def _plan_group(
                 message="Confirm this source's opening balance and date.",
             )
         )
-    if opening is not None and group.coverage_start is not None:
-        if issue := account_opened_on_issue(opening.account_opened_on, group.coverage_start):
+    if opening is not None:
+        if group.coverage_start is not None and (
+            issue := account_opened_on_issue(opening.account_opened_on, group.coverage_start)
+        ):
             issues.append(issue)
+        if not (preview.pdf is not None and preview.pdf.summary_only):
+            if issue := account_closed_on_issue(
+                opening.account_closure, group.coverage_end,
+                (row.booking_date for row in group.candidates),
+            ):
+                issues.append(issue)
     display = _group_display(group, movement, issues)
     if issues:
         return display, None

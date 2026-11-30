@@ -1,0 +1,51 @@
+import type { RouteLocationRaw } from 'vue-router'
+import type { BookCloseIssue } from '../../api/bookYears'
+import { bankAccountLink } from './useBookBankAccountDisplay'
+
+export function annualWorksheetLink(year: number, anchor?: string): RouteLocationRaw {
+  return { name: 'report-income-tax', query: { year: String(year) }, hash: anchor ? `#${anchor}` : '' }
+}
+
+export function bankImportLink(id: string): RouteLocationRaw {
+  return { name: 'bank-import-preview', params: { id } }
+}
+
+export function bankEntryLink(id: string, account?: string | null): RouteLocationRaw {
+  return { name: 'bank-ledger', query: { entry: id, account: account ?? undefined } }
+}
+
+export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | undefined {
+  const { code, resolution } = issue
+  const { kind, year, row_id: row, resource_id: resource, position, bank_source_id: account } = resolution
+  switch (kind) {
+    case 'bank_source': {
+      const sourceId = resource || account
+      return sourceId ? bankAccountLink(sourceId) : { name: 'bank-ledger' }
+    }
+    case 'bank_import':
+      return resource ? bankImportLink(resource) : { name: 'bank-imports' }
+    case 'bank_entry':
+      return resource ? bankEntryLink(resource, account) : { name: 'bank-ledger' }
+    case 'fixed_asset':
+      return { name: 'fixed-asset-register', query: { asset: resource, year: String(year) } }
+    case 'book_amount':
+      return annualWorksheetLink(year, row && position ? `book-row-${row}-${position}` : 'book-balance-heading')
+    case 'income_tax_row':
+      return annualWorksheetLink(year, row ? `income-tax-row-${row}` : 'unmapped-title')
+    case 'filing':
+      return annualWorksheetLink(year, code === 'filing_edition_unavailable' ? 'accounting-basis-title' : 'filing-rows-title')
+    case 'worksheet':
+      if (row && position) return annualWorksheetLink(year, `book-row-${row}-${position}`)
+      if (code === 'equity_difference') return annualWorksheetLink(year, 'book-equity-heading')
+      if (code === 'opening_balance_difference' || code === 'closing_balance_difference') {
+        return annualWorksheetLink(year, `book-total-difference-${code === 'opening_balance_difference' ? 'opening' : 'closing'}`)
+      }
+      if (code === 'accounting_basis_unavailable') return annualWorksheetLink(year, 'accrued-figures-title')
+      if (code === 'profit_loss_input_needs_review') return annualWorksheetLink(year, 'unmapped-title')
+      return annualWorksheetLink(year, 'book-balance-heading')
+    case 'book_year':
+      if (code === 'already_closed') return { name: 'report-book-year-versions', params: { year } }
+      if (code === 'opening_undocumented') return annualWorksheetLink(year, 'book-balance-heading')
+      if (code === 'predecessor_not_closed') return { name: 'report-book-year-preview', params: { year } }
+  }
+}

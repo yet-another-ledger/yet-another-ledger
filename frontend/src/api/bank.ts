@@ -332,19 +332,25 @@ export function confirmBankOpening(id: string, body: BankSchemas['BankOpeningCon
 
 export function readBankConflict(error: unknown): BankConflict | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null
-  const body = error.detail
-  if (!body || typeof body !== 'object' || !('detail' in body)) return null
-  const detail = body.detail
-  if (!detail || typeof detail !== 'object' || !('code' in detail)) return null
+  const detail = responseDetail(error.detail)
+  if (!detail || !('code' in detail)) return null
   if (detail.code === 'BANK_SOURCE_REPLACEMENT_CONFLICT') return { code: detail.code }
   if (
-    (detail.code === 'BANK_OPENING_VERSION_CONFLICT' || detail.code === 'BANK_OPENING_EVIDENCE_CONFLICT') &&
-    'current_version' in detail &&
-    typeof detail.current_version === 'number' &&
-    Number.isSafeInteger(detail.current_version) &&
-    detail.current_version >= 0
-  ) {
-    return { code: detail.code, current_version: detail.current_version }
+    !('current_version' in detail) || typeof detail.current_version !== 'number' ||
+    !Number.isSafeInteger(detail.current_version) || detail.current_version < 0
+  ) return null
+  const current_version = detail.current_version
+  switch (detail.code) {
+    case 'BANK_OPENING_VERSION_CONFLICT':
+    case 'BANK_OPENING_EVIDENCE_CONFLICT':
+      return { code: detail.code, current_version }
+    case 'BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT': {
+      const issue = 'closure_issue' in detail ? detail.closure_issue : null
+      const closure_issue = issue === 'date_before_opening' || issue === 'coverage_gap' ||
+        issue === 'nonzero_terminal_balance' || issue === 'statement_after_closure' ? issue : null
+      return { code: detail.code, current_version, closure_issue }
+    }
+    default:
+      return null
   }
-  return null
 }

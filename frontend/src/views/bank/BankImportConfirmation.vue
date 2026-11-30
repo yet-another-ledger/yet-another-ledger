@@ -320,12 +320,18 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
             </dl>
             <p v-if="group.state === 'VERIFIED' && group.entry_count === 0">{{ t('bankImport.posting.emptyCoverage') }}</p>
             <ul v-if="group.issues.length" class="posting-issues">
-              <li v-for="(issue, issueIndex) in group.issues" :key="issueIndex">
+              <li v-for="(issue, issueIndex) in group.issues" :key="issueIndex" :data-posting-issue="issue.code">
                 {{ t(`bankImport.posting.issue.${issue.code}`) }}
                 <dl v-if="issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' && issue.account_opened_on" class="import-facts">
                   <div>
                     <dt>{{ t('bankLedger.accountOpenedOnRead') }}</dt>
                     <dd><time :datetime="issue.account_opened_on">{{ issue.account_opened_on }}</time></dd>
+                  </div>
+                </dl>
+                <dl v-else-if="issue.code === 'ACCOUNT_CLOSURE_DATE_CONFLICT' && issue.account_closed_on" class="import-facts">
+                  <div>
+                    <dt>{{ t('bankLedger.accountClosure.date') }}</dt>
+                    <dd><time :datetime="issue.account_closed_on">{{ issue.account_closed_on }}</time></dd>
                   </div>
                 </dl>
                 <dl v-if="issue.expected_balance != null || issue.reported_balance != null" class="import-facts">
@@ -339,10 +345,11 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
                   </div>
                 </dl>
                 <RouterLink
-                  v-if="issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' && group.source_id"
+                  v-if="(issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' || issue.code === 'ACCOUNT_CLOSURE_DATE_CONFLICT') && group.source_id"
                   :to="{ name: 'bank-ledger', query: { account: group.source_id } }"
                 >
-                  {{ t('bankImport.posting.reviewAccountOpening') }}
+                  {{ t(issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT'
+                    ? 'bankImport.posting.reviewAccountOpening' : 'bankImport.posting.reviewAccountClosure') }}
                 </RouterLink>
                 <RouterLink v-else-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" :to="{ name: 'bank-ledger' }">
                   {{ t('bankImport.posting.viewLedger') }}

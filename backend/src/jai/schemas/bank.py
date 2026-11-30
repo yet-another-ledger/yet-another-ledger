@@ -62,6 +62,22 @@ class BankSourceCreate(BaseModel):
     replaces_source_id: UUID | None = None
 
 
+class BankAccountClosure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    closed_on: date = Field(description="The last active bank account day, inclusive.")
+    source_reference: NonBlankText = Field(description="Reference to the bank's closure evidence.")
+
+
+class BankAccountClosureInput(BankAccountClosure):
+    @field_validator("closed_on", mode="before")
+    @classmethod
+    def require_date_string(cls, value: object) -> str:
+        if not isinstance(value, str) or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+            raise ValueError("Enter the last active date as YYYY-MM-DD.")
+        return value
+
+
 class BankOpeningConfirm(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -71,6 +87,12 @@ class BankOpeningConfirm(BaseModel):
         default=None,
         description="Evidenced date the bank account was first opened. On correction, omit to "
         "preserve the previous date or send null to clear it.",
+    )
+    account_closure: BankAccountClosureInput | None = Field(
+        default=None,
+        description="Bank evidence of account termination, requiring contiguous posted statements "
+        "through the last active day and a verified terminal balance of exactly zero. On "
+        "correction, omit to preserve the evidence or send null to clear it with a reason.",
     )
     balance: BankAmountInput = Field(
         description="EUR balance as a decimal string with up to 15 whole digits "
@@ -110,6 +132,7 @@ class BankOpeningRead(BaseModel):
     version: int
     opening_date: date
     account_opened_on: date | None = None
+    account_closure: BankAccountClosure | None = None
     balance: Decimal
     confirmed_at: datetime
 
@@ -165,9 +188,18 @@ class BankLedgerRead(BaseModel):
     )
 
 
+type BankClosureIssue = Literal[
+    "date_before_opening", "coverage_gap", "nonzero_terminal_balance", "statement_after_closure",
+]
+
+
 class BankOpeningConflictDetail(BaseModel):
-    code: Literal["BANK_OPENING_VERSION_CONFLICT", "BANK_OPENING_EVIDENCE_CONFLICT"]
+    code: Literal[
+        "BANK_OPENING_VERSION_CONFLICT", "BANK_OPENING_EVIDENCE_CONFLICT",
+        "BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT",
+    ]
     current_version: int
+    closure_issue: BankClosureIssue | None = None
 
 
 class BankOpeningConflictResponse(BaseModel):

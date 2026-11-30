@@ -1,0 +1,236 @@
+"""Contracts for pre-close checks and historical book versions."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+from jai.schemas.bank import BankAccountClosure
+from jai.schemas.bank_links import BankBusinessLinkRevisionRead
+from jai.schemas.bank_owner import (
+    BankClassification,
+    BankClassificationObservation,
+    BankClassificationRevisionRead,
+    BankOwnerMovementRead,
+)
+from jai.schemas.income_tax import (
+    AnnualIncomeTaxWorksheet,
+    BookEvidence,
+    BookPosition,
+    BookRowId,
+    BookSupplementRevision,
+    BookYearIdentity,
+    IncomeTaxAllocationRevision,
+    IncomeTaxAvailability,
+    IncomeTaxEdition,
+    IncomeTaxSourceKind,
+)
+
+type BookYearState = Literal["open", "closed"]
+type BookCloseIssueCode = Literal[
+    "too_early", "already_closed", "opening_undocumented", "predecessor_not_closed",
+    "bank_boundary_missing",
+    "bank_coverage_gap", "bank_cutoff_unresolved", "bank_allocation_discrepancy",
+    "book_amount_unknown", "book_input_needs_review", "opening_balance_difference",
+    "closing_balance_difference", "equity_difference", "asset_use_missing",
+    "accounting_basis_unavailable", "profit_loss_input_needs_review", "classification_unresolved",
+    "import_conflicts_with_books", "import_needed_for_books", "pending_import",
+    "optional_business_link_missing", "filing_edition_unavailable", "filing_inputs_pending",
+]
+type BookCloseSourceKind = Literal[
+    "book_year", "book_row", "bank_source", "bank_import", "bank_entry", "fixed_asset",
+    "income_tax_row", "filing",
+]
+type BookCloseResolutionKind = Literal[
+    "book_year", "worksheet", "book_amount", "bank_source", "bank_import",
+    "bank_entry", "fixed_asset", "income_tax_row", "filing",
+]
+type BookBankCoverageStatus = Literal[
+    "verified", "documented", "not_yet_open", "closed", "unresolved"
+]
+
+
+class BookCloseSource(BaseModel):
+    kind: BookCloseSourceKind
+    id: str
+    reference: str | None = None
+    row_id: str | None = None
+    position: BookPosition | None = None
+    bank_source_id: UUID | None = None
+    bank_import_id: UUID | None = None
+
+
+class BookCloseResolution(BaseModel):
+    kind: BookCloseResolutionKind
+    year: int
+    row_id: str | None = None
+    position: BookPosition | None = None
+    resource_id: UUID | None = None
+    bank_source_id: UUID | None = None
+
+
+class BookCloseIssue(BaseModel):
+    code: BookCloseIssueCode
+    severity: Literal["blocker", "notice"]
+    year: int
+    source: BookCloseSource
+    resolution: BookCloseResolution
+    amount: Decimal | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+
+
+class BookCoveragePeriod(BaseModel):
+    start: date
+    end: date
+    status: Literal["verified", "documented", "closed", "unresolved"]
+    statement_id: UUID | None = None
+    import_id: UUID | None = None
+    review_version: int | None = None
+
+
+class BookCoverageBoundary(BaseModel):
+    status: BookBankCoverageStatus
+    signed_balance: Decimal | None
+    asset_amount: Decimal | None
+    overdraft_amount: Decimal | None
+    evidence: list[BookEvidence]
+
+
+class BookCloseBankCoverage(BaseModel):
+    source_id: UUID
+    label: str
+    iban: str | None = None
+    opening_revision: int | None = None
+    account_closure: BankAccountClosure | None = None
+    opening: BookCoverageBoundary
+    closing: BookCoverageBoundary
+    periods: list[BookCoveragePeriod]
+
+
+class BookYearPreview(BaseModel):
+    book_year: BookYearIdentity
+    state: BookYearState
+    active_version: int | None
+    basis_version: str
+    earliest_close_at: datetime
+    close_timezone: Literal["Europe/Amsterdam"] = "Europe/Amsterdam"
+    ready: bool
+    issues: list[BookCloseIssue]
+    coverage: list[BookCloseBankCoverage]
+    worksheet: AnnualIncomeTaxWorksheet
+
+
+class BookCloseVersionSummary(BaseModel):
+    id: UUID
+    version: int
+    closed_at: datetime
+    actor_id: UUID
+    basis_version: str
+    country_code: str | None
+    availability: IncomeTaxAvailability
+    availability_key: str
+    edition: IncomeTaxEdition | None
+
+
+class BookCloseVersionHistory(BaseModel):
+    book_year: BookYearIdentity
+    state: BookYearState
+    active_version: int | None
+    versions: list[BookCloseVersionSummary]
+
+
+class BookCloseRowEvidence(BaseModel):
+    row_id: BookRowId
+    position: BookPosition
+    evidence: list[BookEvidence]
+
+
+class BookCloseAccrualSource(BaseModel):
+    id: str
+    kind: IncomeTaxSourceKind
+    document_id: UUID
+    document_reference: str | None
+    related_document_id: UUID | None
+    recognized_on: date
+    amount: Decimal
+    side: Literal["income", "expense"]
+    currency: str | None
+    provisional: bool
+
+
+class BookCloseBankEntryEvidence(BaseModel):
+    entry_id: UUID
+    source_id: UUID
+    amount: Decimal
+    booking_on: date | None
+    accounting_year: int | None
+    classification: BankClassification | None
+    classification_version: int | None
+    link_version: int | None
+    observations: list[BankClassificationObservation] = Field(default_factory=list)
+    classification_revision: BankClassificationRevisionRead | None = None
+    link_revision: BankBusinessLinkRevisionRead | None = None
+
+
+class BookCloseFixedAssetEvidence(BaseModel):
+    asset_id: UUID
+    acquisition_expense_id: UUID
+    register_version: int
+    acquisition_on: date
+    in_service_on: date | None
+    acquisition_cost: Decimal
+    residual_value: Decimal
+    useful_life_years: int
+    use_type: Literal["FULL_BUSINESS", "MIXED_USE"]
+    default_business_percentage: Decimal
+    annual_use_id: UUID | None
+    annual_use_version: int | None
+    estimated_business_percentage: Decimal | None
+    actual_business_percentage: Decimal | None
+
+
+class BookCloseEvidence(BaseModel):
+    book_rows: list[BookCloseRowEvidence]
+    accrual_sources: list[BookCloseAccrualSource]
+    bank_entries: list[BookCloseBankEntryEvidence]
+    book_supplement_revisions: list[BookSupplementRevision]
+    allocation_revisions: list[IncomeTaxAllocationRevision]
+    owner_movements: list[BankOwnerMovementRead] = Field(default_factory=list)
+    fixed_assets: list[BookCloseFixedAssetEvidence] = Field(default_factory=list)
+
+
+class BookCloseSubsequentEvidence(BaseModel):
+    id: UUID
+    kind: Literal["original", "trace_link"]
+    actor_id: UUID
+    added_at: datetime
+    reference: str
+    reason: str
+    import_id: UUID | None = None
+    import_revision: int | None = None
+    entry_id: UUID | None = None
+    link_revision: int | None = None
+
+
+class BookCloseVersionDetail(BaseModel):
+    book_year: BookYearIdentity
+    metadata: BookCloseVersionSummary
+    worksheet: AnnualIncomeTaxWorksheet
+    coverage: list[BookCloseBankCoverage]
+    at_close_evidence: BookCloseEvidence
+    subsequent_evidence: list[BookCloseSubsequentEvidence]
+
+
+class BookCloseVersionErrorDetail(BaseModel):
+    code: Literal["book_close_version_not_found"]
+    year: int
+    version: int
+
+
+class BookCloseVersionError(BaseModel):
+    detail: BookCloseVersionErrorDetail

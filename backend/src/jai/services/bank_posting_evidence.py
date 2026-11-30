@@ -277,6 +277,32 @@ def validation_issues(
     issues = _period_money(group, preview, movement)
     if group.camt is not None:
         issues.extend(_camt_finance(group, raw_camt))
+    issues.extend(_reviewed_fields_issues(group, preview))
+    return issues
+
+
+def reviewed_bookings_reconcile(
+    group: BankStatementGroupRead,
+    preview: BankImportPreviewRead,
+    movement: Decimal,
+) -> bool:
+    """Test whether stored review evidence can support a comparison of booked facts."""
+    if preview.pdf is not None and preview.pdf.summary_only:
+        return False
+    if group.camt is not None and (
+        group.camt.balance_check != "MATCHED"
+        or not bank_camt.covers_full_days(group.camt, group.coverage_start)
+    ):
+        return False
+    return not (
+        _period_money(group, preview, movement) or _reviewed_fields_issues(group, preview)
+    )
+
+
+def _reviewed_fields_issues(
+    group: BankStatementGroupRead, preview: BankImportPreviewRead,
+) -> list[BankPostingIssue]:
+    issues = []
     if (
         group.completeness != "COMPLETE"
         or group.extraction_complete is False
@@ -327,11 +353,14 @@ def _booking_outside(booking: date | None, start: date | None, end: date | None)
     )
 
 
-def matches_account(group: BankStatementGroupRead, iban: str) -> bool:
+def reported_account_iban(group: BankStatementGroupRead) -> str | None:
     if group.camt is not None:
-        reported = group.camt.account_iban
-    elif group.csv is not None:
-        reported = group.account_identifier
-    else:
-        reported = bank_pdf.reported_iban(group.account_identifier)
+        return group.camt.account_iban
+    if group.csv is not None:
+        return group.account_identifier
+    return bank_pdf.reported_iban(group.account_identifier)
+
+
+def matches_account(group: BankStatementGroupRead, iban: str) -> bool:
+    reported = reported_account_iban(group)
     return reported is None or reported == iban

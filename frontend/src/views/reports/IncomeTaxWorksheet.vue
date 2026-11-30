@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import {
   fetchIncomeTaxWorksheet, type AnnualIncomeTaxWorksheet, type BookBalanceRow, type BookPosition,
@@ -19,6 +19,7 @@ type WorksheetEdit =
   | { kind: 'supplement'; row: IncomeTaxRow }
   | { kind: 'book'; row: BookBalanceRow; position: BookPosition }
 
+const props = defineProps<{ snapshot?: AnnualIncomeTaxWorksheet }>()
 const savedMessages: Record<WorksheetEdit['kind'], string> = {
   allocation: 'incomeTax.saved',
   supplement: 'incomeTax.supplement.saved',
@@ -36,7 +37,9 @@ const currentYear = Number(new Intl.DateTimeFormat('en-GB', {
 }).format(new Date()))
 const year = ref<number | ''>(readYear(route.query.year) ?? currentYear)
 const yearInput = ref<HTMLInputElement | null>(null)
-const worksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
+const liveWorksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
+const worksheet = computed(() => props.snapshot ?? liveWorksheet.value)
+const selectedYear = computed(() => readYear(route.query.year))
 const busy = ref(false)
 const failed = ref(false)
 const editing = ref<WorksheetEdit | null>(null)
@@ -64,6 +67,7 @@ const sections = computed(() => {
   return groups
 })
 const filingRows = computed(() => new Map(worksheet.value?.rows.map(row => [row.id, row])))
+const filingLabelLanguage = computed(() => worksheet.value?.edition?.country_code === 'NL' ? 'nl' : undefined)
 const labels = computed(() => new Map(worksheet.value?.rows.map(row => [row.id, row.label])))
 const parentLabels = computed(() => {
   const result = new Map<string, string>()
@@ -80,6 +84,7 @@ const sourceById = computed(() => new Map(worksheet.value?.sources.map(source =>
 const unmapped = computed(() => findSources(worksheet.value?.unassigned_source_ids ?? []))
 
 watch([() => route.name, () => route.query.year], ([name, value]) => {
+  if (props.snapshot) return
   if (name !== 'report-income-tax') {
     loadGeneration++
     return
@@ -92,6 +97,21 @@ watch([() => route.name, () => route.query.year], ([name, value]) => {
   year.value = selectedYear
   void load(selectedYear)
 }, { immediate: true })
+
+watch([worksheet, () => route.hash], async ([result, hash], _, onCleanup) => {
+  if (props.snapshot || !result || route.name !== 'report-income-tax' || !hash) return
+  let current = true
+  onCleanup(() => { current = false })
+  const id = hash.slice(1)
+  await nextTick()
+  if (!current) return
+  const target = document.getElementById(id) ?? document.getElementById('accounting-basis-title')
+  if (!target) return
+  const disclosure = target.closest('details')
+  if (disclosure) disclosure.open = true
+  target.focus()
+  target.scrollIntoView({ block: 'center' })
+}, { flush: 'post' })
 
 function isValidYear(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= minYear && value <= maxYear
@@ -115,13 +135,13 @@ async function load(selectedYear: number, savedKind: WorksheetEdit['kind'] | nul
   busy.value = true
   failed.value = false
   saved.value = savedKind
-  worksheet.value = null
+  liveWorksheet.value = null
   editing.value = null
   editingTrigger = null
   if (!savedKind) expandedRowId.value = null
   try {
     const result = await fetchIncomeTaxWorksheet(selectedYear)
-    if (generation === loadGeneration) worksheet.value = result
+    if (generation === loadGeneration) liveWorksheet.value = result
   } catch {
     if (generation === loadGeneration) failed.value = true
   } finally {
@@ -134,7 +154,7 @@ function loadYear(selectedYear: number | '') {
   if (selectedYear === readYear(route.query.year)) {
     void load(selectedYear)
   } else {
-    void router.push({ query: { ...route.query, year: String(selectedYear) }, hash: route.hash })
+    void router.push({ query: { ...route.query, year: String(selectedYear) } })
   }
 }
 
@@ -159,7 +179,7 @@ async function finishEdit(resultYear: number) {
 }
 
 function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
-  if (editing.value && result.year === worksheet.value?.year && result.year === readYear(route.query.year)) worksheet.value = result
+  if (editing.value && result.year === worksheet.value?.year && result.year === readYear(route.query.year)) liveWorksheet.value = result
 }
 </script>
 
@@ -167,8 +187,14 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
   <NCard>
     <div class="worksheet">
       <header class="worksheet-header">
-        <h1>{{ t('incomeTax.title') }}</h1>
-        <form class="year-form" @submit.prevent="loadYear(year)">
+        <h2 v-if="snapshot">{{ t('bookYear.frozenWorksheet') }}</h2>
+        <div v-else>
+          <h1>{{ t('incomeTax.title') }}</h1>
+          <RouterLink v-if="selectedYear && !editing" :to="{ name: 'report-book-year-preview', params: { year: selectedYear } }">
+            {{ t('bookYear.preview') }}
+          </RouterLink>
+        </div>
+        <form v-if="!snapshot" class="year-form" @submit.prevent="loadYear(year)">
           <label>
             {{ t('incomeTax.year') }}
             <input ref="yearInput" v-model="year" type="number" :min="minYear" :max="maxYear" required :disabled="busy || !!editing" />
@@ -187,7 +213,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
 
       <template v-if="worksheet">
         <section aria-labelledby="accounting-basis-title">
-          <h2 id="accounting-basis-title">{{ t('incomeTax.accountingBasis') }}</h2>
+          <h2 id="accounting-basis-title" tabindex="-1">{{ t('incomeTax.accountingBasis') }}</h2>
           <dl class="worksheet-basis">
             <div>
               <dt>{{ t('incomeTax.registeredCountry') }}</dt>
@@ -218,8 +244,9 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
           </details>
           <p v-if="worksheet.availability === 'supported' && !accountingBasisUnavailable" role="status">{{ t(worksheet.availability_key) }}</p>
           <NAlert v-if="worksheet.availability !== 'supported'" type="info" role="status">
-            {{ t(worksheet.availability_key, { country: worksheet.country_code, year: worksheet.year }) }}
-            <div v-if="worksheet.available_years.length" class="published-years">
+            {{ t(snapshot && worksheet.availability === 'missing_country' ? 'bookYear.countryMissingAtClose' : worksheet.availability_key,
+              { country: worksheet.country_code, year: worksheet.year }) }}
+            <div v-if="!snapshot && worksheet.available_years.length" class="published-years">
               <span>{{ t('incomeTax.availableYears') }}</span>
               <NButton
                 v-for="availableYear in worksheet.available_years"
@@ -236,7 +263,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         </section>
 
         <section aria-labelledby="accrued-figures-title">
-          <h2 id="accrued-figures-title">
+          <h2 id="accrued-figures-title" tabindex="-1">
             {{ worksheet.currency ? t('incomeTax.accruedFigures', { currency: worksheet.currency }) : t('incomeTax.accruedFiguresNoCurrency') }}
           </h2>
           <NAlert v-if="accountingBasisUnavailable" type="warning" role="status">
@@ -315,12 +342,14 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
           :sheet="worksheet.balance_sheet"
           :filing-rows="filingRows"
           :disabled="!!editing"
+          :read-only="!!snapshot"
+          :filing-label-language="filingLabelLanguage"
           @edit="(row, position) => startEditing({ kind: 'book', row, position })"
         />
 
         <template v-if="worksheet.edition && worksheet.availability === 'supported' && !accountingBasisUnavailable && worksheet.profit_loss">
           <section aria-labelledby="unmapped-title">
-            <h2 id="unmapped-title">{{ t('incomeTax.unmapped') }}</h2>
+            <h2 id="unmapped-title" tabindex="-1">{{ t('incomeTax.unmapped') }}</h2>
             <dl class="worksheet-basis">
               <div>
                 <dt>{{ t('incomeTax.figures.unassignedRevenue') }}</dt>
@@ -334,13 +363,13 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
             <p v-if="!worksheet.sources.length">{{ t('incomeTax.noSourcesInYear') }}</p>
             <p v-else-if="!unmapped.length">{{ t('incomeTax.noUnmappedSources') }}</p>
             <IncomeTaxSources
-              v-else :sources="unmapped" :labels="labels" :disabled="!!editing"
+              v-else :sources="unmapped" :labels="labels" :disabled="!!editing" :read-only="!!snapshot"
               @edit="startEditing({ kind: 'allocation', source: $event })"
             />
           </section>
 
           <section aria-labelledby="filing-rows-title">
-            <h2 id="filing-rows-title">{{ t('incomeTax.filingRows') }}</h2>
+            <h2 id="filing-rows-title" tabindex="-1">{{ t('incomeTax.filingRows') }}</h2>
             <details v-for="[section, rows] in sections" :key="section" class="filing-section" :open="section === 'profit_loss'">
               <summary>{{ t(`incomeTax.section.${section}`) }}</summary>
               <div class="filing-table-wrapper" role="region" :aria-label="t(`incomeTax.section.${section}`)" tabindex="0">
@@ -358,10 +387,10 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                   </thead>
                   <tbody>
                     <template v-for="row in rows" :key="row.id">
-                      <tr :data-field-id="row.id">
+                      <tr :id="`income-tax-row-${row.id}`" :data-field-id="row.id" tabindex="-1">
                         <th scope="row">
                           <div :class="{ 'filing-detail': parentLabels.has(row.id) }">
-                            <span class="filing-label">{{ row.label }}</span>
+                            <span class="filing-label" :lang="filingLabelLanguage">{{ row.label }}</span>
                             <small v-if="parentLabels.has(row.id)" class="row-meta">
                               {{ t('incomeTax.includedIn', { field: parentLabels.get(row.id) }) }}
                             </small>
@@ -408,7 +437,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                             {{ t('incomeTax.supplement.reference') }} · {{ row.supplement.source_reference }}
                           </small>
                           <NButton
-                            v-if="row.can_edit_supplement"
+                            v-if="!snapshot && row.can_edit_supplement"
                             class="edit-supplement"
                             size="small"
                             :disabled="!!editing"
@@ -432,6 +461,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                             :sources="findSources(row.source_ids)"
                             :labels="labels"
                             :disabled="!!editing"
+                            :read-only="!!snapshot"
                             @edit="startEditing({ kind: 'allocation', source: $event })"
                           />
                         </td>
@@ -464,6 +494,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
   gap: 0.5rem;
 }
 .worksheet-header { justify-content: space-between; }
+.worksheet-header a { color: inherit; }
 .year-form input {
   box-sizing: border-box;
   width: 6rem;

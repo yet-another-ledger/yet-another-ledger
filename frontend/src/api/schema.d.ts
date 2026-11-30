@@ -4271,6 +4271,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/book-years/{year}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Book Year Preview
+         * @description Check readiness on the current book facts without writing or posting.
+         */
+        get: operations["get_book_year_preview_api_v1_book_years__year__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/book-years/{year}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Book Close Versions
+         * @description Read immutable book close versions for the requested year, newest first.
+         */
+        get: operations["get_book_close_versions_api_v1_book_years__year__versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/book-years/{year}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Book Close Version
+         * @description Read frozen book figures, rule edition and evidence for a close version.
+         */
+        get: operations["get_book_close_version_api_v1_book_years__year__versions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/receipt-inbox": {
         parameters: {
             query?: never;
@@ -4851,6 +4911,28 @@ export interface components {
             unassigned_source_ids: string[];
             balance_sheet: components["schemas"]["BookBalanceSheet"];
         };
+        /** BankAccountClosure */
+        BankAccountClosure: {
+            /**
+             * Closed On
+             * Format: date
+             * @description The last active bank account day, inclusive.
+             */
+            closed_on: string;
+            /** @description Reference to the bank's closure evidence. */
+            source_reference: components["schemas"]["NonBlankText"];
+        };
+        /** BankAccountClosureInput */
+        BankAccountClosureInput: {
+            /**
+             * Closed On
+             * Format: date
+             * @description The last active bank account day, inclusive.
+             */
+            closed_on: string;
+            /** @description Reference to the bank's closure evidence. */
+            source_reference: components["schemas"]["NonBlankText"];
+        };
         /** BankBusinessLinkAllocation */
         BankBusinessLinkAllocation: {
             target: components["schemas"]["BankBusinessLinkTarget"];
@@ -5373,6 +5455,8 @@ export interface components {
             /** Opening Version */
             opening_version: number | null;
         };
+        /** @enum {string} */
+        BankClosureIssue: "date_before_opening" | "coverage_gap" | "nonzero_terminal_balance" | "statement_after_closure";
         /** BankCsvCandidateRead */
         BankCsvCandidateRead: {
             /** Currency */
@@ -5922,6 +6006,8 @@ export interface components {
              * @description Evidenced date the bank account was first opened. On correction, omit to preserve the previous date or send null to clear it.
              */
             account_opened_on?: string | null;
+            /** @description Bank evidence of account termination, requiring contiguous posted statements through the last active day and a verified terminal balance of exactly zero. On correction, omit to preserve the evidence or send null to clear it with a reason. */
+            account_closure?: components["schemas"]["BankAccountClosureInput"] | null;
             /** @description EUR balance as a decimal string with up to 15 whole digits and two decimal places. */
             balance: string;
             /** @description Required for corrections. */
@@ -5933,9 +6019,10 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "BANK_OPENING_VERSION_CONFLICT" | "BANK_OPENING_EVIDENCE_CONFLICT";
+            code: "BANK_OPENING_VERSION_CONFLICT" | "BANK_OPENING_EVIDENCE_CONFLICT" | "BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT";
             /** Current Version */
             current_version: number;
+            closure_issue?: components["schemas"]["BankClosureIssue"] | null;
         };
         /** BankOpeningConflictResponse */
         BankOpeningConflictResponse: {
@@ -5952,6 +6039,7 @@ export interface components {
             opening_date: string;
             /** Account Opened On */
             account_opened_on?: string | null;
+            account_closure?: components["schemas"]["BankAccountClosure"] | null;
             /** Balance */
             balance: string;
             /**
@@ -6361,7 +6449,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "NO_GROUPS" | "NOT_REVIEWABLE" | "REVIEW_INCOMPLETE" | "SOURCE_REQUIRED" | "OPENING_REQUIRED" | "CURRENCY_MISMATCH" | "BALANCE_MISMATCH" | "BALANCE_CHAIN_CONFLICT" | "ACCOUNT_OPENING_DATE_CONFLICT" | "COVERAGE_GAP" | "SUMMARY_ONLY" | "BANK_IDENTITY_CONFLICT" | "UNRESOLVED_DATE" | "OVERLAP_REVIEW_REQUIRED" | "INVALID_OVERLAP_DECISION";
+            code: "NO_GROUPS" | "NOT_REVIEWABLE" | "REVIEW_INCOMPLETE" | "SOURCE_REQUIRED" | "OPENING_REQUIRED" | "CURRENCY_MISMATCH" | "BALANCE_MISMATCH" | "BALANCE_CHAIN_CONFLICT" | "ACCOUNT_OPENING_DATE_CONFLICT" | "ACCOUNT_CLOSURE_DATE_CONFLICT" | "COVERAGE_GAP" | "SUMMARY_ONLY" | "BANK_IDENTITY_CONFLICT" | "UNRESOLVED_DATE" | "OVERLAP_REVIEW_REQUIRED" | "INVALID_OVERLAP_DECISION";
             /** Message */
             message: string;
             /** Candidate Id */
@@ -6372,6 +6460,8 @@ export interface components {
             reported_balance?: string | null;
             /** Account Opened On */
             account_opened_on?: string | null;
+            /** Account Closed On */
+            account_closed_on?: string | null;
         };
         /** BankPostingKeepBoth */
         BankPostingKeepBoth: {
@@ -7424,6 +7514,341 @@ export interface components {
             /** Bank Allocations */
             bank_allocations: components["schemas"]["BookBankAllocation-Input"][];
         };
+        /** @enum {string} */
+        BookBankCoverageStatus: "verified" | "documented" | "not_yet_open" | "closed" | "unresolved";
+        /** BookCloseAccrualSource */
+        BookCloseAccrualSource: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["IncomeTaxSourceKind"];
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /** Document Reference */
+            document_reference: string | null;
+            /** Related Document Id */
+            related_document_id: string | null;
+            /**
+             * Recognized On
+             * Format: date
+             */
+            recognized_on: string;
+            /** Amount */
+            amount: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "income" | "expense";
+            /** Currency */
+            currency: string | null;
+            /** Provisional */
+            provisional: boolean;
+        };
+        /** BookCloseBankCoverage */
+        BookCloseBankCoverage: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Label */
+            label: string;
+            /** Iban */
+            iban?: string | null;
+            /** Opening Revision */
+            opening_revision?: number | null;
+            account_closure?: components["schemas"]["BankAccountClosure"] | null;
+            opening: components["schemas"]["BookCoverageBoundary"];
+            closing: components["schemas"]["BookCoverageBoundary"];
+            /** Periods */
+            periods: components["schemas"]["BookCoveragePeriod"][];
+        };
+        /** BookCloseBankEntryEvidence */
+        BookCloseBankEntryEvidence: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Amount */
+            amount: string;
+            /** Booking On */
+            booking_on: string | null;
+            /** Accounting Year */
+            accounting_year: number | null;
+            classification: components["schemas"]["BankClassification"] | null;
+            /** Classification Version */
+            classification_version: number | null;
+            /** Link Version */
+            link_version: number | null;
+            /** Observations */
+            observations?: components["schemas"]["BankClassificationObservation"][];
+            classification_revision?: components["schemas"]["BankClassificationRevisionRead"] | null;
+            link_revision?: components["schemas"]["BankBusinessLinkRevisionRead"] | null;
+        };
+        /** BookCloseEvidence */
+        BookCloseEvidence: {
+            /** Book Rows */
+            book_rows: components["schemas"]["BookCloseRowEvidence"][];
+            /** Accrual Sources */
+            accrual_sources: components["schemas"]["BookCloseAccrualSource"][];
+            /** Bank Entries */
+            bank_entries: components["schemas"]["BookCloseBankEntryEvidence"][];
+            /** Book Supplement Revisions */
+            book_supplement_revisions: components["schemas"]["BookSupplementRevision"][];
+            /** Allocation Revisions */
+            allocation_revisions: components["schemas"]["IncomeTaxAllocationRevision"][];
+            /** Owner Movements */
+            owner_movements?: components["schemas"]["BankOwnerMovementRead"][];
+            /** Fixed Assets */
+            fixed_assets?: components["schemas"]["BookCloseFixedAssetEvidence"][];
+        };
+        /** BookCloseFixedAssetEvidence */
+        BookCloseFixedAssetEvidence: {
+            /**
+             * Asset Id
+             * Format: uuid
+             */
+            asset_id: string;
+            /**
+             * Acquisition Expense Id
+             * Format: uuid
+             */
+            acquisition_expense_id: string;
+            /** Register Version */
+            register_version: number;
+            /**
+             * Acquisition On
+             * Format: date
+             */
+            acquisition_on: string;
+            /** In Service On */
+            in_service_on: string | null;
+            /** Acquisition Cost */
+            acquisition_cost: string;
+            /** Residual Value */
+            residual_value: string;
+            /** Useful Life Years */
+            useful_life_years: number;
+            /**
+             * Use Type
+             * @enum {string}
+             */
+            use_type: "FULL_BUSINESS" | "MIXED_USE";
+            /** Default Business Percentage */
+            default_business_percentage: string;
+            /** Annual Use Id */
+            annual_use_id: string | null;
+            /** Annual Use Version */
+            annual_use_version: number | null;
+            /** Estimated Business Percentage */
+            estimated_business_percentage: string | null;
+            /** Actual Business Percentage */
+            actual_business_percentage: string | null;
+        };
+        /** BookCloseIssue */
+        BookCloseIssue: {
+            code: components["schemas"]["BookCloseIssueCode"];
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "blocker" | "notice";
+            /** Year */
+            year: number;
+            source: components["schemas"]["BookCloseSource"];
+            resolution: components["schemas"]["BookCloseResolution"];
+            /** Amount */
+            amount?: string | null;
+            /** Period Start */
+            period_start?: string | null;
+            /** Period End */
+            period_end?: string | null;
+        };
+        /** @enum {string} */
+        BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending";
+        /** BookCloseResolution */
+        BookCloseResolution: {
+            kind: components["schemas"]["BookCloseResolutionKind"];
+            /** Year */
+            year: number;
+            /** Row Id */
+            row_id?: string | null;
+            position?: components["schemas"]["BookPosition"] | null;
+            /** Resource Id */
+            resource_id?: string | null;
+            /** Bank Source Id */
+            bank_source_id?: string | null;
+        };
+        /** @enum {string} */
+        BookCloseResolutionKind: "book_year" | "worksheet" | "book_amount" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing";
+        /** BookCloseRowEvidence */
+        BookCloseRowEvidence: {
+            row_id: components["schemas"]["BookRowId"];
+            position: components["schemas"]["BookPosition"];
+            /** Evidence */
+            evidence: components["schemas"]["BookEvidence"][];
+        };
+        /** BookCloseSource */
+        BookCloseSource: {
+            kind: components["schemas"]["BookCloseSourceKind"];
+            /** Id */
+            id: string;
+            /** Reference */
+            reference?: string | null;
+            /** Row Id */
+            row_id?: string | null;
+            position?: components["schemas"]["BookPosition"] | null;
+            /** Bank Source Id */
+            bank_source_id?: string | null;
+            /** Bank Import Id */
+            bank_import_id?: string | null;
+        };
+        /** @enum {string} */
+        BookCloseSourceKind: "book_year" | "book_row" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing";
+        /** BookCloseSubsequentEvidence */
+        BookCloseSubsequentEvidence: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "original" | "trace_link";
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+            /** Reference */
+            reference: string;
+            /** Reason */
+            reason: string;
+            /** Import Id */
+            import_id?: string | null;
+            /** Import Revision */
+            import_revision?: number | null;
+            /** Entry Id */
+            entry_id?: string | null;
+            /** Link Revision */
+            link_revision?: number | null;
+        };
+        /** BookCloseVersionDetail */
+        BookCloseVersionDetail: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            metadata: components["schemas"]["BookCloseVersionSummary"];
+            worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
+            /** Coverage */
+            coverage: components["schemas"]["BookCloseBankCoverage"][];
+            at_close_evidence: components["schemas"]["BookCloseEvidence"];
+            /** Subsequent Evidence */
+            subsequent_evidence: components["schemas"]["BookCloseSubsequentEvidence"][];
+        };
+        /** BookCloseVersionError */
+        BookCloseVersionError: {
+            detail: components["schemas"]["BookCloseVersionErrorDetail"];
+        };
+        /** BookCloseVersionErrorDetail */
+        BookCloseVersionErrorDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "book_close_version_not_found";
+            /** Year */
+            year: number;
+            /** Version */
+            version: number;
+        };
+        /** BookCloseVersionHistory */
+        BookCloseVersionHistory: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            state: components["schemas"]["BookYearState"];
+            /** Active Version */
+            active_version: number | null;
+            /** Versions */
+            versions: components["schemas"]["BookCloseVersionSummary"][];
+        };
+        /** BookCloseVersionSummary */
+        BookCloseVersionSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+            /**
+             * Closed At
+             * Format: date-time
+             */
+            closed_at: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /** Basis Version */
+            basis_version: string;
+            /** Country Code */
+            country_code: string | null;
+            availability: components["schemas"]["IncomeTaxAvailability"];
+            /** Availability Key */
+            availability_key: string;
+            edition: components["schemas"]["IncomeTaxEdition"] | null;
+        };
+        /** BookCoverageBoundary */
+        BookCoverageBoundary: {
+            status: components["schemas"]["BookBankCoverageStatus"];
+            /** Signed Balance */
+            signed_balance: string | null;
+            /** Asset Amount */
+            asset_amount: string | null;
+            /** Overdraft Amount */
+            overdraft_amount: string | null;
+            /** Evidence */
+            evidence: components["schemas"]["BookEvidence"][];
+        };
+        /** BookCoveragePeriod */
+        BookCoveragePeriod: {
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "documented" | "closed" | "unresolved";
+            /** Statement Id */
+            statement_id?: string | null;
+            /** Import Id */
+            import_id?: string | null;
+            /** Review Version */
+            review_version?: number | null;
+        };
         /** BookEquityCheck */
         BookEquityCheck: {
             /** Opening Equity */
@@ -7476,7 +7901,7 @@ export interface components {
             bank_source_id?: string | null;
         };
         /** @enum {string} */
-        BookEvidenceKind: "bank_account" | "bank_account_not_yet_open" | "bank_coverage" | "fixed_asset" | "invoice_issuance" | "invoice_credit" | "payment" | "application" | "refund" | "owner_movement" | "history_unavailable" | "book_supplement" | "prior_close" | "provisional_carry";
+        BookEvidenceKind: "bank_account" | "bank_account_not_yet_open" | "bank_account_closed" | "bank_coverage" | "fixed_asset" | "invoice_issuance" | "invoice_credit" | "payment" | "application" | "refund" | "owner_movement" | "history_unavailable" | "book_supplement" | "prior_close" | "provisional_carry";
         /** BookNotApplicableSupplement */
         BookNotApplicableSupplement: {
             /**
@@ -7614,6 +8039,35 @@ export interface components {
             /** Year */
             year: number;
         };
+        /** BookYearPreview */
+        BookYearPreview: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            state: components["schemas"]["BookYearState"];
+            /** Active Version */
+            active_version: number | null;
+            /** Basis Version */
+            basis_version: string;
+            /**
+             * Earliest Close At
+             * Format: date-time
+             */
+            earliest_close_at: string;
+            /**
+             * Close Timezone
+             * @default Europe/Amsterdam
+             * @constant
+             */
+            close_timezone?: "Europe/Amsterdam";
+            /** Ready */
+            ready: boolean;
+            /** Issues */
+            issues: components["schemas"]["BookCloseIssue"][];
+            /** Coverage */
+            coverage: components["schemas"]["BookCloseBankCoverage"][];
+            worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
+        };
+        /** @enum {string} */
+        BookYearState: "open" | "closed";
         /**
          * BootstrapResponse
          * @description Returned by ``GET /auth/bootstrap`` – drives frontend routing.
@@ -26709,6 +27163,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_year_preview_api_v1_book_years__year__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookYearPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_close_versions_api_v1_book_years__year__versions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookCloseVersionHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_close_version_api_v1_book_years__year__versions__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookCloseVersionDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookCloseVersionError"];
                 };
             };
             /** @description Validation Error */

@@ -26,6 +26,7 @@ function bankEvidenceAccountId(evidence: BookEvidence) {
   switch (evidence.kind) {
     case 'bank_account':
     case 'bank_account_not_yet_open':
+    case 'bank_account_closed':
       return evidence.bank_source_id ?? evidence.source_id
     case 'bank_coverage':
       return evidence.bank_source_id ?? (coverageGap(evidence) ? evidence.source_id : undefined)
@@ -33,6 +34,7 @@ function bankEvidenceAccountId(evidence: BookEvidence) {
 }
 
 function evidenceReference(evidence: BookEvidence) {
+  if (evidence.kind === 'bank_account_closed') return evidence.reference || evidence.source_id
   const accountId = bankEvidenceAccountId(evidence)
   return accountId
     ? formatBankAccount(accountId, bankAccountsById.value.get(accountId), evidence.reference)
@@ -43,6 +45,7 @@ function sourceLink(evidence: BookEvidence): RouteLocationRaw | undefined {
   switch (evidence.kind) {
     case 'bank_account':
     case 'bank_account_not_yet_open':
+    case 'bank_account_closed':
     case 'bank_coverage': {
       if (evidence.bank_import_id) return { name: 'bank-import-preview', params: { id: evidence.bank_import_id } }
       const accountId = bankEvidenceAccountId(evidence)
@@ -153,7 +156,9 @@ function sourceLink(evidence: BookEvidence): RouteLocationRaw | undefined {
             <template v-if="evidence.effective_on">
               <dt>{{ t(evidence.kind === 'bank_account_not_yet_open'
                 ? 'bankLedger.accountOpenedOnRead'
-                : 'incomeTax.balance.effectiveOn') }}</dt>
+                : evidence.kind === 'bank_account_closed'
+                  ? 'bankLedger.accountClosure.date'
+                  : 'incomeTax.balance.effectiveOn') }}</dt>
               <dd><time :datetime="evidence.effective_on">{{ evidence.effective_on }}</time></dd>
             </template>
             <template v-if="evidence.period_start || evidence.period_end">
@@ -168,7 +173,9 @@ function sourceLink(evidence: BookEvidence): RouteLocationRaw | undefined {
               <dt>{{ t('incomeTax.balance.evidenceAmount') }}</dt>
               <dd><IncomeTaxAmount :amount="evidence.amount" /></dd>
             </template>
-            <dt>{{ t('incomeTax.supplement.reference') }}</dt>
+            <dt>{{ t(evidence.kind === 'bank_account_closed'
+              ? 'bankLedger.accountClosure.reference'
+              : 'incomeTax.supplement.reference') }}</dt>
             <dd>
               <RouterLink v-if="link" :to="link">{{ reference }}</RouterLink>
               <span v-else>{{ reference }}</span>

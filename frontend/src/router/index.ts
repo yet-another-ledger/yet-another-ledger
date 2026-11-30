@@ -293,6 +293,24 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true },
       },
       {
+        path: 'reports/income-tax/:year/pre-close',
+        name: 'report-book-year-preview',
+        component: () => import('../views/reports/BookYearClose.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: 'reports/income-tax/:year/book-versions',
+        name: 'report-book-year-versions',
+        component: () => import('../views/reports/BookYearClose.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: 'reports/income-tax/:year/book-versions/:version',
+        name: 'report-book-year-version',
+        component: () => import('../views/reports/BookYearClose.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
         path: 'reports/vat-return',
         name: 'report-vat-return',
         component: () => import('../views/reports/VatReturn.vue'),

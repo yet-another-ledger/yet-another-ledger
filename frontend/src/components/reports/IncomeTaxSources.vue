@@ -9,6 +9,7 @@ defineProps<{
   sources: IncomeTaxSource[]
   labels: ReadonlyMap<string, string>
   disabled: boolean
+  readOnly?: boolean
 }>()
 defineEmits<{ edit: [source: IncomeTaxSource] }>()
 const { t } = useI18n()
@@ -49,7 +50,7 @@ function sourceLink(source: IncomeTaxSource) {
             {{ source.currency }} <IncomeTaxAmount :amount="source.amount" copyable />
           </span>
           <NButton
-            v-if="source.eligible_row_ids.length || source.can_restore_automatic"
+            v-if="!readOnly && (source.eligible_row_ids.length || source.can_restore_automatic)"
             size="small"
             :disabled="disabled"
             :aria-label="t('incomeTax.editFor', { source: source.document_reference || source.document_id })"

@@ -1,13 +1,14 @@
 """Check complete statement periods against independent account balance evidence."""
 
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from jai.schemas.bank import BankOpeningRead
+from jai.schemas.bank import BankAccountClosure, BankClosureIssue, BankOpeningRead
 from jai.schemas.bank_import import BankCandidateRead
 from jai.schemas.bank_posting import BankPostingIssue, BankPostingObservation
 
@@ -26,6 +27,7 @@ class Period:
     import_id: UUID | None = None
     file_id: UUID | None = None
     filename: str | None = None
+    review_version: int | None = None
 
     @property
     def span(self) -> DaySpan:
@@ -98,6 +100,23 @@ def balance_at(period: Period, day: int, days: dict[UUID, list[DaySpan]]) -> Dec
     return balance
 
 
+def shared_boundary_balances(
+    current: Period,
+    accepted: Period,
+    current_days: dict[UUID, list[DaySpan]],
+    accepted_days: dict[UUID, list[DaySpan]],
+    within: DaySpan | None = None,
+) -> Iterator[tuple[Decimal | None, Decimal | None]]:
+    """Return accepted and reported balances at the overlap or adjacent boundary."""
+    start = max(current.span[0], accepted.span[0])
+    stop = min(current.span[1], accepted.span[1])
+    if within is not None:
+        start, stop = max(start, within[0]), min(stop, within[1])
+    if start <= stop:
+        for day in {start, stop}:
+            yield balance_at(accepted, day, accepted_days), balance_at(current, day, current_days)
+
+
 def account_opened_on_issue(
     account_opened_on: date | None, coverage_start: date,
 ) -> BankPostingIssue | None:
@@ -109,6 +128,49 @@ def account_opened_on_issue(
         f"({account_opened_on.isoformat()}).",
         account_opened_on=account_opened_on,
     )
+
+
+def account_closed_on_issue(
+    closure: BankAccountClosure | None,
+    coverage_end: date | None,
+    booking_dates: Iterable[date | None],
+) -> BankPostingIssue | None:
+    if closure is None:
+        return None
+    closed_on = closure.closed_on
+    if (coverage_end is None or coverage_end <= closed_on) and not any(
+        day is not None and day > closed_on for day in booking_dates
+    ):
+        return None
+    return BankPostingIssue(
+        code="ACCOUNT_CLOSURE_DATE_CONFLICT",
+        message=f"The statement claims coverage or bookings after the last active account day "
+        f"({closed_on.isoformat()}).",
+        account_closed_on=closed_on,
+    )
+
+
+def closure_evidence_issue(
+    periods: list[Period], opening: BankOpeningRead,
+) -> BankClosureIssue | None:
+    closure = opening.account_closure
+    if closure is None:
+        return None
+    if closure.closed_on < opening.opening_date:
+        return "date_before_opening"
+    if any(
+        account_closed_on_issue(
+            closure, period.coverage_end, (row.booking_date for row in period.rows.values()),
+        )
+        for period in periods
+    ):
+        return "statement_after_closure"
+    terminal = coverage_from_opening(periods, opening)
+    if terminal is None or terminal[0] != closure.closed_on:
+        return "coverage_gap"
+    if terminal[1] != 0:
+        return "nonzero_terminal_balance"
+    return None
 
 
 def opening_issues(
@@ -172,15 +234,8 @@ def chain_issues(
     issues = opening_issues(periods, opening.opening_date, opening.balance, days)
     if issues:
         return issues
-    start, stop = current.span
     for old in previous:
-        # The boundaries of both the overlapping and adjacent intervals must agree.
-        common_start, common_stop = max(start, old.span[0]), min(stop, old.span[1])
-        if common_start > common_stop:
-            continue
-        for position in {common_start, common_stop}:
-            expected = balance_at(old, position, days)
-            reported = balance_at(current, position, days)
+        for expected, reported in shared_boundary_balances(current, old, days, days):
             if expected is None or reported is None:
                 return [
                     BankPostingIssue(

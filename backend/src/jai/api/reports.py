@@ -46,7 +46,7 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
-from jai.services.reporting import book_balance, income_tax
+from jai.services.reporting import book_balance, book_close, income_tax
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -375,7 +375,7 @@ _INCOME_TAX_ALLOCATION_ERRORS: dict[int | str, dict[str, object]] = {
 
 
 def book_prior_close_reader() -> book_balance.PriorCloseReader:
-    return book_balance.no_prior_close
+    return book_close.read_prior_close_basis
 
 
 BookPriorCloseReader = Annotated[

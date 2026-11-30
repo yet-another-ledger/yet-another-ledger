@@ -26,6 +26,7 @@ from jai.api.auth import router as auth_router
 from jai.api.auth import users_router
 from jai.api.bank import router as bank_router
 from jai.api.battery import router as battery_router
+from jai.api.book_years import router as book_years_router
 from jai.api.company import router as company_router
 from jai.api.content import router as content_router
 from jai.api.customers import router as customers_router
@@ -382,6 +383,7 @@ def create_app() -> FastAPI:
     app.include_router(attachments_router)
     app.include_router(content_router)
     app.include_router(reports_router)
+    app.include_router(book_years_router)
     app.include_router(receipt_inbox_router)
     app.include_router(agent_tokens_router)
     app.include_router(agent_receipts_router)

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from jai.models.expense import Expense
 from jai.models.fixed_asset import FixedAsset
 from jai.schemas.bank import BankSourceRead
+from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.iban import normalize_iban
 from jai.schemas.income_tax import (
     BookBankAccountCoverage,
@@ -26,6 +27,7 @@ from jai.services.bank import read_sources
 from jai.services.bank_owner_history import movement_list
 from jai.services.bank_posting_chain import DaySpan, Period, balance_at, booking_spans
 from jai.services.bank_posting_history import read_accounts
+from jai.services.bank_posting_match import AccountEvidence
 from jai.services.fixed_asset_preview import build_monthly_fixed_asset_schedule
 from jai.services.money import quantize_to_minor_unit
 from jai.services.reporting.pl import _persisted_basis_currency, fixed_asset_recognition_cutoff
@@ -205,8 +207,14 @@ def _bank_boundary(
 ) -> tuple[Decimal | None, list[BookEvidence], list[NativeSourceAlias]]:
     ordinal = boundary.toordinal()
     options = booking_spans(periods)
+    closure = source.opening.account_closure if source.opening is not None else None
+    terminal_boundary = closure.closed_on.toordinal() + 1 if closure is not None else None
+    coverage_through = min(ordinal, terminal_boundary) if terminal_boundary is not None else ordinal
+    after_closure = closure is not None and closure.closed_on < effective_on
     amount: Decimal | None
-    if source.opening is not None and source.opening.opening_date == boundary:
+    if after_closure:
+        amount = ZERO
+    elif source.opening is not None and source.opening.opening_date == boundary:
         amount = source.opening.balance
     else:
         balances = {
@@ -223,15 +231,17 @@ def _bank_boundary(
     coverage: list[BookEvidence] = []
     for period in sorted(periods, key=lambda item: (item.span, item.statement_id)):
         start, stop = period.span
-        if stop < year_start.toordinal() or start > ordinal:
+        if stop < year_start.toordinal() or start > coverage_through:
             continue
+        terminal_statement = closure is not None and stop == terminal_boundary and stop <= ordinal
+        statement_boundary = stop if terminal_statement else ordinal
         coverage.append(
             evidence(
                 "bank_coverage",
                 period.statement_id,
                 source.label,
-                effective_on,
-                balance_at(period, ordinal, options) if start <= ordinal <= stop else None,
+                closure.closed_on if closure is not None and terminal_statement else effective_on,
+                balance_at(period, statement_boundary, options),
                 period_start=period.coverage_start,
                 period_end=period.coverage_end,
                 bank_import_id=period.import_id,
@@ -252,7 +262,7 @@ def _bank_boundary(
                 )
             )
         remaining = max(remaining, stop)
-    if remaining < ordinal:
+    if remaining < coverage_through:
         coverage.append(
             evidence(
                 "bank_coverage",
@@ -261,10 +271,18 @@ def _bank_boundary(
                 effective_on,
                 None,
                 period_start=date.fromordinal(remaining),
-                period_end=date.fromordinal(ordinal - 1),
+                period_end=date.fromordinal(coverage_through - 1),
                 bank_source_id=source.id,
             )
         )
+    if closure is not None and terminal_boundary is not None and ordinal >= terminal_boundary:
+        coverage.append(evidence(
+            "bank_account_closed", source.id, closure.source_reference, closure.closed_on, ZERO,
+            bank_source_id=source.id,
+        ))
+    if after_closure:
+        return amount, coverage, []
+
     account = evidence(
         "bank_account",
         source.id,
@@ -282,10 +300,16 @@ def _bank_boundary(
     return amount, [account, *coverage], aliases
 
 
-async def read_bank(
-    session: AsyncSession,
-    year: int,
-) -> tuple[dict[BookCell, NativeAmount], BankReferenceIndex, bool]:
+@dataclass(slots=True)
+class BookBankFacts:
+    sources: list[BankSourceRead]
+    accounts: dict[UUID, AccountEvidence]
+    boundaries: dict[BookCell, NativeAmount]
+    reference_index: BankReferenceIndex
+    has_prior_bookkeeping: bool
+
+
+async def read_bank(session: AsyncSession, year: int) -> BookBankFacts:
     sources = sorted(await read_sources(session), key=lambda item: item.id)
     accounts = await read_accounts(session, {source.id for source in sources})
     # Confirmed ownership is independent of proof of a cutoff balance.
@@ -312,19 +336,10 @@ async def read_bank(
 
     opening, closing = date(year, 1, 1), date(year, 12, 31)
     previous_start = date(year - 1, 1, 1)
-    # This year's first statement may prove the previous closing boundary.
-    # Only confirmed coverage within the previous year establishes activity there.
+    # Actual account opening affects coverage, independently of when books begin.
+    # Earlier confirmed balances and accepted statement coverage establish book history.
     prior_bank = any(
-        (
-            source.opening is not None
-            and (
-                source.opening.opening_date < opening
-                or (
-                    source.opening.account_opened_on is not None
-                    and source.opening.account_opened_on < opening
-                )
-            )
-        )
+        (source.opening is not None and source.opening.opening_date < opening)
         or any(
             period.coverage_start < opening and period.coverage_end >= previous_start
             for period in accounts[source.id].periods
@@ -385,17 +400,25 @@ async def read_bank(
         if sources and not result.bank_accounts:
             result.amount = ZERO
         results["bank", position] = result
-    return results, BankReferenceIndex(owners, imports_by_file_id, imports_by_filename), prior_bank
+    return BookBankFacts(
+        sources, accounts, results,
+        BankReferenceIndex(owners, imports_by_file_id, imports_by_filename), prior_bank,
+    )
 
 
 async def read_equipment(
     session: AsyncSession,
     year: int,
     currency: str,
+    *,
+    recognition_through: date | None = None,
 ) -> tuple[dict[BookCell, NativeAmount], bool]:
     """Read equipment balances and whether the opening evidences a prior book."""
     opening, closing = date(year, 1, 1), date(year, 12, 31)
-    recognized_through = fixed_asset_recognition_cutoff(closing)
+    recognized_through = (
+        fixed_asset_recognition_cutoff(closing)
+        if recognition_through is None else min(closing, recognition_through)
+    )
     records = (
         await session.execute(
             select(FixedAsset, Expense.currency, Expense.exchange_rate)
@@ -477,7 +500,9 @@ async def read_equipment(
     )
 
 
-async def read_owner_movements(session: AsyncSession, year: int) -> dict[BookCell, NativeAmount]:
+async def read_owner_movements(
+    session: AsyncSession, year: int,
+) -> tuple[dict[BookCell, NativeAmount], list[BankOwnerMovementRead]]:
     movements = await movement_list(session, year)
     groups = {
         "CONTRIBUTION": NativeAmount(movements.contributions),
@@ -501,4 +526,4 @@ async def read_owner_movements(session: AsyncSession, year: int) -> dict[BookCel
     return {
         ("owner_contributions", "period"): groups["CONTRIBUTION"],
         ("owner_drawings", "period"): groups["DRAWING"],
-    }
+    }, movements.items

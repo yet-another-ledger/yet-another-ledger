@@ -250,6 +250,8 @@ async def read_profit_loss_contributions(
     company_id: uuid.UUID,
     date_from: date,
     date_to: date,
+    *,
+    recognition_through: date | None = None,
 ) -> list[ProfitLossContribution]:
     """Read the recognized inputs, already rounded at their existing recognition points."""
     await set_rls_company(session, company_id)
@@ -382,7 +384,10 @@ async def read_profit_loss_contributions(
         build_monthly_fixed_asset_schedule,
     )
 
-    cutoff = fixed_asset_recognition_cutoff(date_to)
+    cutoff = (
+        fixed_asset_recognition_cutoff(date_to)
+        if recognition_through is None else min(date_to, recognition_through)
+    )
     for asset in fixed_assets:
         if asset.in_service_date is None:
             continue

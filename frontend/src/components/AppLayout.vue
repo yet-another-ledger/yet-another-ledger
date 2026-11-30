@@ -116,7 +116,7 @@ const activeKey = computed<string | null>(() => {
   if (typeof name === 'string' && name.startsWith('external-sales')) return 'external-sales-list'
   if (typeof name === 'string' && name.startsWith('battery-asset')) return 'battery-assets'
   if (name === 'report-profit-loss') return 'report-profit-loss'
-  if (name === 'report-income-tax') return 'report-income-tax'
+  if (typeof name === 'string' && (name === 'report-income-tax' || name.startsWith('report-book-year-'))) return 'report-income-tax'
   if (name === 'report-vat-return') return 'report-vat-return'
   if (name === 'report-icp') return 'report-icp'
   if (name === 'report-expenses') return 'report-expenses'

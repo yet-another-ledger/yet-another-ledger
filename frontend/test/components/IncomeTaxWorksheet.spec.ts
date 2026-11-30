@@ -61,6 +61,8 @@ async function open(worksheet: W | Annual, path = '/reports/income-tax') {
     history: createMemoryHistory(),
     routes: [
       { name: 'report-income-tax', path: '/reports/income-tax', component: IncomeTaxWorksheet },
+      { name: 'report-book-year-preview', path: '/reports/income-tax/:year/pre-close', component: placeholder },
+      { name: 'report-book-year-version', path: '/reports/income-tax/:year/book-versions/:version', component: placeholder },
       { name: 'invoice-edit', path: '/invoices/:id/edit', component: placeholder },
       { name: 'quote-edit', path: '/quotes/:id/edit', component: placeholder },
       { name: 'external-sales-detail', path: '/external-sales/:id', component: placeholder },
@@ -880,6 +882,36 @@ describe('annual book balance sheet', () => {
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('bank-ledger')
     expect(router.currentRoute.value.query).toEqual({ account: bankAccountId })
+  })
+
+  it('identifies the last active day and exact bank certificate behind a closed account’s closing zero', async () => {
+    const proof: components['schemas']['BookEvidence'] = {
+      kind: 'bank_account_closed', source_id: bankAccountId, bank_source_id: bankAccountId,
+      reference: 'BANK-CERTIFICATE-MARCH', effective_on: '2026-03-31', amount: '0.00',
+      explanation_key: 'incomeTax.balance.evidence.bank_account_closed',
+    }
+    const sheet: BookSheet = {
+      ...empty2026Book,
+      rows: empty2026Book.rows.map(row => row.id === 'bank' ? {
+        ...row,
+        closing: {
+          ...row.closing!, amount: '0.00', native_amount: '0.00', status: 'confirmed_zero', evidence: [proof],
+          can_mark_not_applicable: false, explanation_key: 'incomeTax.balance.status.confirmed_zero',
+        },
+      } : row),
+    }
+    const { view, i18n } = await open(withBook(supported, sheet), '/reports/income-tax?year=2026')
+    const closing = await showBookEvidence(view, 'bank')
+    const evidence = closing.get(`[data-book-evidence="${bankAccountId}"]`)
+    expect(closing.get('.book-amount-summary code').text()).toBe('0.00')
+    expect(evidence.text()).toContain('The account had closed by this cutoff.')
+    expect(evidence.text()).toContain('Last active day (inclusive)')
+    expect(evidence.get('time').attributes('datetime')).toBe('2026-03-31')
+    expect(evidence.get(`a[href="/bank-ledger?account=${bankAccountId}"]`).text()).toBe(proof.reference)
+    i18n.global.locale.value = 'zh'
+    await nextTick()
+    expect(evidence.text()).toContain('该账户在此截止日已注销。')
+    expect(evidence.text()).toContain('银行注销凭证引用')
   })
 
   it('links an unconverted deposit to its quote, prefers a real invoice after conversion and keeps the selected year on back', async () => {

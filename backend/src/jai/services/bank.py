@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from jai.db import set_rls_company
 from jai.models.bank import BankOpening, BankOpeningRevision, BankSource
 from jai.schemas.bank import (
+    BankAccountClosure,
+    BankClosureIssue,
     BankEntryRead,
     BankLedgerBalanceRead,
     BankLedgerCoverageGapRead,
@@ -25,6 +27,7 @@ from jai.schemas.bank import (
 from jai.services.bank_posting_chain import (
     account_opened_on_issue,
     booking_spans,
+    closure_evidence_issue,
     coverage_from_opening,
     coverage_gaps,
     opening_issues,
@@ -47,8 +50,9 @@ class BankOpeningVersionConflict(Exception):
 
 
 class BankOpeningEvidenceConflict(Exception):
-    def __init__(self, current_version: int) -> None:
+    def __init__(self, current_version: int, closure_issue: BankClosureIssue | None = None) -> None:
         self.current_version = current_version
+        self.closure_issue = closure_issue
 
 
 def _opening_read(
@@ -57,10 +61,16 @@ def _opening_read(
     opening = revision if revision is not None else initial
     if opening is None:
         return None
+    closure = None
+    if opening.account_closed_on is not None and opening.account_closure_reference is not None:
+        closure = BankAccountClosure(
+            closed_on=opening.account_closed_on, source_reference=opening.account_closure_reference,
+        )
     return BankOpeningRead(
         version=revision.version if revision is not None else 1,
         opening_date=opening.opening_date,
         account_opened_on=opening.account_opened_on,
+        account_closure=closure,
         balance=quantize_to_minor_unit(opening.balance),
         confirmed_at=opening.confirmed_at,
     )
@@ -189,17 +199,30 @@ async def confirm_opening(
     if balance.is_zero():
         balance = abs(balance)
     account_opened_on = body.account_opened_on
+    closure: BankAccountClosure | None = body.account_closure
     if source.opening is not None and "account_opened_on" not in body.model_fields_set:
         account_opened_on = source.opening.account_opened_on
+    if source.opening is not None and "account_closure" not in body.model_fields_set:
+        closure = source.opening.account_closure
     if account_opened_on is not None and account_opened_on > body.opening_date:
         raise BankOpeningEvidenceConflict(current_version)
-    if current_version or account_opened_on is not None:
+    confirmed_at = datetime.now(UTC)
+    opening = BankOpeningRead(
+        version=new_version,
+        opening_date=body.opening_date,
+        account_opened_on=account_opened_on,
+        account_closure=closure,
+        balance=balance,
+        confirmed_at=confirmed_at,
+    )
+    if current_version or account_opened_on is not None or closure is not None:
         history = (await read_accounts(session, {source_id}))[source_id].periods
+        if issue := closure_evidence_issue(history, opening):
+            raise BankOpeningEvidenceConflict(current_version, issue)
         if opening_issues(history, body.opening_date, balance, booking_spans(history)) or any(
             account_opened_on_issue(account_opened_on, period.coverage_start) for period in history
         ):
             raise BankOpeningEvidenceConflict(current_version)
-    confirmed_at = datetime.now(UTC)
     if current_version == 0:
         session.add(
             BankOpening(
@@ -207,6 +230,8 @@ async def confirm_opening(
                 source_id=source_id,
                 opening_date=body.opening_date,
                 account_opened_on=account_opened_on,
+                account_closed_on=closure.closed_on if closure is not None else None,
+                account_closure_reference=closure.source_reference if closure is not None else None,
                 balance=balance,
                 reason=body.reason,
                 confirmed_by=actor_id,
@@ -221,6 +246,8 @@ async def confirm_opening(
                 version=new_version,
                 opening_date=body.opening_date,
                 account_opened_on=account_opened_on,
+                account_closed_on=closure.closed_on if closure is not None else None,
+                account_closure_reference=closure.source_reference if closure is not None else None,
                 balance=balance,
                 reason=body.reason,
                 confirmed_by=actor_id,
@@ -229,13 +256,7 @@ async def confirm_opening(
         )
 
     await session.commit()
-    source.opening = BankOpeningRead(
-        version=new_version,
-        opening_date=body.opening_date,
-        account_opened_on=account_opened_on,
-        balance=balance,
-        confirmed_at=confirmed_at,
-    )
+    source.opening = opening
     return source
 
 

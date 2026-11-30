@@ -30,6 +30,7 @@ from jai.models.book_year import (
 from jai.models.book_year import BookYear
 from jai.models.company import Company
 from jai.models.document import InvoiceRevision
+from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.income_tax import (
     AnnualIncomeTaxWorksheet,
     BookAmount,
@@ -64,6 +65,7 @@ from jai.services.reporting.book_balance_sources import (
     ZERO,
     BankReferenceIndex,
     BankReferenceMatch,
+    BookBankFacts,
     BookCell,
     BookSection,
     NativeAmount,
@@ -77,6 +79,7 @@ from jai.services.reporting.book_balance_sources import (
 )
 from jai.services.reporting.book_predecessor import has_prior_bookkeeping
 from jai.services.reporting.book_receivables import read_customer_balances
+from jai.services.reporting.pl import ProfitLossContribution
 
 _ROWS: dict[BookRowId, BookSection] = {
     "intangibles": "assets",
@@ -303,6 +306,9 @@ class _BookFacts:
     prior_close: PriorCloseBasis | None
     previous_decisions: dict[BookCell, _VersionedDecision]
     worksheet: IncomeTaxWorksheet
+    contributions: list[ProfitLossContribution]
+    bank: BookBankFacts
+    owner_movements: list[BankOwnerMovementRead]
     year_exists: bool
     stored_currency: str | None
     has_monetary_basis: bool
@@ -326,11 +332,11 @@ async def _load(
     session: AsyncSession,
     identity: BookYearIdentity,
     prior_close_reader: PriorCloseReader,
+    *,
+    recognition_through: date | None = None,
 ) -> _BookFacts:
-    worksheet = await income_tax.project_worksheet_on_snapshot(
-        session,
-        identity.company_id,
-        identity.year,
+    worksheet, contributions = await income_tax.project_accounting_on_snapshot(
+        session, identity.company_id, identity.year, recognition_through=recognition_through,
     )
     year_record = await session.scalar(select(BookYear).where(BookYear.id == identity.id))
     stored_currency = year_record.currency if year_record is not None else None
@@ -350,8 +356,9 @@ async def _load(
     previous_decisions = (
         await _latest_decisions(session, previous_identity) if previous_version else {}
     )
-    bank, bank_owners, prior_bank = await read_bank(session, identity.year)
-    owner = await read_owner_movements(session, identity.year)
+    bank_facts = await read_bank(session, identity.year)
+    bank = bank_facts.boundaries
+    owner, owner_movements = await read_owner_movements(session, identity.year)
     monetary_currency = (
         worksheet.currency
         if worksheet.accounting_basis in {"supported", "unsupported_currency"} else None
@@ -385,13 +392,16 @@ async def _load(
             owner_cell.amount = None if owner_cell.incomplete else ZERO
             for proof in owner_cell.evidence:
                 proof.amount = None
-    equipment, prior_equipment = await read_equipment(session, identity.year, currency)
+    equipment, prior_equipment = await read_equipment(
+        session, identity.year, currency, recognition_through=recognition_through,
+    )
     native.update(equipment)
     customers = await read_customer_balances(session, identity.company_id, identity.year, currency)
     predecessor = (
         previous_identity
         if (
-            prior_close is not None or previous_version or prior_bank or prior_equipment
+            prior_close is not None or previous_version or bank_facts.has_prior_bookkeeping
+            or prior_equipment or (prior is not None and prior.close_version_counter > 0)
             or await has_prior_bookkeeping(session, previous_identity, customers)
         )
         else None
@@ -416,7 +426,7 @@ async def _load(
         currency=currency,
         version=await _latest_version(session, identity),
         native=native,
-        provenance=_native_provenance(native, bank_owners, revision_aliases),
+        provenance=_native_provenance(native, bank_facts.reference_index, revision_aliases),
         decisions=await _latest_decisions(session, identity),
         predecessor=predecessor,
         prior_close=prior_close,
@@ -433,6 +443,9 @@ async def _load(
             if prior and prior.currency in (None, currency) else {}
         ),
         worksheet=worksheet,
+        contributions=contributions,
+        bank=bank_facts,
+        owner_movements=owner_movements,
         year_exists=year_record is not None,
         stored_currency=stored_currency,
         has_monetary_basis=(
@@ -1159,8 +1172,39 @@ async def read_annual_worksheet(
             await session.rollback()
         else:
             break
+    return _annual_worksheet(facts)
+
+
+def _annual_worksheet(facts: _BookFacts) -> AnnualIncomeTaxWorksheet:
     return AnnualIncomeTaxWorksheet(
         **facts.worksheet.model_dump(), balance_sheet=_project(facts),
+    )
+
+
+@dataclass(slots=True)
+class BookSnapshotProjection:
+    worksheet: AnnualIncomeTaxWorksheet
+    contributions: list[ProfitLossContribution]
+    supplement_references: list[BookSupplementRevisionReference]
+    bank: BookBankFacts
+    owner_movements: list[BankOwnerMovementRead]
+
+
+async def project_book_on_snapshot(
+    session: AsyncSession,
+    identity: BookYearIdentity,
+    prior_close_reader: PriorCloseReader,
+    *,
+    recognition_through: date,
+) -> BookSnapshotProjection:
+    """Read the existing book projection without establishing the year identity."""
+    facts = await _load(
+        session, identity, prior_close_reader, recognition_through=recognition_through,
+    )
+    return BookSnapshotProjection(
+        _annual_worksheet(facts), facts.contributions,
+        [decision.revision for decision in facts.effective_decisions().values()],
+        facts.bank, facts.owner_movements,
     )
 
 
@@ -1459,6 +1503,12 @@ async def read_supplement_revision(
 ) -> BookSupplementRevision:
     await _begin(session, company_id)
     identity = identify_book_year(company_id, year)
+    return await read_supplement_revision_on_snapshot(session, identity, version)
+
+
+async def read_supplement_revision_on_snapshot(
+    session: AsyncSession, identity: BookYearIdentity, version: int,
+) -> BookSupplementRevision:
     record = await session.scalar(
         select(RevisionRecord).where(
             RevisionRecord.book_year_id == identity.id,

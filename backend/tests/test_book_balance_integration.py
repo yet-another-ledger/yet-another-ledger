@@ -957,11 +957,9 @@ async def test_equipment_predecessor_respects_the_acquisition_and_use_cutoff(
     assert await _book(db_client) == saved
 
 
-async def test_common_balance_sheet_stays_between_december_and_january(
-    db_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _freeze_accounting_clock(monkeypatch)
+async def _seed_common_annual_books(
+    db_client: AsyncClient, *, use_type: str = "FULL_BUSINESS",
+) -> dict:
     seeds = await _setup(db_client)
     zero = seeds["rates"]["Zero (0%)"]["id"]
     customer = await _create_customer(db_client)
@@ -989,15 +987,15 @@ async def test_common_balance_sheet_stays_between_december_and_january(
             "useful_life_years": 5,
             "in_service_date": "2026-01-01",
             "residual_value": "0.00",
-            "business_percentage": "100.000",
-            "use_type": "FULL_BUSINESS",
+            "business_percentage": "100.000" if use_type == "FULL_BUSINESS" else "50.000",
+            "use_type": use_type,
         },
     )
     paid = await _issue_sale(db_client, customer, zero, "2026-02-02")
     unpaid = await _issue_sale(db_client, customer, zero, "2026-12-31")
     await _pay(db_client, paid["id"], "120", payment_date="2026-02-05")
     bank_id = await _source(db_client, ALPHA, 1000)
-    await _bank_statement(
+    statement = await _bank_statement(
         db_client,
         Statement(
             "BOOK-2026",
@@ -1029,14 +1027,19 @@ async def test_common_balance_sheet_stays_between_december_and_january(
             )
         )
 
-    initial = await _book(db_client)
-    assert initial["opening_basis"]["kind"] == "undocumented"
-    assert initial["closing_totals"]["difference"] is None
+    return {
+        "company_id": seeds["company_id"], "asset": asset, "fee": fee, "supplier": supplier,
+        "bank_id": bank_id, "paid": paid, "unpaid": unpaid, "statement": statement,
+        "entries": {entry["amount"]: entry["id"] for entry in entries},
+    }
+
+
+def _common_annual_book_edits(initial: dict, supplier_id: str) -> list[dict]:
     edits = [
         _edit("capital", "opening", "1600", "SYNTH-OPENING-EQUITY"),
         _edit("capital", "closing", "1768", "SYNTH-CLOSING-EQUITY"),
         _edit(
-            "trade_creditors", "closing", "30", supplier["id"], basis="Unpaid supplier at cutover"
+            "trade_creditors", "closing", "30", supplier_id, basis="Unpaid supplier at cutover"
         ),
         _edit("vat_payable", "closing", "0", "SYNTHETIC-NO-VAT-UNPAID", basis="No VAT owing"),
     ]
@@ -1047,6 +1050,21 @@ async def test_common_balance_sheet_stays_between_december_and_january(
             if amount["status"] == "unknown"
             and not any(edit["row_id"] == row and edit["position"] == position for edit in edits)
         )
+    return edits
+
+
+async def test_common_balance_sheet_stays_between_december_and_january(
+    db_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _freeze_accounting_clock(monkeypatch)
+    common = await _seed_common_annual_books(db_client)
+    asset, fee, supplier = common["asset"], common["fee"], common["supplier"]
+    bank_id, unpaid = common["bank_id"], common["unpaid"]
+    initial = await _book(db_client)
+    assert initial["opening_basis"]["kind"] == "undocumented"
+    assert initial["closing_totals"]["difference"] is None
+    edits = _common_annual_book_edits(initial, supplier["id"])
     url = f"{_ANNUAL}/2026/book-supplements"
     command = _command(initial, edits)
     preview = _read(await db_client.post(f"{url}/preview", json=command))

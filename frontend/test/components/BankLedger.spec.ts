@@ -401,6 +401,122 @@ describe('Bank ledger opening confirmation', () => {
     expect(view.find('time[datetime="2026-02-20"]').exists()).toBe(false)
   })
 
+  it('saves separate closure evidence for the old account, omits unchanged evidence and clears it with a reason', async () => {
+    const old = savedOpening(first, 1, '0.00', '2026-01-01', '2026-01-01')
+    const replacement = savedOpening(second, 1, '0.00', '2026-04-01', '2026-04-01')
+    const evidence = { closed_on: '2026-03-31', source_reference: 'SYNTH-CLOSE-31' }
+    reads([old, replacement])
+    const view = setup()
+    await flushPromises()
+    const source = view.get(`[data-source-id="${first.id}"]`)
+    const newer = view.get(`[data-source-id="${second.id}"]`)
+    const action = source.get(`#bank-opening-${first.id}`)
+    expect(action.text()).toBe('Revise opening')
+    expect(newer.find('[data-account-closure]').exists()).toBe(false)
+    await action.trigger('click')
+    const date = view.get<HTMLInputElement>('#bank-account-closed-on')
+    const reference = view.get<HTMLInputElement>('#bank-account-closure-reference')
+    const reason = view.get<HTMLTextAreaElement>('#bank-opening-reason')
+    const save = view.get<HTMLButtonElement>('button[type="submit"]')
+    expect(view.get('label[for="bank-account-closed-on"]').text()).toBe('Last active day (inclusive)')
+    expect(view.get('label[for="bank-account-closure-reference"]').text()).toBe('Bank closure evidence reference')
+    await reason.setValue('Compare the bank certificate.')
+    await date.setValue(evidence.closed_on)
+    await reference.setValue('  ')
+    expect(save.element.disabled).toBe(true)
+    await reference.setValue(`  ${evidence.source_reference}  `)
+    expect(save.element.disabled).toBe(false)
+
+    const closed = { ...old, opening: { ...old.opening!, version: 2, account_closure: evidence } }
+    reply(confirmPath, 'POST', closed)
+    reads([closed, replacement])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    const details = source.get('[data-account-closure]')
+    expect(details.get('time').attributes('datetime')).toBe(evidence.closed_on)
+    expect(details.text()).toContain(evidence.source_reference)
+    expect(source.text()).toContain('EUR 0.00')
+    expect(newer.find('[data-account-closure]').exists()).toBe(false)
+
+    await action.trigger('click')
+    expect(view.get<HTMLInputElement>('#bank-account-closed-on').element.value).toBe(evidence.closed_on)
+    expect(view.get<HTMLInputElement>('#bank-account-closure-reference').element.value).toBe(evidence.source_reference)
+    await view.get('#bank-opening-reason').setValue('Reconfirm the opening basis.')
+    const revised = { ...closed, opening: { ...closed.opening, version: 3 } }
+    reply(confirmPath, 'POST', revised)
+    reads([revised, replacement])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    await action.trigger('click')
+    const clear = view.get<HTMLInputElement>('#bank-account-closure-clear')
+    await clear.setValue(true)
+    expect(view.get<HTMLInputElement>('#bank-account-closed-on').element.disabled).toBe(true)
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    await view.get('#bank-opening-reason').setValue('The bank withdrew the certificate.')
+    const cleared = { ...revised, opening: { ...revised.opening, version: 4, account_closure: null } }
+    reply(confirmPath, 'POST', cleared)
+    reads([cleared, replacement])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    const baseline = { opening_date: '2026-01-01', balance: '0.00' }
+    expect(postedBodies(confirmPath)).toEqual([
+      { ...baseline, expected_version: 1, account_closure: evidence, reason: 'Compare the bank certificate.' },
+      { ...baseline, expected_version: 2, reason: 'Reconfirm the opening basis.' },
+      { ...baseline, expected_version: 3, account_closure: null, reason: 'The bank withdrew the certificate.' },
+    ])
+    expect(source.find('[data-account-closure]').exists()).toBe(false)
+    expect(source.text()).toContain('EUR 0.00')
+  })
+
+  it('preserves closure edits and the reason through stale and evidence conflicts in the same form', async () => {
+    const original = savedOpening(first, 1, '0.00')
+    reads([original, second])
+    const view = setup('zh')
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    const date = view.get<HTMLInputElement>('#bank-account-closed-on')
+    const reference = view.get<HTMLInputElement>('#bank-account-closure-reference')
+    const reason = view.get<HTMLTextAreaElement>('#bank-opening-reason')
+    const proposed = { closed_on: '2026-03-31', source_reference: 'DRAFT-CLOSURE' }
+    await date.setValue(proposed.closed_on)
+    await reference.setValue(proposed.source_reference)
+    await reason.setValue('Compare the source documents')
+
+    const current = {
+      ...original,
+      opening: {
+        ...original.opening!, version: 2,
+        account_closure: { closed_on: '2026-04-30', source_reference: 'SAVED-CLOSURE' },
+      },
+    }
+    reply(confirmPath, 'POST', { detail: { code: 'BANK_OPENING_VERSION_CONFLICT', current_version: 2 } }, 409)
+    reads([current, second])
+    const form = view.get('form')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(form.text()).toContain('已保存的期初发生变化')
+    expect(form.text()).toContain('SAVED-CLOSURE')
+    expect(form.get('time').attributes('datetime')).toBe('2026-04-30')
+
+    reply(confirmPath, 'POST', { detail: {
+      code: 'BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT', current_version: 2, closure_issue: 'coverage_gap',
+    } } satisfies Bank['BankOpeningConflictResponse'], 409)
+    reads([current, second])
+    await form.trigger('submit')
+    await flushPromises()
+    const conflict = form.get('[data-account-closure-conflict]')
+    expect(conflict.text()).toContain('账户注销信息与已确认的银行记录冲突')
+    expect(conflict.text()).toContain('已入账的对账单须连续覆盖至账户最后存续日。')
+    expect(date.element.value).toBe(proposed.closed_on)
+    expect(reference.element.value).toBe(proposed.source_reference)
+    expect(reason.element.value).toBe('Compare the source documents')
+    expect(postedBodies(confirmPath).map(body => [body.expected_version, body.account_closure])).toEqual([
+      [1, proposed], [2, proposed],
+    ])
+  })
+
   it('preserves a stale first opening, refreshes persisted values and requires a revision reason before retry', async () => {
     reads([first])
     const view = setup()

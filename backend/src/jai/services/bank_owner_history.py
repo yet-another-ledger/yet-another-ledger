@@ -204,21 +204,22 @@ async def classification_history(
         .where(BankClassificationRevision.entry_id == entry_id)
         .order_by(BankClassificationRevision.version)
     )
-    return [
-        BankClassificationRevisionRead(
-            version=row.version,
-            classification=cast(BankClassification, row.classification),
-            action=cast(ClassificationAction, row.action),
-            reason=row.reason,
-            actor_id=row.actor_id,
-            changed_at=row.changed_at,
-            manual_movement_id=row.manual_movement_id,
-            counterpart_entry_id=row.counterpart_entry_id,
-            recognized_date=row.recognized_date,
-            opening_version=row.opening_version,
-        )
-        for row in rows
-    ]
+    return [classification_revision_read(row) for row in rows]
+
+
+def classification_revision_read(row: BankClassificationRevision) -> BankClassificationRevisionRead:
+    return BankClassificationRevisionRead(
+        version=row.version,
+        classification=cast(BankClassification, row.classification),
+        action=cast(ClassificationAction, row.action),
+        reason=row.reason,
+        actor_id=row.actor_id,
+        changed_at=row.changed_at,
+        manual_movement_id=row.manual_movement_id,
+        counterpart_entry_id=row.counterpart_entry_id,
+        recognized_date=row.recognized_date,
+        opening_version=row.opening_version,
+    )
 
 
 def current_decision(

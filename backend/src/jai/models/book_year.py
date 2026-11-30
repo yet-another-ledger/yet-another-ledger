@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -27,7 +28,17 @@ _DECISION_KEY = [*_REVISION_KEY, "row_id", "position"]
 
 class BookYear(Base):
     __tablename__ = "book_year"
-    __table_args__ = (UniqueConstraint("company_id", "year", name="uq_book_year_company_year"),)
+    __table_args__ = (
+        UniqueConstraint("company_id", "year", name="uq_book_year_company_year"),
+        ForeignKeyConstraint(
+            ["company_id", "id", "active_close_version"],
+            ["book_close_version.company_id", "book_close_version.book_year_id",
+             "book_close_version.version"],
+            name="fk_book_year_active_close",
+            use_alter=True,
+            ondelete="RESTRICT",
+        ),
+    )
 
     company_id: Mapped[UUID] = mapped_column(
         ForeignKey("company.id", ondelete="RESTRICT"), primary_key=True,
@@ -35,6 +46,8 @@ class BookYear(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True)
     year: Mapped[int]
     currency: Mapped[str | None] = mapped_column(String(3))
+    active_close_version: Mapped[int | None]
+    close_version_counter: Mapped[int] = mapped_column(server_default=text("0"))
 
 
 class BookSupplementRevisionRecord(Base):
@@ -133,3 +146,63 @@ class BookSupplementBankAllocationRecord(Base):
     is_previous: Mapped[bool] = mapped_column(primary_key=True)
     source_id: Mapped[UUID] = mapped_column(primary_key=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 3))
+
+
+class BookCloseVersionRecord(Base):
+    __tablename__ = "book_close_version"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            _YEAR_KEY, ["book_year.company_id", "book_year.id"],
+            name="fk_book_close_year", ondelete="RESTRICT",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    book_year_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(unique=True)
+    actor_id: Mapped[UUID]
+    closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    basis_version: Mapped[str] = mapped_column(String(64))
+    country_code: Mapped[str | None] = mapped_column(String(2))
+    availability: Mapped[str] = mapped_column(String(32))
+    availability_key: Mapped[str] = mapped_column(Text)
+    edition_version: Mapped[str | None] = mapped_column(String(64))
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+
+class BookCloseEvidenceRecord(Base):
+    __tablename__ = "book_close_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            _REVISION_KEY,
+            [f"book_close_version.{column}" for column in _REVISION_KEY],
+            name="fk_book_close_evidence_version", ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "import_id", "import_revision"],
+            ["bank_import_revision.company_id", "bank_import_revision.import_id",
+             "bank_import_revision.version"],
+            name="fk_book_close_evidence_import_revision", ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "entry_id", "link_revision"],
+            ["bank_business_link_revision.company_id", "bank_business_link_revision.entry_id",
+             "bank_business_link_revision.version"],
+            name="fk_book_close_evidence_link_revision", ondelete="RESTRICT",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    book_year_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[UUID]
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reference: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    import_id: Mapped[UUID | None]
+    import_revision: Mapped[int | None]
+    entry_id: Mapped[UUID | None]
+    link_revision: Mapped[int | None]

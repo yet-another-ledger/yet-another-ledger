@@ -345,6 +345,34 @@ describe('Whole-file bank confirmation', () => {
     expect(confirm(view).element.disabled).toBe(true)
   })
 
+  it.each([
+    ['en', 'The statement includes coverage or bookings after the account’s last active day.',
+      'Last active day (inclusive)', 'Review account closure'],
+    ['zh', '对账单的覆盖期间或入账流水晚于账户最后存续日。', '最后存续日（含当日）', '复核账户注销信息'],
+  ])('links a closure date conflict to the affected account and keeps the file blocked (%s)', async (
+    locale, explanation, dateLabel, linkLabel,
+  ) => {
+    const conflictIssue: S['BankPostingIssue'] = {
+      code: 'ACCOUNT_CLOSURE_DATE_CONFLICT', message: 'Unexpected untranslated server detail',
+      account_closed_on: '2026-03-31',
+    }
+    checks = plan([groupA, {
+      ...groupB, coverage_start: '2026-04-01', coverage_end: '2026-04-30', state: 'BLOCKED', issues: [conflictIssue],
+    }], 'BLOCKED')
+    const view = await open(locale)
+    const issue = view.get('[data-posting-issue="ACCOUNT_CLOSURE_DATE_CONFLICT"]')
+    expect(issue.text()).toContain(explanation)
+    expect(issue.text()).toContain(dateLabel)
+    expect(issue.text()).not.toContain(conflictIssue.message)
+    expect(issue.get('time[datetime="2026-03-31"]').text()).toBe('2026-03-31')
+    const link = issue.getComponent(RouterLinkStub)
+    expect(link.text()).toBe(linkLabel)
+    expect(link.props('to')).toEqual({ name: 'bank-ledger', query: { account: quietSourceId } })
+    expect(confirm(view).element.disabled).toBe(true)
+    await confirm(view).trigger('click')
+    expect(postedBodies()).toEqual([])
+  })
+
   it('shows XML, CSV and PDF evidence locations and submits two typed choices for equal amounts', async () => {
     checks = overlapPlan([row, otherRow])
     const view = await open()

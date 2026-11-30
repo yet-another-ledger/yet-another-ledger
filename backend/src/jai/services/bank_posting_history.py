@@ -169,6 +169,7 @@ async def read_accounts(
             import_id=group.import_id,
             file_id=file.id,
             filename=file.filename,
+            review_version=group.review_version,
         )
         accounts[group.source_id].add(period, rows)
 

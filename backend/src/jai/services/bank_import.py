@@ -737,6 +737,14 @@ async def list_imports(session: AsyncSession, company_id: UUID) -> BankImportLis
     return BankImportListRead(items=[_summary(record) for record in result.tuples()])
 
 
+async def read_pending_reviews(session: AsyncSession) -> list[BankImportPreviewRead]:
+    """Read existing intake reviews inside the caller's company snapshot."""
+    records = await session.execute(_records().where(
+        BankImportConfirmation.import_id.is_(None), BankImportRevision.status != "DISCARDED",
+    ).order_by(BankImport.id))
+    return [await _read_preview(session, record) for record in records.tuples()]
+
+
 async def get_preview(
     session: AsyncSession,
     company_id: UUID,

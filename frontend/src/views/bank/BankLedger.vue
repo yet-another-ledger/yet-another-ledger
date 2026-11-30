@@ -28,6 +28,10 @@ interface OpeningDraft {
   opening_date: string
   account_opened_on: string
   accountOpenedOnEdited: boolean
+  account_closed_on: string
+  account_closure_reference: string
+  accountClosureEdited: boolean
+  clearAccountClosure: boolean
   balance: string
   reason: string
 }
@@ -65,9 +69,17 @@ const replacementOptions = computed(() => sources.value.map(source => ({
 const editingSource = computed(() =>
   draft.value?.kind === 'opening' ? sourcesById.value.get(draft.value.sourceId) : undefined,
 )
+const savedClosure = computed(() => editingSource.value?.opening?.account_closure)
 const accountOpenedAfterBaseline = computed(() => {
   const input = draft.value
   return input?.kind === 'opening' && !!input.opening_date && input.account_opened_on > input.opening_date
+})
+const closureNeedsEvidence = computed(() => {
+  const input = draft.value
+  if (input?.kind !== 'opening' || input.clearAccountClosure) return false
+  const hasDate = !!input.account_closed_on
+  const hasReference = !!input.account_closure_reference.trim()
+  return hasDate !== hasReference || (!!savedClosure.value && !hasDate)
 })
 const canStart = computed(() => !draft.value && !!ledger.value && !loading.value && !saving.value && !loadFailed.value)
 const canSave = computed(() => {
@@ -78,6 +90,7 @@ const canSave = computed(() => {
   return !!editingSource.value &&
     !!draft.value.opening_date &&
     !accountOpenedAfterBaseline.value &&
+    !closureNeedsEvidence.value &&
     !!draft.value.balance.trim() &&
     (draft.value.expected_version === 0 || !!draft.value.reason.trim())
 })
@@ -100,6 +113,10 @@ async function load() {
         input.expected_version = version
       }
       if (!input.accountOpenedOnEdited) input.account_opened_on = source?.opening?.account_opened_on ?? ''
+      if (!input.accountClosureEdited) {
+        input.account_closed_on = source?.opening?.account_closure?.closed_on ?? ''
+        input.account_closure_reference = source?.opening?.account_closure?.source_reference ?? ''
+      }
     }
     ledger.value = nextLedger
   } catch {
@@ -161,6 +178,10 @@ function startOpening(source: BankSource) {
     opening_date: source.opening?.opening_date ?? '',
     account_opened_on: source.opening?.account_opened_on ?? '',
     accountOpenedOnEdited: false,
+    account_closed_on: source.opening?.account_closure?.closed_on ?? '',
+    account_closure_reference: source.opening?.account_closure?.source_reference ?? '',
+    accountClosureEdited: false,
+    clearAccountClosure: false,
     balance: source.opening?.balance ?? '',
     reason: '',
   }
@@ -190,12 +211,19 @@ async function save() {
       })
       saveNotice.value = { key: 'accountReady', account: source.label }
     } else {
+      const reference = input.account_closure_reference.trim()
+      const closureChanged = input.account_closed_on && (
+        input.account_closed_on !== savedClosure.value?.closed_on || reference !== savedClosure.value?.source_reference
+      )
       const source = await confirmBankOpening(input.sourceId, {
         expected_version: input.expected_version,
         opening_date: input.opening_date,
         balance: input.balance,
         ...(input.accountOpenedOnEdited && (input.account_opened_on || input.expected_version > 0)
           ? { account_opened_on: input.account_opened_on || null }
+          : {}),
+        ...(input.clearAccountClosure ? { account_closure: null } : closureChanged
+          ? { account_closure: { closed_on: input.account_closed_on, source_reference: reference } }
           : {}),
         ...(input.expected_version > 0 ? { reason: input.reason } : {}),
       })
@@ -260,9 +288,18 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
         <n-alert v-else-if="conflict?.code === 'BANK_OPENING_VERSION_CONFLICT'" type="warning">
           {{ t('bankLedger.openingConflict') }}
         </n-alert>
-      <n-alert v-else-if="conflict?.code === 'BANK_OPENING_EVIDENCE_CONFLICT'" type="warning">
-        {{ t('bankLedger.openingEvidenceConflict') }}
-      </n-alert>
+        <n-alert v-else-if="conflict?.code === 'BANK_OPENING_EVIDENCE_CONFLICT'" type="warning">
+          {{ t('bankLedger.openingEvidenceConflict') }}
+        </n-alert>
+        <n-alert
+          v-else-if="conflict?.code === 'BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT'"
+          type="warning"
+          role="alert"
+          data-account-closure-conflict
+        >
+          {{ t('bankLedger.accountClosure.conflict') }}
+          <div v-if="conflict.closure_issue">{{ t(`bankLedger.accountClosure.issue.${conflict.closure_issue}`) }}</div>
+        </n-alert>
         <n-alert v-else-if="formError" type="error">{{ formError }}</n-alert>
 
         <template v-if="draft.kind === 'source'">
@@ -354,6 +391,50 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
               :disabled="saving"
             />
           </n-form-item>
+          <fieldset class="bank-closure-fields" aria-describedby="bank-account-closure-hint">
+            <legend>{{ t('bankLedger.accountClosure.title') }}</legend>
+            <p id="bank-account-closure-hint">{{ t('bankLedger.accountClosure.hint') }}</p>
+            <dl v-if="savedClosure && conflict" class="bank-balance">
+              <div>
+                <dt>{{ t('bankLedger.accountClosure.savedDate') }}</dt>
+                <dd><time :datetime="savedClosure.closed_on">{{ savedClosure.closed_on }}</time></dd>
+              </div>
+              <div>
+                <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
+                <dd>{{ savedClosure.source_reference }}</dd>
+              </div>
+            </dl>
+            <n-form-item
+              :label="t('bankLedger.accountClosure.date')"
+              :label-props="{ for: 'bank-account-closed-on' }"
+            >
+              <input
+                id="bank-account-closed-on"
+                v-model="draft.account_closed_on"
+                class="bank-date-input"
+                type="date"
+                :style="{ colorScheme: theme ? 'dark' : 'light' }"
+                :disabled="saving || draft.clearAccountClosure"
+                @input="draft.accountClosureEdited = true"
+              />
+            </n-form-item>
+            <n-form-item
+              :label="t('bankLedger.accountClosure.reference')"
+              :label-props="{ for: 'bank-account-closure-reference' }"
+            >
+              <n-input
+                v-model:value="draft.account_closure_reference"
+                :input-props="{ id: 'bank-account-closure-reference' }"
+                :disabled="saving || draft.clearAccountClosure"
+                @update:value="draft.accountClosureEdited = true"
+              />
+            </n-form-item>
+            <label v-if="savedClosure || draft.clearAccountClosure" class="bank-closure-clear">
+              <input id="bank-account-closure-clear" v-model="draft.clearAccountClosure" type="checkbox" :disabled="saving" />
+              {{ t('bankLedger.accountClosure.clear') }}
+            </label>
+            <p v-if="closureNeedsEvidence" role="status">{{ t('bankLedger.accountClosure.incomplete') }}</p>
+          </fieldset>
           <n-form-item
             v-if="draft.expected_version > 0"
             :label="t('bankLedger.revisionReason')"
@@ -426,6 +507,16 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
               {{ balance.coverage_start }} – {{ balance.coverage_end }}
             </dd>
             <dd v-else>{{ t('bankLedger.noCoverage') }}</dd>
+          </div>
+        </dl>
+        <dl v-if="source.opening?.account_closure" class="bank-balance" data-account-closure>
+          <div>
+            <dt>{{ t('bankLedger.accountClosure.date') }}</dt>
+            <dd><time :datetime="source.opening.account_closure.closed_on">{{ source.opening.account_closure.closed_on }}</time></dd>
+          </div>
+          <div>
+            <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
+            <dd>{{ source.opening.account_closure.source_reference }}</dd>
           </div>
         </dl>
         <n-alert v-if="coverageGaps.length" type="warning" :title="t('bankLedger.coverageGaps')" class="bank-coverage-gaps">
@@ -526,6 +617,18 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 }
 .bank-form {
   max-width: 36rem;
+}
+.bank-closure-fields {
+  border: 1px solid var(--n-border-color, #ddd);
+  border-radius: 0.25rem;
+  margin: 0 0 0.75rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.bank-closure-clear {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
 }
 .bank-account,
 .bank-form p {

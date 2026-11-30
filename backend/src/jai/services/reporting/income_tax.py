@@ -254,12 +254,15 @@ def _read_supplement(
 
 async def _load_projection(
     session: AsyncSession, company_id: uuid.UUID, year: int,
+    *,
+    recognition_through: date | None = None,
 ) -> _Projection:
     country = await session.scalar(select(Company.country_code).where(Company.id == company_id))
     resolution = resolve_edition(country, year)
     edition = resolution.edition
     contributions = await read_profit_loss_contributions(
-        session, company_id, date(year, 1, 1), date(year, 12, 31)
+        session, company_id, date(year, 1, 1), date(year, 12, 31),
+        recognition_through=recognition_through,
     )
     expected_currency = edition.accounting_currency if edition is not None else "EUR"
     accounting_basis, currency = _accounting_basis(contributions, expected_currency)
@@ -496,7 +499,20 @@ async def project_worksheet_on_snapshot(
     session: AsyncSession, company_id: uuid.UUID, year: int,
 ) -> IncomeTaxWorksheet:
     """Build the worksheet in a snapshot already scoped to the company."""
-    return _project(await _load_projection(session, company_id, year))
+    worksheet, _ = await project_accounting_on_snapshot(session, company_id, year)
+    return worksheet
+
+
+async def project_accounting_on_snapshot(
+    session: AsyncSession, company_id: uuid.UUID, year: int,
+    *,
+    recognition_through: date | None = None,
+) -> tuple[IncomeTaxWorksheet, list[ProfitLossContribution]]:
+    """Retain the established P&L sources even without a filing edition."""
+    projection = await _load_projection(
+        session, company_id, year, recognition_through=recognition_through,
+    )
+    return _project(projection), projection.contributions
 
 
 def _validate_splits(
@@ -790,6 +806,13 @@ async def read_allocation_revision(
 ) -> IncomeTaxAllocationRevision:
     await _begin(session, company_id)
     edition = await _history_edition(session, company_id, year, edition_version, country_code)
+    return await read_allocation_revision_on_snapshot(session, edition, version)
+
+
+async def read_allocation_revision_on_snapshot(
+    session: AsyncSession, edition: IncomeTaxEdition, version: int,
+) -> IncomeTaxAllocationRevision:
+    year = edition.year
     record = await session.scalar(select(RevisionRecord).where(
         RevisionRecord.tax_year == year, RevisionRecord.country_code == edition.country_code,
         RevisionRecord.edition_version == edition.version, RevisionRecord.version == version,

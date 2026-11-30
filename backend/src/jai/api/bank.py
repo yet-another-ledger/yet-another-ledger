@@ -183,14 +183,17 @@ async def confirm_bank_opening(
             status_code=409,
             detail=BankOpeningConflictDetail(
                 code="BANK_OPENING_VERSION_CONFLICT", current_version=exc.current_version
-            ).model_dump(),
+            ).model_dump(exclude_none=True),
         ) from exc
     except bank.BankOpeningEvidenceConflict as exc:
         raise HTTPException(
             status_code=409,
             detail=BankOpeningConflictDetail(
-                code="BANK_OPENING_EVIDENCE_CONFLICT", current_version=exc.current_version,
-            ).model_dump(),
+                code="BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT"
+                if exc.closure_issue is not None else "BANK_OPENING_EVIDENCE_CONFLICT",
+                current_version=exc.current_version,
+                closure_issue=exc.closure_issue,
+            ).model_dump(exclude_none=True),
         ) from exc
 
 

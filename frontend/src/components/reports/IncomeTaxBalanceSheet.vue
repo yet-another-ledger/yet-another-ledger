@@ -11,6 +11,8 @@ const props = defineProps<{
   sheet: BookBalanceSheet
   filingRows: ReadonlyMap<string, IncomeTaxRow>
   disabled: boolean
+  readOnly?: boolean
+  filingLabelLanguage?: string
 }>()
 const emit = defineEmits<{ edit: [row: BookBalanceRow, position: BookPosition] }>()
 const { t } = useI18n()
@@ -48,7 +50,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
 
 <template>
   <section class="book-balance" aria-labelledby="book-balance-heading">
-    <h2 id="book-balance-heading">{{ t('incomeTax.balance.title', { currency: sheet.currency }) }}</h2>
+    <h2 id="book-balance-heading" tabindex="-1">{{ t('incomeTax.balance.title', { currency: sheet.currency }) }}</h2>
     <dl class="book-basis">
       <div>
         <dt>{{ t('incomeTax.balance.openingBasis') }}</dt>
@@ -65,7 +67,14 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
       </div>
       <div v-if="opening.close_version_id">
         <dt>{{ t('incomeTax.balance.priorClose') }}</dt>
-        <dd>{{ t('incomeTax.balance.version', { version: opening.close_version }) }} · <code>{{ opening.close_version_id }}</code></dd>
+        <dd>
+          <RouterLink
+            v-if="opening.previous_book_year && opening.close_version !== null"
+            :to="{ name: 'report-book-year-version', params: { year: opening.previous_book_year.year, version: opening.close_version } }"
+          >{{ t('incomeTax.balance.version', { version: opening.close_version }) }}</RouterLink>
+          <span v-else>{{ t('incomeTax.balance.version', { version: opening.close_version }) }}</span>
+          · <code>{{ opening.close_version_id }}</code>
+        </dd>
       </div>
     </dl>
     <details class="book-identity">
@@ -108,7 +117,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
           </tr>
           <tr v-for="{ row, filing } in rowsBySection[section]" :key="row.id" :data-book-row="row.id">
             <th scope="row">
-              <span>{{ rowLabel(row) }}</span>
+              <span :lang="filing ? filingLabelLanguage : undefined">{{ rowLabel(row) }}</span>
               <template v-if="filing">
                 <small class="book-row-detail">{{ t(`incomeTax.labelKind.${filing.label_kind}`) }}</small>
                 <small class="book-row-detail">{{ t(filing.explanation_key) }}</small>
@@ -118,11 +127,14 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
                 >{{ t('incomeTax.guidance', { section: filing.citation.section }) }}</a>
               </template>
             </th>
-            <td v-for="position in positionColumns" :key="position" :data-position="position">
+            <td
+              v-for="position in positionColumns" :key="position" :data-position="position"
+              :id="`book-row-${row.id}-${position}`" tabindex="-1"
+            >
               <template v-if="row[position]">
                 <IncomeTaxBookAmount :value="row[position]" :year="sheet.book_year.year" />
                 <NButton
-                  v-if="row[position].can_edit" size="tiny" :disabled="disabled"
+                  v-if="!readOnly && row[position].can_edit" size="tiny" :disabled="disabled"
                   :aria-label="editLabel(row, position)" @click="emit('edit', row, position)"
                 >{{ t('incomeTax.balance.editor.edit') }}</NButton>
               </template>
@@ -135,8 +147,12 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
           </tr>
           <tr v-for="field in totalFields" :key="field" :data-book-total="field">
             <th scope="row">{{ t(`incomeTax.balance.total.${field}`) }}</th>
-            <td data-position="opening"><IncomeTaxAmount :amount="sheet.opening_totals[field]" copyable /></td>
-            <td data-position="closing"><IncomeTaxAmount :amount="sheet.closing_totals[field]" copyable /></td>
+            <td :id="`book-total-${field}-opening`" data-position="opening" tabindex="-1">
+              <IncomeTaxAmount :amount="sheet.opening_totals[field]" copyable />
+            </td>
+            <td :id="`book-total-${field}-closing`" data-position="closing" tabindex="-1">
+              <IncomeTaxAmount :amount="sheet.closing_totals[field]" copyable />
+            </td>
           </tr>
         </tbody>
       </table>
@@ -154,7 +170,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
         <tbody>
           <tr v-for="{ row, filing } in rowsBySection.owner_movements" :key="row.id" :data-book-row="row.id">
             <th scope="row">
-              {{ rowLabel(row) }}
+              <span :lang="filing ? filingLabelLanguage : undefined">{{ rowLabel(row) }}</span>
               <template v-if="filing">
                 <small class="book-row-detail">{{ t(filing.explanation_key) }}</small>
                 <a
@@ -163,11 +179,11 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
                 >{{ t('incomeTax.guidance', { section: filing.citation.section }) }}</a>
               </template>
             </th>
-            <td data-position="period">
+            <td :id="`book-row-${row.id}-period`" data-position="period" tabindex="-1">
               <template v-if="row.period">
                 <IncomeTaxBookAmount :value="row.period" :year="sheet.book_year.year" />
                 <NButton
-                  v-if="row.period.can_edit" size="tiny" :disabled="disabled"
+                  v-if="!readOnly && row.period.can_edit" size="tiny" :disabled="disabled"
                   :aria-label="editLabel(row, 'period')" @click="emit('edit', row, 'period')"
                 >{{ t('incomeTax.balance.editor.edit') }}</NButton>
               </template>
@@ -178,12 +194,12 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
     </div>
 
     <section aria-labelledby="book-equity-heading">
-      <h3 id="book-equity-heading">{{ t('incomeTax.balance.equityCheck') }}</h3>
+      <h3 id="book-equity-heading" tabindex="-1">{{ t('incomeTax.balance.equityCheck') }}</h3>
       <p>{{ t('incomeTax.balance.equityFormula') }}</p>
       <p v-if="sheet.equity_check.provisional" role="status">{{ t('incomeTax.balance.provisionalCheck') }}</p>
       <dl class="book-equity">
         <div v-for="{ field, filing } in equityDisplay" :key="field" :data-equity-check="field">
-          <dt>{{ filing?.label ?? t(`incomeTax.balance.check.${field}`) }}</dt>
+          <dt :lang="filing ? filingLabelLanguage : undefined">{{ filing?.label ?? t(`incomeTax.balance.check.${field}`) }}</dt>
           <dd><IncomeTaxAmount :amount="sheet.equity_check[field]" copyable /></dd>
           <dd v-if="filing && (field === 'equity_result' || field === 'book_profit')">
             <small class="book-row-detail">{{ t(filing.explanation_key) }}</small>

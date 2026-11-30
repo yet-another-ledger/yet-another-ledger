@@ -201,7 +201,8 @@ type BookRowId = Literal[
 type BookPosition = Literal["opening", "closing", "period"]
 type BookAmountStatus = Literal["calculated", "unknown", "confirmed_zero", "not_applicable"]
 type BookEvidenceKind = Literal[
-    "bank_account", "bank_account_not_yet_open", "bank_coverage", "fixed_asset",
+    "bank_account", "bank_account_not_yet_open", "bank_account_closed", "bank_coverage",
+    "fixed_asset",
     "invoice_issuance", "invoice_credit", "payment", "application", "refund", "owner_movement",
     "history_unavailable", "book_supplement", "prior_close", "provisional_carry"
 ]
