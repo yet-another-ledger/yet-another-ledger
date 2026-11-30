@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NButton } from 'naive-ui'
-import { bankImportOriginalPath, downloadBankOriginal, type BankEvidenceLocation, type BankPostingObservation } from '../../api/bank'
+import {
+  bankImportOriginalPath, downloadBankOriginal, type BankEvidenceLocation, type BankOriginalObservation,
+  type BankPostingObservation,
+} from '../../api/bank'
 import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
 
 const props = defineProps<{
   observation: BankPostingObservation
+  original?: BankOriginalObservation | null
   currency: string | null
   evidenceLocation: (location: BankEvidenceLocation | null) => string
   showValue: (value: string | null) => string
@@ -17,13 +21,21 @@ const downloadFailed = ref(false)
 const showPdf = ref(false)
 const amountFields = ['amount', 'balance_before', 'balance_after'] as const
 const textFields = ['booking_date', 'value_date', 'transaction_date', 'description', 'reference'] as const
+const comparesOriginal = computed(() => props.original !== undefined)
+const originalLocation = computed(() => comparesOriginal.value ? props.original?.location ?? null : props.observation.location)
+const facts = computed(() => comparesOriginal.value
+  ? [
+      { heading: 'bankDecision.originalObservation', values: props.original ?? null },
+      { heading: 'bankDecision.reviewedObservation', values: props.observation },
+    ]
+  : [{ heading: '', values: props.observation }])
 
 function amount(value: string | null): string {
   return value === null || !props.currency ? props.showValue(value) : `${value} ${props.currency}`
 }
 
 async function openOriginal() {
-  if (props.observation.format === 'PDF' && props.observation.location.page != null) {
+  if (props.observation.format === 'PDF' && originalLocation.value?.page != null) {
     showPdf.value = true
     return
   }
@@ -47,27 +59,35 @@ async function openOriginal() {
       text
       class="posting-original"
       :loading="downloading"
-      :aria-label="t('bankImport.posting.openOriginalAt', {
-        file: observation.filename,
-        location: evidenceLocation(observation.location),
-      })"
+      :aria-label="originalLocation ? t('bankImport.posting.openOriginalAt', {
+        file: observation.filename, location: evidenceLocation(originalLocation),
+      }) : t('bankDecision.openOriginalFile', { file: observation.filename })"
       @click="openOriginal"
     >
-      {{ evidenceLocation(observation.location) }}
+      {{ originalLocation ? evidenceLocation(originalLocation) : t('bankDecision.openOriginalFile', { file: observation.filename }) }}
     </n-button>
     <p v-if="downloadFailed" role="alert">{{ t('bankImport.downloadFailed') }}</p>
-    <dl class="posting-observation-facts">
-      <div v-for="field in amountFields" :key="field">
-        <dt>{{ t(`bankImport.field.${field}`) }}</dt><dd>{{ amount(observation[field]) }}</dd>
+    <div :class="{ 'posting-comparison': comparesOriginal }">
+      <div v-for="{ heading, values } in facts" :key="heading">
+        <h5 v-if="heading">{{ t(heading) }}</h5>
+        <dl v-if="values" class="posting-observation-facts">
+          <div v-if="comparesOriginal">
+            <dt>{{ t('bankDecision.observationLocation') }}</dt><dd>{{ evidenceLocation(values.location) }}</dd>
+          </div>
+          <div v-for="field in amountFields" :key="field">
+            <dt>{{ t(`bankImport.field.${field}`) }}</dt><dd>{{ amount(values[field]) }}</dd>
+          </div>
+          <div v-for="field in textFields" :key="field">
+            <dt>{{ t(`bankImport.field.${field}`) }}</dt><dd>{{ showValue(values[field]) }}</dd>
+          </div>
+        </dl>
+        <p v-else>{{ t('bankDecision.originalObservationUnavailable') }}</p>
       </div>
-      <div v-for="field in textFields" :key="field">
-        <dt>{{ t(`bankImport.field.${field}`) }}</dt><dd>{{ showValue(observation[field]) }}</dd>
-      </div>
-    </dl>
+    </div>
     <PdfPreviewDialog
-      v-if="showPdf && observation.location.page != null"
+      v-if="showPdf && originalLocation?.page != null"
       :show="true"
-      :page="observation.location.page"
+      :page="originalLocation.page"
       :src="bankImportOriginalPath(observation.import_id)"
       :fallback-filename="observation.filename"
       @update:show="showPdf = false"
@@ -82,6 +102,19 @@ async function openOriginal() {
 }
 .posting-observation p {
   margin: 0;
+}
+.posting-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+.posting-comparison h5 {
+  margin: 0;
+  font-size: inherit;
+}
+.posting-comparison dl {
+  margin-block-start: 0.5rem;
 }
 .posting-original {
   max-width: 100%;

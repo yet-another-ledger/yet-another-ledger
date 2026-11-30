@@ -1,0 +1,523 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { NAlert, NButton, NCard, NTable } from 'naive-ui'
+import {
+  createBankOwnerMovement,
+  readBankOwnerMovement,
+  readBankOwnerMovements,
+  reviseBankOwnerMovement,
+  voidBankOwnerMovement,
+  type BankOwnerBankCandidate,
+  type BankOwnerMovement,
+  type BankOwnerMovementDetail,
+  type BankOwnerMovementInput,
+  type BankOwnerMovementList,
+} from '../../api/bank'
+import { useTheme } from '../../composables/useTheme'
+import { secureUuid } from '../../utils/uuid'
+import BankDecisionFeedback from './BankDecisionFeedback.vue'
+import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
+import { useBankDecisionDetail } from './useBankDecisionDetail'
+
+type Draft =
+  | { kind: 'create'; fields: BankOwnerMovementInput; submissionId: string | null }
+  | { kind: 'revise'; fields: BankOwnerMovementInput; reason: string }
+  | { kind: 'void'; reason: string }
+
+const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null }>()
+const emit = defineEmits<{ reviewEntry: [id: string, event: MouseEvent]; changed: [] }>()
+const { t } = useI18n()
+const { theme } = useTheme()
+const yearInput = ref<number | string>('')
+const year = ref<number | null>(null)
+const includeVoided = ref(false)
+const list = ref<BankOwnerMovementList | null>(null)
+const listLoading = ref(false)
+const listFailed = ref(false)
+let listRequest = 0
+const selectedId = ref<string | null>(null)
+const draft = ref<Draft | null>(null)
+const bankCandidates = ref<BankOwnerBankCandidate[] | null>(null)
+const confirmedDistinct = ref(false)
+const notice = ref<string | null>(null)
+const openingButton = ref<HTMLElement | null>(null)
+const directions = ['CONTRIBUTION', 'DRAWING'] as const
+
+const decision = useBankDecisionDetail<BankOwnerMovementDetail>(currentConflict => {
+  const id = currentConflict?.code === 'BANK_OWNER_SUBMISSION_CONFLICT'
+    ? currentConflict.current_movement_id : selectedId.value
+  if (!id) throw new Error('No owner movement selected')
+  return readBankOwnerMovement(id)
+}, refreshLedgerDecisions, (previous, next) => !!draft.value && previous.current.version !== next.current.version)
+const { detail, loading, loadFailed, saving, busy, errorKey, conflict, needsReview, canReviewLatest } = decision
+
+const submissionConflict = computed(() => conflict.value?.code === 'BANK_OWNER_SUBMISSION_CONFLICT')
+const canOpen = computed(() => !busy.value && !draft.value)
+const canChange = computed(() => detail.value?.current.origin === 'MANUAL' &&
+  detail.value.current.status === 'ACTIVE' && !detail.value.current.bank_entry_id)
+const canSave = computed(() => {
+  const input = draft.value
+  if (!input || busy.value || loadFailed.value || needsReview.value) return false
+  if (input.kind !== 'create' && (!canChange.value || !input.reason.trim())) return false
+  if (input.kind === 'void') return true
+  if (bankCandidates.value?.length && !confirmedDistinct.value) return false
+  return !!(input.fields.movement_date && input.fields.amount.trim() && input.fields.explanation.trim())
+})
+
+async function loadList() {
+  const request = ++listRequest
+  listLoading.value = true
+  listFailed.value = false
+  try {
+    const response = await readBankOwnerMovements(year.value, includeVoided.value)
+    if (request === listRequest) list.value = response
+  } catch {
+    if (request === listRequest) listFailed.value = true
+  } finally {
+    if (request === listRequest) listLoading.value = false
+  }
+}
+
+function refreshLedgerDecisions() {
+  void loadList()
+  emit('changed')
+}
+
+function applyYear() {
+  const next = yearInput.value === '' ? null : Number(yearInput.value)
+  if (next !== null && (!Number.isInteger(next) || next < 1 || next > 9999)) return
+  if (next !== year.value) list.value = null
+  year.value = next
+  void loadList()
+}
+
+function changeVoidedVisibility() {
+  list.value = null
+  void loadList()
+}
+
+function focusField(id: string) {
+  void nextTick(() => document.getElementById(id)?.focus())
+}
+
+function clearBankCandidateReview() {
+  bankCandidates.value = null
+  confirmedDistinct.value = false
+}
+
+function openMovement(movement: BankOwnerMovement, event: MouseEvent) {
+  if (!canOpen.value) return
+  if (movement.origin === 'BANK') {
+    if (movement.bank_entry_id) emit('reviewEntry', movement.bank_entry_id, event)
+    return
+  }
+  openingButton.value = event.currentTarget as HTMLElement
+  decision.clearFeedback()
+  selectedId.value = movement.id
+  detail.value = null
+  notice.value = null
+  focusField('bank-owner-detail')
+  void decision.reload()
+}
+
+function startCreate(event: MouseEvent) {
+  if (!canOpen.value) return
+  openingButton.value = event.currentTarget as HTMLElement
+  decision.clearFeedback()
+  selectedId.value = null
+  detail.value = null
+  loadFailed.value = false
+  notice.value = null
+  draft.value = {
+    kind: 'create',
+    fields: { movement_date: '', direction: 'CONTRIBUTION', amount: '', explanation: '', evidence: '' },
+    submissionId: null,
+  }
+  focusField('bank-owner-date')
+}
+
+function startRevision() {
+  if (!canOpen.value || !canChange.value || !detail.value) return
+  decision.clearFeedback()
+  notice.value = null
+  const { movement_date, direction, amount, explanation, evidence } = detail.value.current
+  draft.value = { kind: 'revise', fields: { movement_date, direction, amount, explanation, evidence }, reason: '' }
+  focusField('bank-owner-date')
+}
+
+function startVoid() {
+  if (!canOpen.value || !canChange.value) return
+  decision.clearFeedback()
+  notice.value = null
+  draft.value = { kind: 'void', reason: '' }
+  focusField('bank-owner-reason')
+}
+
+function closeDetail() {
+  draft.value = null
+  clearBankCandidateReview()
+  detail.value = null
+  selectedId.value = null
+  loadFailed.value = false
+  notice.value = null
+  decision.clearFeedback()
+  void nextTick(() => {
+    const origin = openingButton.value
+    if (origin?.isConnected) origin.focus()
+    else document.getElementById('bank-owner-add')?.focus()
+  })
+}
+
+function cancelDraft() {
+  if (draft.value?.kind === 'create') {
+    closeDetail()
+    return
+  }
+  draft.value = null
+  clearBankCandidateReview()
+  decision.clearFeedback()
+  focusField('bank-owner-detail')
+}
+
+function openSavedMovement() {
+  if (!submissionConflict.value || !canReviewLatest.value || !detail.value) return
+  selectedId.value = detail.value.current.id
+  draft.value = null
+  decision.clearFeedback()
+  focusField('bank-owner-detail')
+}
+
+async function saveMovement() {
+  const input = draft.value
+  if (!input || !canSave.value) return
+  const saved = await decision.save(() => {
+    if (input.kind === 'void') {
+      const { id, version } = detail.value!.current
+      return voidBankOwnerMovement(id, { expected_version: version, reason: input.reason })
+    }
+    const fields = {
+      ...input.fields,
+      evidence: input.fields.evidence?.trim() || null,
+      ...(confirmedDistinct.value && bankCandidates.value?.length ? {
+        distinct_bank_versions: Object.fromEntries(bankCandidates.value.map(candidate =>
+          [candidate.entry_id, candidate.classification_version])),
+      } : {}),
+    }
+    if (input.kind === 'create') {
+      input.submissionId ??= secureUuid()
+      return createBankOwnerMovement({ ...fields, client_submission_id: input.submissionId })
+    }
+    const { id, version } = detail.value!.current
+    return reviseBankOwnerMovement(id, { ...fields, expected_version: version, reason: input.reason })
+  }, currentConflict => {
+    if (currentConflict.code !== 'BANK_OWNER_BANK_CANDIDATES_CONFLICT' || !currentConflict.bank_candidates) return false
+    bankCandidates.value = currentConflict.bank_candidates
+    confirmedDistinct.value = false
+    focusField(bankCandidates.value.length ? 'bank-owner-bank-candidates' : 'bank-owner-save')
+    refreshLedgerDecisions()
+    return true
+  })
+  if (!saved) {
+    if (submissionConflict.value && loadFailed.value) void loadList()
+    return
+  }
+  selectedId.value = detail.value!.current.id
+  draft.value = null
+  clearBankCandidateReview()
+  notice.value = input.kind === 'void' ? 'bankDecision.movementVoided' : 'bankDecision.movementSaved'
+  focusField('bank-owner-detail')
+}
+
+onMounted(loadList)
+watch(() => props.refreshVersion, () => {
+  clearBankCandidateReview()
+  void loadList()
+  if (selectedId.value || submissionConflict.value) decision.refresh()
+})
+watch(conflict, currentConflict => {
+  if (currentConflict) clearBankCandidateReview()
+})
+</script>
+
+<template>
+  <section class="bank-decision-stack" aria-labelledby="bank-owner-heading">
+    <header class="bank-decision-actions">
+      <h2 id="bank-owner-heading">{{ t('bankDecision.ownerMovements') }}</h2>
+      <n-button id="bank-owner-add" :disabled="!canOpen" @click="startCreate">
+        {{ t('bankDecision.recordMovement') }}
+      </n-button>
+    </header>
+
+    <form class="bank-decision-actions" @submit.prevent="applyYear">
+      <label for="bank-owner-year">{{ t('bankDecision.ownerYear') }}</label>
+      <input
+        id="bank-owner-year"
+        v-model="yearInput"
+        class="bank-decision-control bank-decision-year"
+        type="number"
+        min="1"
+        max="9999"
+        :placeholder="t('bankDecision.allYears')"
+      />
+      <n-button attr-type="submit" :disabled="listLoading">{{ t('bankDecision.applyYear') }}</n-button>
+    </form>
+    <label class="bank-decision-actions">
+      <input v-model="includeVoided" type="checkbox" @change="changeVoidedVisibility" />
+      {{ t('bankDecision.showVoided') }}
+    </label>
+    <p v-if="listLoading" role="status">{{ t('bankDecision.ownerLoading') }}</p>
+    <n-alert v-if="listFailed" role="alert" type="error">
+      {{ t('bankDecision.ownerLoadFailed') }}
+      <n-button text @click="loadList">{{ t('common.retry') }}</n-button>
+    </n-alert>
+
+    <n-card v-if="selectedId || draft" size="small">
+      <div class="bank-decision-stack">
+        <h3 id="bank-owner-detail" tabindex="-1">
+          {{ t(draft?.kind === 'create' ? 'bankDecision.recordMovement' : 'bankDecision.movementDetails') }}
+        </h3>
+        <BankDecisionFeedback
+          :loading="loading"
+          :load-failed="loadFailed"
+          :error-key="errorKey"
+          :conflict-code="submissionConflict ? undefined : conflict?.code"
+          :review-changed="needsReview && !conflict"
+          :can-review-latest="!submissionConflict && canReviewLatest"
+          @retry="decision.reload"
+          @accept-latest="decision.acceptLatest"
+        />
+        <n-alert v-if="submissionConflict" role="alert" type="warning">
+          {{ t('bankDecision.submissionConflict') }}
+          <n-button v-if="canReviewLatest && detail" @click="openSavedMovement">
+            {{ t('bankDecision.openSavedMovement') }}
+          </n-button>
+        </n-alert>
+        <n-alert v-if="notice" type="success">{{ t(notice) }}</n-alert>
+        <template v-if="detail">
+          <h4 v-if="submissionConflict">{{ t('bankDecision.savedMovement') }}</h4>
+          <BankOwnerMovementFacts :movement="detail.current" />
+          <div v-if="detail.current.bank_entry_id" class="bank-decision-actions">
+            <p>{{ t('bankDecision.linkedBankEvidence') }}</p>
+            <n-button
+              v-if="!draft"
+              :disabled="busy || (!!reviewingEntryId && reviewingEntryId !== detail.current.bank_entry_id)"
+              @click="$emit('reviewEntry', detail.current.bank_entry_id, $event)"
+            >{{ t('bankDecision.viewBankEvidence') }}</n-button>
+          </div>
+          <p v-if="draft && draft.kind !== 'create' && !canChange">{{ t('bankDecision.movementUnavailable') }}</p>
+        </template>
+        <form v-if="draft" class="bank-decision-stack bank-decision-form" @submit.prevent="saveMovement">
+          <h4 v-if="submissionConflict">{{ t('bankDecision.submissionDraft') }}</h4>
+          <template v-if="draft.kind !== 'void'">
+            <label class="bank-decision-field" for="bank-owner-date">
+              {{ t('bankDecision.movementDate') }}
+              <input
+                id="bank-owner-date"
+                v-model="draft.fields.movement_date"
+                class="bank-decision-control"
+                type="date"
+                :style="{ colorScheme: theme ? 'dark' : 'light' }"
+                :disabled="saving || submissionConflict"
+                required
+                @input="clearBankCandidateReview"
+              />
+            </label>
+            <label class="bank-decision-field" for="bank-owner-direction">
+              {{ t('bankDecision.directionLabel') }}
+              <select
+                id="bank-owner-direction"
+                v-model="draft.fields.direction"
+                class="bank-decision-control"
+                :disabled="saving || submissionConflict"
+                @change="clearBankCandidateReview"
+              >
+                <option v-for="direction in directions" :key="direction" :value="direction">
+                  {{ t(`bankDecision.direction.${direction}`) }}
+                </option>
+              </select>
+            </label>
+            <label class="bank-decision-field" for="bank-owner-amount">
+              {{ t('bankLedger.entryAmount') }}
+              <input
+                id="bank-owner-amount"
+                v-model="draft.fields.amount"
+                class="bank-decision-control"
+                inputmode="decimal"
+                :placeholder="t('bankLedger.amountPlaceholder')"
+                :disabled="saving || submissionConflict"
+                required
+                @input="clearBankCandidateReview"
+              />
+            </label>
+            <label class="bank-decision-field" for="bank-owner-explanation">
+              {{ t('bankDecision.explanation') }}
+              <textarea
+                id="bank-owner-explanation"
+                v-model="draft.fields.explanation"
+                class="bank-decision-control"
+                :disabled="saving || submissionConflict"
+                required
+                @input="confirmedDistinct = false"
+              ></textarea>
+            </label>
+            <label class="bank-decision-field" for="bank-owner-evidence">
+              {{ t('bankDecision.optionalEvidence') }}
+              <textarea
+                id="bank-owner-evidence"
+                v-model="draft.fields.evidence"
+                class="bank-decision-control"
+                :disabled="saving || submissionConflict"
+                @input="confirmedDistinct = false"
+              ></textarea>
+            </label>
+          </template>
+          <p v-else>{{ t('bankDecision.voidHint') }}</p>
+          <label v-if="draft.kind !== 'create'" class="bank-decision-field" for="bank-owner-reason">
+            {{ t('bankDecision.reason') }}
+            <textarea
+              id="bank-owner-reason"
+              v-model="draft.reason"
+              class="bank-decision-control"
+              :disabled="saving"
+              required
+              @input="confirmedDistinct = false"
+            ></textarea>
+          </label>
+          <section
+            v-if="bankCandidates?.length"
+            class="bank-decision-stack"
+            aria-labelledby="bank-owner-bank-candidates"
+          >
+            <h4 id="bank-owner-bank-candidates" tabindex="-1">{{ t('bankDecision.matchingBankEntries') }}</h4>
+            <p>{{ t(draft.kind === 'revise' ? 'bankDecision.keepBankRevision' : 'bankDecision.keepBankMovement') }}</p>
+            <ul class="bank-decision-history">
+              <li v-for="candidate in bankCandidates" :key="candidate.entry_id" class="bank-decision-stack">
+                <dl class="bank-decision-facts">
+                  <div>
+                    <dt>{{ t('bankDecision.ownerEquityDate') }}</dt>
+                    <dd><time :datetime="candidate.movement_date">{{ candidate.movement_date }}</time></dd>
+                  </div>
+                  <div>
+                    <dt>{{ t('bankDecision.directionLabel') }}</dt>
+                    <dd>{{ t(`bankDecision.direction.${candidate.direction}`) }}</dd>
+                  </div>
+                  <div>
+                    <dt>{{ t('bankLedger.entryAmount') }}</dt>
+                    <dd>{{ candidate.amount }}</dd>
+                  </div>
+                  <div v-for="date in candidate.matched_dates" :key="date.kind">
+                    <dt>{{ t(`bankImport.date.${date.kind}`) }}</dt>
+                    <dd><time :datetime="date.date">{{ date.date }}</time></dd>
+                  </div>
+                </dl>
+                <p v-if="candidate.linked_manual_movement_id">{{ t('bankDecision.bankCandidateLinked') }}</p>
+                <div>
+                  <n-button
+                    :disabled="busy || (!!reviewingEntryId && reviewingEntryId !== candidate.entry_id)"
+                    @click="$emit('reviewEntry', candidate.entry_id, $event)"
+                  >{{ t('bankDecision.reviewMatchingBankEntry') }}</n-button>
+                </div>
+              </li>
+            </ul>
+            <label>
+              <input v-model="confirmedDistinct" type="checkbox" :disabled="busy || loadFailed || needsReview" />
+              {{ t('bankDecision.confirmDistinctBankEntries') }}
+            </label>
+          </section>
+          <p v-else-if="bankCandidates" role="status">{{ t('bankDecision.bankCandidatesCleared') }}</p>
+          <div class="bank-decision-actions">
+            <n-button :disabled="busy" @click="cancelDraft">{{ t('common.cancel') }}</n-button>
+            <n-button
+              id="bank-owner-save"
+              attr-type="submit" :type="draft.kind === 'void' ? 'error' : 'primary'"
+              :loading="saving" :disabled="!canSave"
+            >
+              {{ t(draft.kind === 'void' ? 'bankDecision.confirmVoid' : 'bankDecision.saveMovement') }}
+            </n-button>
+          </div>
+        </form>
+        <div v-else class="bank-decision-actions">
+          <template v-if="canChange">
+            <n-button :disabled="busy || loadFailed" @click="startRevision">{{ t('bankDecision.reviseMovement') }}</n-button>
+            <n-button :disabled="busy || loadFailed" @click="startVoid">{{ t('bankDecision.voidMovement') }}</n-button>
+          </template>
+          <n-button :disabled="busy" @click="closeDetail">{{ t('bankDecision.closeMovement') }}</n-button>
+        </div>
+        <template v-if="detail">
+          <h4>{{ t('bankDecision.movementHistory') }}</h4>
+          <ol class="bank-decision-history">
+            <li v-for="revision in detail.history" :key="revision.version">
+              <p>
+                <strong>{{ t(`bankDecision.action.${revision.action}`) }}</strong>
+                · {{ t('bankDecision.version', { version: revision.version }) }}
+                · <time :datetime="revision.changed_at">{{ revision.changed_at }}</time>
+              </p>
+              <p>{{ t('bankDecision.actor', { id: revision.actor_id }) }}</p>
+              <p>{{ t('bankDecision.auditReason', { reason: revision.reason }) }}</p>
+              <p v-if="revision.bank_entry_id">{{ t('bankDecision.bankEntryId', { id: revision.bank_entry_id }) }}</p>
+              <BankOwnerMovementFacts :movement="revision" />
+            </li>
+          </ol>
+        </template>
+      </div>
+    </n-card>
+
+    <template v-if="list">
+      <p id="bank-owner-summary-period">
+        {{ list.year === null ? t('bankDecision.allYears') : t('bankDecision.yearLabel', { year: list.year }) }}
+      </p>
+      <dl class="bank-decision-facts" aria-labelledby="bank-owner-summary-period">
+        <div>
+          <dt>{{ t('bankDecision.contributions') }}</dt>
+          <dd>{{ list.contributions }} EUR</dd>
+        </div>
+        <div>
+          <dt>{{ t('bankDecision.drawings') }}</dt>
+          <dd>{{ list.drawings }} EUR</dd>
+        </div>
+      </dl>
+      <p v-if="!list.items.length">{{ t('bankDecision.noMovements') }}</p>
+      <div v-else class="bank-decision-overflow" tabindex="0" role="region" aria-labelledby="bank-owner-heading">
+        <n-table>
+          <thead>
+            <tr>
+              <th scope="col">{{ t('bankDecision.movementDate') }}</th>
+              <th scope="col">{{ t('bankDecision.directionLabel') }}</th>
+              <th scope="col">{{ t('bankLedger.entryAmount') }}</th>
+              <th scope="col">{{ t('bankDecision.explanation') }}</th>
+              <th scope="col">{{ t('bankDecision.originLabel') }}</th>
+              <th v-if="includeVoided" scope="col">{{ t('bankDecision.statusLabel') }}</th>
+              <th scope="col">{{ t('bankDecision.actions') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="movement in list.items" :key="movement.id">
+              <td><time :datetime="movement.movement_date">{{ movement.movement_date }}</time></td>
+              <td>{{ t(`bankDecision.direction.${movement.direction}`) }}</td>
+              <td>{{ movement.amount }}</td>
+              <td>{{ movement.explanation }}</td>
+              <td>{{ t(movement.origin === 'MANUAL' && movement.bank_entry_id
+                ? 'bankDecision.linkedOrigin' : `bankDecision.origin.${movement.origin}`) }}</td>
+              <td v-if="includeVoided">
+                {{ t(movement.status === 'VOID' ? 'bankDecision.voided' : 'bankDecision.active') }}
+              </td>
+              <td>
+                <n-button
+                  size="small"
+                  :disabled="!canOpen || (movement.origin === 'BANK'
+                    && (!!reviewingEntryId && reviewingEntryId !== movement.bank_entry_id))"
+                  @click="openMovement(movement, $event)"
+                >
+                  {{ t(movement.origin === 'MANUAL' ? 'bankDecision.viewMovement' : 'bankDecision.reviewEntry') }}
+                </n-button>
+              </td>
+            </tr>
+          </tbody>
+        </n-table>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style src="./bankLedgerDecisions.css" scoped></style>

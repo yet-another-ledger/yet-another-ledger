@@ -1,0 +1,484 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { NAlert, NButton, NCard, NTag } from 'naive-ui'
+import {
+  classifyBankEntry,
+  linkBankOwnerHistory,
+  readBankEntryClassification,
+  unlinkBankOwnerHistory,
+  type BankClassification,
+  type BankEntry,
+  type BankEntryClassification,
+  type BankOwnerMovement,
+} from '../../api/bank'
+import BankDecisionFeedback from './BankDecisionFeedback.vue'
+import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
+import BankPostingObservation from './BankPostingObservation.vue'
+import { useBankObservationPresentation } from './bankImportPresentation'
+import { useBankDecisionDetail } from './useBankDecisionDetail'
+
+type Draft =
+  | {
+    kind: 'classify'
+    reason: string
+    classification: BankClassification | ''
+    counterpartId: string
+    distinctManualVersions: Record<string, number> | null
+  }
+  | { kind: 'link'; reason: string; movementId: string }
+  | { kind: 'unlink' | 'unpair'; reason: string; targetId: string }
+
+const props = defineProps<{ entryId: string; refreshVersion: number; sourceName: (id: string) => string }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
+const { t } = useI18n()
+const { evidenceLocation, showValue } = useBankObservationPresentation()
+const draft = ref<Draft | null>(null)
+const notice = ref(false)
+const heading = ref<HTMLElement | null>(null)
+const dates = ['booking_date', 'value_date', 'transaction_date'] as const
+const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
+const classifications = [
+  'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'OWNER_CONTRIBUTION',
+  'OWNER_DRAWING', 'INTERNAL_TRANSFER', 'UNCLASSIFIED',
+] as const satisfies readonly BankClassification[]
+const submitLabels = {
+  classify: 'bankDecision.saveClassification',
+  link: 'bankDecision.confirmLink',
+  unlink: 'bankDecision.confirmUnlink',
+  unpair: 'bankDecision.confirmUnpair',
+} as const
+
+const decision = useBankDecisionDetail<BankEntryClassification>(
+  () => readBankEntryClassification(props.entryId),
+  () => emit('changed'),
+  (previous, next) => {
+    const input = draft.value
+    return !!input && (previous.current.version !== next.current.version ||
+      draftTargetVersion(input, previous) !== draftTargetVersion(input, next))
+  },
+)
+const { detail, loading, loadFailed, saving, busy, errorKey, conflict, needsReview, canReviewLatest } = decision
+const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value)
+const hasPossibleDuplicate = computed(() => {
+  const input = draft.value
+  return input?.kind === 'classify' && !!input.classification && isOwnerClassification(input.classification) &&
+    !!detail.value?.manual_candidates.length
+})
+const confirmedDistinct = computed({
+  get() {
+    const input = draft.value
+    const candidates = detail.value?.manual_candidates
+    if (input?.kind !== 'classify' || !input.distinctManualVersions || !candidates) return false
+    const versions = input.distinctManualVersions
+    return candidates.length === Object.keys(versions).length &&
+      candidates.every(({ id, version }) => versions[id] === version)
+  },
+  set(confirmed: boolean) {
+    const input = draft.value
+    const current = detail.value
+    if (input?.kind !== 'classify' || !current) return
+    input.distinctManualVersions = confirmed && hasPossibleDuplicate.value
+      ? Object.fromEntries(current.manual_candidates.map(({ id, version }) => [id, version]))
+      : null
+  },
+})
+const manualCandidate = computed(() => {
+  const input = draft.value
+  return input?.kind === 'link'
+    ? detail.value?.manual_candidates.find(movement => movement.id === input.movementId)
+    : undefined
+})
+const reviewedManualMovement = computed(() => manualCandidate.value ?? detail.value?.linked_manual_movement)
+const matchedManualDates = computed(() => (detail.value?.manual_link_dates ?? [])
+  .filter(item => item.date === reviewedManualMovement.value?.movement_date)
+  .map(item => t(`bankImport.field.${manualLinkDateFields[item.kind]}`)))
+const transferCandidate = computed(() => {
+  const input = draft.value
+  return input?.kind === 'classify'
+    ? detail.value?.transfer_candidates.find(candidate => candidate.entry.id === input.counterpartId)
+    : undefined
+})
+const draftTargetChanged = computed(() => {
+  const input = draft.value
+  const current = detail.value
+  if (!input || !current) return false
+  switch (input.kind) {
+    case 'unlink': return input.targetId !== current.linked_manual_movement?.id
+    case 'unpair': return input.targetId !== current.transfer_counterpart?.entry.id
+    case 'link': return !!input.movementId && !manualCandidate.value
+    case 'classify':
+      return !!current.linked_manual_movement || !!current.transfer_counterpart ||
+        (input.classification === 'INTERNAL_TRANSFER' && !!input.counterpartId && !transferCandidate.value)
+  }
+})
+const canSave = computed(() => {
+  const input = draft.value
+  const current = detail.value
+  if (!input || !current || !canStart.value || needsReview.value || !input.reason.trim() || draftTargetChanged.value) return false
+  switch (input.kind) {
+    case 'unlink':
+    case 'unpair': return true
+    case 'link': return !!manualCandidate.value
+    case 'classify':
+      return !!input.classification && input.classification !== current.current.classification &&
+        (!hasPossibleDuplicate.value || confirmedDistinct.value) &&
+        !classificationUnavailable(input.classification) &&
+        (input.classification !== 'INTERNAL_TRANSFER' || !!transferCandidate.value)
+  }
+})
+
+function draftTargetVersion(input: Draft, snapshot: BankEntryClassification) {
+  switch (input.kind) {
+    case 'classify':
+      return snapshot.transfer_candidates.find(candidate => candidate.entry.id === input.counterpartId)?.version
+    case 'link':
+      return snapshot.manual_candidates.find(candidate => candidate.id === input.movementId)?.version
+    case 'unlink':
+      return snapshot.linked_manual_movement?.version
+    case 'unpair':
+      return snapshot.transfer_counterpart?.version
+  }
+}
+
+function isOwnerClassification(classification: BankClassification) {
+  return classification === 'OWNER_CONTRIBUTION' || classification === 'OWNER_DRAWING'
+}
+
+function classificationUnavailable(classification: BankClassification) {
+  if (isOwnerClassification(classification)) return !detail.value?.entry.booking_date
+  return classification === 'INTERNAL_TRANSFER' && !detail.value?.transfer_candidates.length
+}
+
+function entryLabel(entry: BankEntry) {
+  return [props.sourceName(entry.source_id), showValue(entry.booking_date), `${entry.amount} EUR`, entry.description]
+    .filter(Boolean).join(' · ')
+}
+
+function movementLabel(movement: BankOwnerMovement) {
+  return [movement.movement_date, t(`bankDecision.direction.${movement.direction}`),
+    `${movement.amount} EUR`, movement.explanation].join(' · ')
+}
+
+function focusField(id: string) {
+  void nextTick(() => document.getElementById(id)?.focus())
+}
+
+function start(kind: Draft['kind'], reason = '') {
+  const current = detail.value
+  if (!canStart.value || !current || needsReview.value) return
+  decision.clearFeedback()
+  notice.value = false
+  switch (kind) {
+    case 'classify':
+      draft.value = { kind, classification: '', counterpartId: '', reason: '', distinctManualVersions: null }
+      focusField('bank-entry-classification')
+      break
+    case 'link':
+      if (!current.manual_candidates.length) return
+      draft.value = { kind, movementId: '', reason }
+      focusField('bank-entry-manual')
+      break
+    case 'unlink':
+      if (!current.linked_manual_movement) return
+      draft.value = { kind, targetId: current.linked_manual_movement.id, reason: '' }
+      focusField('bank-entry-reason')
+      break
+    case 'unpair':
+      if (!current.transfer_counterpart) return
+      draft.value = { kind, targetId: current.transfer_counterpart.entry.id, reason: '' }
+      focusField('bank-entry-reason')
+  }
+}
+
+function cancelDraft() {
+  draft.value = null
+  decision.clearFeedback()
+  void nextTick(() => heading.value?.focus())
+}
+
+function acceptLatest() {
+  if (conflict.value?.code === 'BANK_MANUAL_CANDIDATES_CONFLICT' && canReviewLatest.value) {
+    focusField('bank-entry-classification')
+  }
+  decision.acceptLatest()
+}
+
+async function save() {
+  const input = draft.value
+  const current = detail.value
+  if (!input || !current || !canSave.value) return
+  const expected = { expected_version: current.current.version, reason: input.reason }
+  const saved = await decision.save(async () => {
+    switch (input.kind) {
+      case 'classify': {
+        const counterpart = transferCandidate.value
+        const classification = input.classification as BankClassification
+        return classifyBankEntry(props.entryId, {
+          ...expected,
+          classification,
+          ...(hasPossibleDuplicate.value && input.distinctManualVersions
+            ? { distinct_manual_versions: input.distinctManualVersions }
+            : {}),
+          ...(classification === 'INTERNAL_TRANSFER' && counterpart
+            ? { counterpart_entry_id: counterpart.entry.id, expected_counterpart_version: counterpart.version }
+            : {}),
+        })
+      }
+      case 'link': {
+        const candidate = manualCandidate.value!
+        return linkBankOwnerHistory(props.entryId, {
+          ...expected, manual_movement_id: candidate.id, expected_movement_version: candidate.version,
+        })
+      }
+      case 'unlink':
+        return unlinkBankOwnerHistory(props.entryId, {
+          ...expected, expected_movement_version: current.linked_manual_movement!.version,
+        })
+      case 'unpair':
+        return classifyBankEntry(props.entryId, {
+          ...expected, classification: 'UNCLASSIFIED',
+          expected_counterpart_version: current.transfer_counterpart!.version,
+        })
+    }
+  })
+  if (!saved) return
+  draft.value = null
+  notice.value = true
+  void nextTick(() => heading.value?.focus())
+}
+
+watch(() => props.refreshVersion, decision.refresh)
+watch([detail, conflict], () => {
+  if (!confirmedDistinct.value || conflict.value?.code === 'BANK_MANUAL_CANDIDATES_CONFLICT') {
+    confirmedDistinct.value = false
+  }
+})
+
+onMounted(() => {
+  heading.value?.focus()
+  void decision.reload()
+})
+</script>
+
+<template>
+  <n-card size="small">
+    <section id="bank-entry-review" class="bank-decision-stack" aria-labelledby="bank-entry-review-heading">
+      <header class="bank-decision-actions bank-decision-review-header">
+        <h3 id="bank-entry-review-heading" ref="heading" tabindex="-1">{{ t('bankDecision.reviewEntry') }}</h3>
+        <n-button :disabled="busy" @click="$emit('close')">{{ t('bankDecision.closeEntry') }}</n-button>
+      </header>
+      <BankDecisionFeedback
+        :loading="loading"
+        :load-failed="loadFailed"
+        :error-key="errorKey"
+        :conflict-code="conflict?.code"
+        :review-changed="needsReview && !conflict"
+        :can-review-latest="canReviewLatest"
+        @retry="decision.reload"
+        @accept-latest="acceptLatest"
+      />
+      <n-alert v-if="notice" type="success">{{ t('bankDecision.classificationSaved') }}</n-alert>
+
+      <template v-if="detail">
+        <dl class="bank-decision-facts">
+          <div>
+            <dt>{{ t('bankLedger.account') }}</dt>
+            <dd>{{ sourceName(detail.entry.source_id) }}</dd>
+          </div>
+          <div v-for="field in dates" :key="field">
+            <dt>{{ t(`bankImport.field.${field}`) }}</dt>
+            <dd>
+              <time v-if="detail.entry[field]" :datetime="detail.entry[field]">{{ detail.entry[field] }}</time>
+              <span v-else>{{ t('bankImport.unknown') }}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>{{ t('bankLedger.entryAmount') }}</dt>
+            <dd>{{ detail.entry.amount }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('bankDecision.reviewedDescription') }}</dt>
+            <dd>{{ showValue(detail.entry.description ?? null) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('bankDecision.currentClassification') }}</dt>
+            <dd>
+              <n-tag :type="detail.current.classification === 'UNCLASSIFIED' ? 'warning' : 'success'">
+                {{ t(`bankDecision.classification.${detail.current.classification}`) }}
+              </n-tag>
+            </dd>
+          </div>
+          <div v-if="detail.current.recognized_date">
+            <dt>{{ t('bankDecision.recognizedDate') }}</dt>
+            <dd><time :datetime="detail.current.recognized_date">{{ detail.current.recognized_date }}</time></dd>
+          </div>
+          <div v-if="reviewedManualMovement">
+            <dt>{{ t('bankDecision.ownerEquityDate') }}</dt>
+            <dd><time :datetime="reviewedManualMovement.movement_date">{{ reviewedManualMovement.movement_date }}</time></dd>
+          </div>
+          <div v-if="matchedManualDates.length">
+            <dt>{{ t('bankDecision.matchingBankDates') }}</dt>
+            <dd>{{ matchedManualDates.join(' · ') }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('bankDecision.bankEffect') }}</dt>
+            <dd>{{ t(`bankDecision.effect.${detail.bank_effect}`) }}</dd>
+          </div>
+        </dl>
+        <p v-if="reviewedManualMovement">{{ t('bankDecision.manualLinkDateEffect') }}</p>
+
+        <section v-if="detail.linked_manual_movement" class="bank-decision-stack" aria-labelledby="bank-entry-linked">
+          <h4 id="bank-entry-linked">{{ t('bankDecision.linkedMovement') }}</h4>
+          <p>{{ t('bankDecision.countedOnce') }}</p>
+          <BankOwnerMovementFacts :movement="detail.linked_manual_movement" />
+        </section>
+        <section v-if="detail.transfer_counterpart" class="bank-decision-stack" aria-labelledby="bank-entry-paired">
+          <h4 id="bank-entry-paired">{{ t('bankDecision.pairedEntry') }}</h4>
+          <p>{{ entryLabel(detail.transfer_counterpart.entry) }}</p>
+          <p>{{ t('bankDecision.transferEffect') }}</p>
+        </section>
+
+        <div v-if="!draft" class="bank-decision-actions">
+          <n-button v-if="detail.linked_manual_movement" :disabled="!canStart" @click="start('unlink')">
+            {{ t('bankDecision.unlinkEvidence') }}
+          </n-button>
+          <n-button v-else-if="detail.transfer_counterpart" :disabled="!canStart" @click="start('unpair')">
+            {{ t('bankDecision.unpairEntry') }}
+          </n-button>
+          <template v-else>
+            <n-button :disabled="!canStart" @click="start('classify')">{{ t('bankDecision.classifyEntry') }}</n-button>
+            <n-button v-if="detail.manual_candidates.length" :disabled="!canStart" @click="start('link')">
+              {{ t('bankDecision.linkEvidence') }}
+            </n-button>
+          </template>
+        </div>
+        <form v-else class="bank-decision-stack bank-decision-form" @submit.prevent="save">
+          <p v-if="draftTargetChanged" role="status">{{ t('bankDecision.targetChanged') }}</p>
+          <template v-if="draft.kind === 'classify'">
+            <label class="bank-decision-field" for="bank-entry-classification">
+              {{ t('bankDecision.classificationLabel') }}
+              <select
+                id="bank-entry-classification" v-model="draft.classification"
+                class="bank-decision-control" :disabled="saving" required
+                @change="confirmedDistinct = false"
+              >
+                <option disabled value="">{{ t('bankDecision.chooseClassification') }}</option>
+                <option
+                  v-for="classification in classifications" :key="classification" :value="classification"
+                  :disabled="classification === detail.current.classification || classificationUnavailable(classification)"
+                >{{ t(`bankDecision.classification.${classification}`) }}</option>
+              </select>
+            </label>
+            <p v-if="!detail.entry.booking_date">{{ t('bankDecision.bookingNeeded') }}</p>
+            <p v-if="!detail.transfer_candidates.length">{{ t('bankDecision.noCounterparts') }}</p>
+            <template v-if="hasPossibleDuplicate">
+              <p>{{ t('bankDecision.ownerCandidateHint') }}</p>
+              <ul class="bank-decision-history">
+                <li v-for="movement in detail.manual_candidates" :key="movement.id">{{ movementLabel(movement) }}</li>
+              </ul>
+              <div class="bank-decision-actions">
+                <n-button :disabled="!canStart || needsReview || draftTargetChanged" @click="start('link', draft.reason)">
+                  {{ t('bankDecision.linkEvidence') }}
+                </n-button>
+                <label>
+                  <input v-model="confirmedDistinct" type="checkbox" :disabled="busy || loadFailed || needsReview" />
+                  {{ t('bankDecision.confirmSeparateMovement') }}
+                </label>
+              </div>
+            </template>
+            <template v-if="draft.classification === 'INTERNAL_TRANSFER'">
+              <p>{{ t('bankDecision.transferHint') }}</p>
+              <label class="bank-decision-field" for="bank-entry-counterpart">
+                {{ t('bankDecision.counterpartLabel') }}
+                <select
+                  id="bank-entry-counterpart" v-model="draft.counterpartId"
+                  class="bank-decision-control" :disabled="saving" required
+                >
+                  <option disabled value="">{{ t('bankDecision.chooseCounterpart') }}</option>
+                  <option
+                    v-for="candidate in detail.transfer_candidates"
+                    :key="candidate.entry.id" :value="candidate.entry.id"
+                  >{{ entryLabel(candidate.entry) }}</option>
+                </select>
+              </label>
+              <p v-if="transferCandidate">{{ entryLabel(transferCandidate.entry) }}</p>
+            </template>
+          </template>
+          <template v-else-if="draft.kind === 'link'">
+            <p>{{ t('bankDecision.linkHint') }}</p>
+            <p v-if="detail.current.classification !== 'UNCLASSIFIED'">{{ t('bankDecision.linkCorrectsClassification') }}</p>
+            <label class="bank-decision-field" for="bank-entry-manual">
+              {{ t('bankDecision.manualCandidate') }}
+              <select
+                id="bank-entry-manual" v-model="draft.movementId"
+                class="bank-decision-control" :disabled="saving" required
+              >
+                <option disabled value="">{{ t('bankDecision.chooseMovement') }}</option>
+                <option
+                  v-for="movement in detail.manual_candidates"
+                  :key="movement.id" :value="movement.id"
+                >{{ movementLabel(movement) }}</option>
+              </select>
+            </label>
+            <BankOwnerMovementFacts v-if="manualCandidate" :movement="manualCandidate" />
+          </template>
+          <p v-else>{{ t(draft.kind === 'unlink' ? 'bankDecision.unlinkHint' : 'bankDecision.unpairHint') }}</p>
+          <label class="bank-decision-field" for="bank-entry-reason">
+            {{ t('bankDecision.reason') }}
+            <textarea
+              id="bank-entry-reason" v-model="draft.reason"
+              class="bank-decision-control" :disabled="saving" required
+            ></textarea>
+          </label>
+          <div class="bank-decision-actions">
+            <n-button :disabled="busy" @click="cancelDraft">{{ t('common.cancel') }}</n-button>
+            <n-button attr-type="submit" type="primary" :loading="saving" :disabled="!canSave">
+              {{ t(submitLabels[draft.kind]) }}
+            </n-button>
+          </div>
+        </form>
+
+        <section class="bank-decision-stack" aria-labelledby="bank-entry-observations">
+          <h4 id="bank-entry-observations">{{ t('bankDecision.bankEvidence') }}</h4>
+          <p v-if="!detail.observations.length">{{ t('bankDecision.noObservations') }}</p>
+          <ul v-else class="bank-decision-history">
+            <li v-for="observation in detail.observations"
+                :key="`${observation.reviewed.import_id}/${observation.reviewed.candidate_id}`">
+              <BankPostingObservation
+                :observation="observation.reviewed" :original="observation.original" currency="EUR"
+                :evidence-location="evidenceLocation" :show-value="showValue"
+              />
+            </li>
+          </ul>
+        </section>
+        <section class="bank-decision-stack" aria-labelledby="bank-entry-history">
+          <h4 id="bank-entry-history">{{ t('bankDecision.classificationHistory') }}</h4>
+          <p v-if="!detail.history.length">{{ t('bankDecision.noHistory') }}</p>
+          <ol v-else class="bank-decision-history">
+            <li v-for="revision in detail.history" :key="revision.version">
+              <p>
+                <strong v-if="revision.action">{{ t(`bankDecision.action.${revision.action}`) }} · </strong>
+                {{ t(`bankDecision.classification.${revision.classification}`) }}
+                · {{ t('bankDecision.version', { version: revision.version }) }}
+                <template v-if="revision.changed_at">
+                  · <time :datetime="revision.changed_at">{{ revision.changed_at }}</time>
+                </template>
+              </p>
+              <p v-if="revision.actor_id">{{ t('bankDecision.actor', { id: revision.actor_id }) }}</p>
+              <p v-if="revision.reason">{{ t('bankDecision.auditReason', { reason: revision.reason }) }}</p>
+              <p v-if="revision.manual_movement_id">{{ t('bankDecision.movementId', { id: revision.manual_movement_id }) }}</p>
+              <p v-if="revision.counterpart_entry_id">{{ t('bankDecision.bankEntryId', { id: revision.counterpart_entry_id }) }}</p>
+              <p v-if="revision.recognized_date">{{ t('bankDecision.historyDate', { date: revision.recognized_date }) }}</p>
+              <p v-if="revision.opening_version !== null">
+                {{ t('bankDecision.openingVersion', { version: revision.opening_version }) }}
+              </p>
+            </li>
+          </ol>
+        </section>
+      </template>
+    </section>
+  </n-card>
+</template>
+
+<style src="./bankLedgerDecisions.css" scoped></style>

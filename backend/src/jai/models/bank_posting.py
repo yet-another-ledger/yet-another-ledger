@@ -80,6 +80,7 @@ class BankPostedStatement(Base):
 class BankPostedEntry(Base):
     __tablename__ = "bank_posted_entry"
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_bank_posted_entry_company_id"),
         UniqueConstraint("company_id", "source_id", "id"),
         ForeignKeyConstraint(
             ["company_id", "source_id"],

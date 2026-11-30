@@ -31,17 +31,105 @@ export type BankPostingGroup = BankSchemas['BankPostingGroup']
 export type BankPostingIssue = BankSchemas['BankPostingIssue']
 export type BankPostingOverlap = BankSchemas['BankPostingOverlap']
 export type BankPostingObservation = BankSchemas['BankPostingObservation']
+export type BankOriginalObservation = BankSchemas['BankOriginalObservation']
 export type BankPostingDecision = BankSchemas['BankPostingDecision']
 export type BankPostingRequest = BankSchemas['BankPostingRequest']
 export type BankPostingResult = BankSchemas['BankPostingResult']
+export type BankEntry = BankSchemas['BankEntryRead']
+export type BankClassification = BankSchemas['BankClassification']
+export type BankEntryClassification = BankSchemas['BankEntryClassificationRead']
+export type BankOwnerBankCandidate = BankSchemas['BankOwnerBankCandidateRead']
+export type BankOwnerMovement = BankSchemas['BankOwnerMovementRead']
+export type BankOwnerMovementCreate = BankSchemas['BankOwnerMovementCreate']
+export type BankOwnerMovementInput = Omit<BankOwnerMovementCreate, 'client_submission_id' | 'distinct_bank_versions'>
+export type BankOwnerMovementDetail = BankSchemas['BankOwnerMovementDetail']
+export type BankOwnerMovementList = BankSchemas['BankOwnerMovementList']
+export type BankDecisionConflictCode = BankSchemas['BankDecisionConflictCode']
 type BankPostingConflict = BankSchemas['BankPostingConflictDetail']
 type BankConflict = BankSchemas['BankOpeningConflictDetail'] | BankSchemas['BankSourceConflictDetail']
 type BankImportConflict = BankSchemas['BankImportConflictDetail']
 
 const importsPath = '/api/v1/bank/imports'
+const entriesPath = '/api/v1/bank/entries'
+const ownerMovementsPath = '/api/v1/bank/owner-movements'
 
 export function readBankLedger(): Promise<BankLedger> {
-  return get<BankLedger>('/api/v1/bank/entries')
+  return get<BankLedger>(entriesPath)
+}
+
+export function readBankOwnerMovements(year: number | null, includeVoided = false): Promise<BankOwnerMovementList> {
+  const query = new URLSearchParams()
+  if (year !== null) query.set('year', String(year))
+  if (includeVoided) query.set('include_voided', 'true')
+  return get(query.size ? `${ownerMovementsPath}?${query}` : ownerMovementsPath)
+}
+
+export function createBankOwnerMovement(body: BankOwnerMovementCreate): Promise<BankOwnerMovementDetail> {
+  return post(ownerMovementsPath, body)
+}
+
+function ownerMovementPath(id: string): string {
+  return `${ownerMovementsPath}/${encodeURIComponent(id)}`
+}
+
+export function readBankOwnerMovement(id: string): Promise<BankOwnerMovementDetail> {
+  return get(ownerMovementPath(id))
+}
+
+export function reviseBankOwnerMovement(id: string, body: BankSchemas['BankOwnerMovementRevise']): Promise<BankOwnerMovementDetail> {
+  return patch(ownerMovementPath(id), body)
+}
+
+export function voidBankOwnerMovement(id: string, body: BankSchemas['BankDecisionVersionRequest']): Promise<BankOwnerMovementDetail> {
+  return post(`${ownerMovementPath(id)}/void`, body)
+}
+
+function bankEntryPath(id: string): string {
+  return `${entriesPath}/${encodeURIComponent(id)}`
+}
+
+export function readBankEntryClassification(id: string): Promise<BankEntryClassification> {
+  return get(`${bankEntryPath(id)}/classification`)
+}
+
+export function classifyBankEntry(id: string, body: BankSchemas['BankEntryClassify']): Promise<BankEntryClassification> {
+  return put(`${bankEntryPath(id)}/classification`, body)
+}
+
+export function linkBankOwnerHistory(id: string, body: BankSchemas['BankOwnerHistoryLink']): Promise<BankEntryClassification> {
+  return post(`${bankEntryPath(id)}/owner-history/link`, body)
+}
+
+export function unlinkBankOwnerHistory(id: string, body: BankSchemas['BankOwnerHistoryUnlink']): Promise<BankEntryClassification> {
+  return post(`${bankEntryPath(id)}/owner-history/unlink`, body)
+}
+
+export function readBankDecisionConflict(error: unknown): BankSchemas['BankDecisionConflictDetail'] | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail = responseDetail(error.detail) as Partial<BankSchemas['BankDecisionConflictDetail']> | null
+  if (!detail || typeof detail.current_version !== 'number' ||
+    !Number.isSafeInteger(detail.current_version) || detail.current_version < 0) return null
+  switch (detail.code) {
+    case 'BANK_OWNER_SUBMISSION_CONFLICT':
+      if (typeof detail.current_movement_id !== 'string' || !detail.current_movement_id) return null
+      return { ...detail, code: detail.code, current_version: detail.current_version }
+    case 'BANK_OWNER_BANK_CANDIDATES_CONFLICT':
+      if (!Array.isArray(detail.bank_candidates)) return null
+      return { ...detail, code: detail.code, current_version: detail.current_version }
+    case 'BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT':
+    case 'BANK_OWNER_MOVEMENT_VERSION_CONFLICT':
+    case 'BANK_OWNER_MOVEMENT_INACTIVE':
+    case 'BANK_MANUAL_CANDIDATES_CONFLICT':
+    case 'BANK_MANUAL_HISTORY_MISMATCH':
+    case 'BANK_MANUAL_HISTORY_LINK_CONFLICT':
+    case 'BANK_TRANSFER_MISMATCH':
+    case 'BANK_TRANSFER_LINK_CONFLICT':
+    case 'BANK_CLASSIFICATION_MISMATCH':
+    case 'BANK_BOOKING_DATE_REQUIRED':
+      return { ...detail, code: detail.code, current_version: detail.current_version }
+    default:
+      return null
+  }
 }
 
 export async function listBankSources(): Promise<BankSource[]> {

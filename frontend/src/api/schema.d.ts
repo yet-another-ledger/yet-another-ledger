@@ -2282,6 +2282,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/owner-movements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bank Owner Movements */
+        get: operations["list_bank_owner_movements_api_v1_bank_owner_movements_get"];
+        put?: never;
+        /** Create Bank Owner Movement */
+        post: operations["create_bank_owner_movement_api_v1_bank_owner_movements_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/owner-movements/{movement_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Bank Owner Movement */
+        get: operations["read_bank_owner_movement_api_v1_bank_owner_movements__movement_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Revise Bank Owner Movement */
+        patch: operations["revise_bank_owner_movement_api_v1_bank_owner_movements__movement_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/bank/owner-movements/{movement_id}/void": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Void Bank Owner Movement */
+        post: operations["void_bank_owner_movement_api_v1_bank_owner_movements__movement_id__void_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/entries/{entry_id}/classification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Bank Entry Classification */
+        get: operations["read_bank_entry_classification_api_v1_bank_entries__entry_id__classification_get"];
+        /** Classify Bank Entry */
+        put: operations["classify_bank_entry_api_v1_bank_entries__entry_id__classification_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/entries/{entry_id}/owner-history/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Link Bank Owner History */
+        post: operations["link_bank_owner_history_api_v1_bank_entries__entry_id__owner_history_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/entries/{entry_id}/owner-history/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unlink Bank Owner History */
+        post: operations["unlink_bank_owner_history_api_v1_bank_entries__entry_id__owner_history_unlink_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/imports": {
         parameters: {
             query?: never;
@@ -4854,6 +4959,35 @@ export interface components {
             description?: components["schemas"]["ReviewText"] | null;
             reference?: components["schemas"]["ReviewText"] | null;
         };
+        /** @enum {string} */
+        BankClassification: "UNCLASSIFIED" | "OWNER_CONTRIBUTION" | "OWNER_DRAWING" | "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT" | "PRIVATE_REIMBURSEMENT" | "INTERNAL_TRANSFER";
+        /** BankClassificationObservation */
+        BankClassificationObservation: {
+            original: components["schemas"]["BankOriginalObservation"] | null;
+            reviewed: components["schemas"]["BankPostingObservation"];
+        };
+        /** BankClassificationRevisionRead */
+        BankClassificationRevisionRead: {
+            /** Version */
+            version: number;
+            classification: components["schemas"]["BankClassification"];
+            /** Action */
+            action: ("CLASSIFY" | "LINK_MANUAL" | "UNLINK_MANUAL") | null;
+            /** Reason */
+            reason: string | null;
+            /** Actor Id */
+            actor_id: string | null;
+            /** Changed At */
+            changed_at: string | null;
+            /** Manual Movement Id */
+            manual_movement_id: string | null;
+            /** Counterpart Entry Id */
+            counterpart_entry_id: string | null;
+            /** Recognized Date */
+            recognized_date: string | null;
+            /** Opening Version */
+            opening_version: number | null;
+        };
         /** BankCsvCandidateRead */
         BankCsvCandidateRead: {
             /** Currency */
@@ -5070,6 +5204,76 @@ export interface components {
             /** Observed Date */
             observed_date: string | null;
             source_location?: components["schemas"]["BankEvidenceLocation"] | null;
+        };
+        /** @enum {string} */
+        BankDecisionConflictCode: "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_INACTIVE" | "BANK_OWNER_SUBMISSION_CONFLICT" | "BANK_MANUAL_CANDIDATES_CONFLICT" | "BANK_OWNER_BANK_CANDIDATES_CONFLICT" | "BANK_MANUAL_HISTORY_MISMATCH" | "BANK_MANUAL_HISTORY_LINK_CONFLICT" | "BANK_TRANSFER_MISMATCH" | "BANK_TRANSFER_LINK_CONFLICT" | "BANK_CLASSIFICATION_MISMATCH" | "BANK_BOOKING_DATE_REQUIRED";
+        /** BankDecisionConflictDetail */
+        BankDecisionConflictDetail: {
+            code: components["schemas"]["BankDecisionConflictCode"];
+            /** Current Version */
+            current_version: number;
+            /** Current Movement Version */
+            current_movement_version?: number | null;
+            /** Current Counterpart Version */
+            current_counterpart_version?: number | null;
+            /** Current Movement Id */
+            current_movement_id?: string | null;
+            /**
+             * Bank Candidates
+             * @description Current bank candidates for BANK_OWNER_BANK_CANDIDATES_CONFLICT.
+             */
+            bank_candidates?: components["schemas"]["BankOwnerBankCandidateRead"][] | null;
+        };
+        /** BankDecisionConflictResponse */
+        BankDecisionConflictResponse: {
+            detail: components["schemas"]["BankDecisionConflictDetail"];
+        };
+        /** BankDecisionVersionRequest */
+        BankDecisionVersionRequest: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+        };
+        /** @enum {string} */
+        BankEffect: "PRE_OPENING" | "BOOKED" | "UNKNOWN";
+        /** BankEntryClassificationRead */
+        BankEntryClassificationRead: {
+            entry: components["schemas"]["BankEntryRead"];
+            bank_effect: components["schemas"]["BankEffect"];
+            current: components["schemas"]["BankClassificationRevisionRead"];
+            /** History */
+            history: components["schemas"]["BankClassificationRevisionRead"][];
+            /** Observations */
+            observations: components["schemas"]["BankClassificationObservation"][];
+            /** Manual Link Dates */
+            manual_link_dates: components["schemas"]["BankOwnerHistoryDate"][];
+            /**
+             * Manual Candidates
+             * @description Current matching manual movements for an unlinked, unpaired bank entry.
+             */
+            manual_candidates: components["schemas"]["BankOwnerMovementRead"][];
+            /** Transfer Candidates */
+            transfer_candidates: components["schemas"]["BankTransferCandidateRead"][];
+            linked_manual_movement: components["schemas"]["BankOwnerMovementRead"] | null;
+            transfer_counterpart: components["schemas"]["BankTransferCandidateRead"] | null;
+        };
+        /** BankEntryClassify */
+        BankEntryClassify: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            classification: components["schemas"]["BankClassification"];
+            /** Counterpart Entry Id */
+            counterpart_entry_id?: string | null;
+            /** Expected Counterpart Version */
+            expected_counterpart_version?: number | null;
+            /**
+             * Distinct Manual Versions
+             * @description For an owner classification, confirm that all current matching manual movements are separate from the bank entry, keyed by movement ID with its reviewed version.
+             */
+            distinct_manual_versions?: {
+                [key: string]: number;
+            };
         };
         /** BankEntryRead */
         BankEntryRead: {
@@ -5363,6 +5567,240 @@ export interface components {
              * Format: date-time
              */
             confirmed_at: string;
+        };
+        /** BankOriginalObservation */
+        BankOriginalObservation: {
+            location: components["schemas"]["BankEvidenceLocation"];
+            /** Amount */
+            amount: string | null;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Value Date */
+            value_date: string | null;
+            /** Transaction Date */
+            transaction_date: string | null;
+            /** Balance Before */
+            balance_before: string | null;
+            /** Balance After */
+            balance_after: string | null;
+            /** Description */
+            description: string | null;
+            /** Reference */
+            reference: string | null;
+        };
+        /** BankOwnerBankCandidateRead */
+        BankOwnerBankCandidateRead: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Classification Version */
+            classification_version: number;
+            /**
+             * Movement Date
+             * Format: date
+             * @description Effective date of the existing owner movement.
+             */
+            movement_date: string;
+            /**
+             * Matched Dates
+             * @description Bank date semantics that matched the proposed movement date.
+             */
+            matched_dates: components["schemas"]["BankOwnerHistoryDate"][];
+            direction: components["schemas"]["BankOwnerDirection"];
+            /** Amount */
+            amount: string;
+            /** Linked Manual Movement Id */
+            linked_manual_movement_id: string | null;
+        };
+        /** @enum {string} */
+        BankOwnerDirection: "CONTRIBUTION" | "DRAWING";
+        /** BankOwnerHistoryDate */
+        BankOwnerHistoryDate: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "BOOKING" | "VALUE" | "TRANSACTION";
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+        };
+        /** BankOwnerHistoryLink */
+        BankOwnerHistoryLink: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * Manual Movement Id
+             * Format: uuid
+             */
+            manual_movement_id: string;
+            /** Expected Movement Version */
+            expected_movement_version: number;
+        };
+        /** BankOwnerHistoryUnlink */
+        BankOwnerHistoryUnlink: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /** Expected Movement Version */
+            expected_movement_version: number;
+        };
+        /** BankOwnerMovementCreate */
+        BankOwnerMovementCreate: {
+            /**
+             * Movement Date
+             * Format: date
+             */
+            movement_date: string;
+            direction: components["schemas"]["BankOwnerDirection"];
+            /** @description Positive EUR decimal string in whole cents. */
+            amount: string;
+            explanation: components["schemas"]["NonBlankText"];
+            evidence?: components["schemas"]["NonBlankText"] | null;
+            /**
+             * Distinct Bank Versions
+             * @description For a new or changed economic movement, confirm that all current matching bank entries represent separate movements, keyed by entry ID with its reviewed classification version.
+             */
+            distinct_bank_versions?: {
+                [key: string]: number;
+            };
+            /**
+             * Client Submission Id
+             * @description Stable ID for retries of one manual submission.
+             */
+            client_submission_id?: string | null;
+        };
+        /** BankOwnerMovementDetail */
+        BankOwnerMovementDetail: {
+            current: components["schemas"]["BankOwnerMovementRead"];
+            /** History */
+            history: components["schemas"]["BankOwnerMovementRevisionRead"][];
+        };
+        /** BankOwnerMovementList */
+        BankOwnerMovementList: {
+            /** Year */
+            year: number | null;
+            /** Items */
+            items: components["schemas"]["BankOwnerMovementRead"][];
+            /** Contributions */
+            contributions: string;
+            /** Drawings */
+            drawings: string;
+        };
+        /** BankOwnerMovementRead */
+        BankOwnerMovementRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "MANUAL" | "BANK";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ACTIVE" | "VOID";
+            /**
+             * Movement Date
+             * Format: date
+             */
+            movement_date: string;
+            direction: components["schemas"]["BankOwnerDirection"];
+            /** Amount */
+            amount: string;
+            /** Explanation */
+            explanation: string;
+            /** Evidence */
+            evidence: string | null;
+            /** Bank Entry Id */
+            bank_entry_id: string | null;
+            bank_effect: components["schemas"]["BankEffect"] | null;
+        };
+        /** BankOwnerMovementRevise */
+        BankOwnerMovementRevise: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * Movement Date
+             * Format: date
+             */
+            movement_date: string;
+            direction: components["schemas"]["BankOwnerDirection"];
+            /** @description Positive EUR decimal string in whole cents. */
+            amount: string;
+            explanation: components["schemas"]["NonBlankText"];
+            evidence?: components["schemas"]["NonBlankText"] | null;
+            /**
+             * Distinct Bank Versions
+             * @description For a new or changed economic movement, confirm that all current matching bank entries represent separate movements, keyed by entry ID with its reviewed classification version.
+             */
+            distinct_bank_versions?: {
+                [key: string]: number;
+            };
+        };
+        /** BankOwnerMovementRevisionRead */
+        BankOwnerMovementRevisionRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "MANUAL" | "BANK";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ACTIVE" | "VOID";
+            /**
+             * Movement Date
+             * Format: date
+             */
+            movement_date: string;
+            direction: components["schemas"]["BankOwnerDirection"];
+            /** Amount */
+            amount: string;
+            /** Explanation */
+            explanation: string;
+            /** Evidence */
+            evidence: string | null;
+            /** Bank Entry Id */
+            bank_entry_id: string | null;
+            bank_effect: components["schemas"]["BankEffect"] | null;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "CREATE" | "REVISE" | "VOID" | "LINK" | "UNLINK";
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
         };
         /** BankPdfCandidateRead */
         BankPdfCandidateRead: {
@@ -5810,6 +6248,12 @@ export interface components {
             closing_balance?: components["schemas"]["ReviewAmount"] | null;
             /** Candidates */
             candidates?: components["schemas"]["BankCandidateRevision"][];
+        };
+        /** BankTransferCandidateRead */
+        BankTransferCandidateRead: {
+            entry: components["schemas"]["BankEntryRead"];
+            /** Version */
+            version: number;
         };
         /** BatteryAnnualCalculateRequest */
         BatteryAnnualCalculateRequest: {
@@ -20121,6 +20565,363 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankLedgerRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_bank_owner_movements_api_v1_bank_owner_movements_get: {
+        parameters: {
+            query?: {
+                year?: number | null;
+                /** @description Include voided manual history. */
+                include_voided?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOwnerMovementList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_bank_owner_movement_api_v1_bank_owner_movements_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankOwnerMovementCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOwnerMovementDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_bank_owner_movement_api_v1_bank_owner_movements__movement_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                movement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOwnerMovementDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revise_bank_owner_movement_api_v1_bank_owner_movements__movement_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                movement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankOwnerMovementRevise"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOwnerMovementDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    void_bank_owner_movement_api_v1_bank_owner_movements__movement_id__void_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                movement_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankDecisionVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankOwnerMovementDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_bank_entry_classification_api_v1_bank_entries__entry_id__classification_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankEntryClassificationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    classify_bank_entry_api_v1_bank_entries__entry_id__classification_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankEntryClassify"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankEntryClassificationRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    link_bank_owner_history_api_v1_bank_entries__entry_id__owner_history_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankOwnerHistoryLink"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankEntryClassificationRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlink_bank_owner_history_api_v1_bank_entries__entry_id__owner_history_unlink_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankOwnerHistoryUnlink"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankEntryClassificationRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
                 };
             };
             /** @description Validation Error */

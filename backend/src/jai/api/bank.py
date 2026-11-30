@@ -13,6 +13,7 @@ from fastapi import (
     Form,
     HTTPException,
     Path,
+    Query,
     Response,
     UploadFile,
 )
@@ -54,13 +55,25 @@ from jai.schemas.bank_import import (
     BankImportVersionRequest,
     BankPdfRetryError,
 )
+from jai.schemas.bank_owner import (
+    BankDecisionConflictResponse,
+    BankDecisionVersionRequest,
+    BankEntryClassificationRead,
+    BankEntryClassify,
+    BankOwnerHistoryLink,
+    BankOwnerHistoryUnlink,
+    BankOwnerMovementCreate,
+    BankOwnerMovementDetail,
+    BankOwnerMovementList,
+    BankOwnerMovementRevise,
+)
 from jai.schemas.bank_posting import (
     BankPostingConflictResponse,
     BankPostingPlan,
     BankPostingRequest,
     BankPostingResult,
 )
-from jai.services import bank, bank_import, bank_posting
+from jai.services import bank, bank_import, bank_owner, bank_posting
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
 
@@ -185,6 +198,151 @@ async def list_bank_entries(
         return await bank.read_ledger(session, _company(user), source_id)
     except bank.BankSourceNotFound as exc:
         raise HTTPException(status_code=404, detail="Bank source not found.") from exc
+
+
+def _raise_bank_decision_error(
+    exc: bank_owner.BankDecisionNotFound | bank_owner.BankDecisionConflict,
+) -> NoReturn:
+    if isinstance(exc, bank_owner.BankDecisionConflict):
+        detail = exc.detail.model_dump(mode="json", exclude_unset=True)
+        raise HTTPException(status_code=409, detail=detail) from exc
+    raise HTTPException(status_code=404, detail="Bank entry or owner movement not found.") from exc
+
+
+@router.get("/owner-movements", response_model=BankOwnerMovementList)
+async def list_bank_owner_movements(
+    year: int | None = Query(default=None, ge=1, le=9999),
+    include_voided: bool = Query(default=False, description="Include voided manual history."),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankOwnerMovementList:
+    return await bank_owner.list_movements(session, _company(user), year, include_voided)
+
+
+@router.post(
+    "/owner-movements",
+    response_model=BankOwnerMovementDetail,
+    status_code=201,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def create_bank_owner_movement(
+    body: BankOwnerMovementCreate,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankOwnerMovementDetail:
+    try:
+        return await bank_owner.create_movement(session, _company(user), user.id, body)
+    except bank_owner.BankDecisionConflict as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.get("/owner-movements/{movement_id}", response_model=BankOwnerMovementDetail)
+async def read_bank_owner_movement(
+    movement_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankOwnerMovementDetail:
+    try:
+        return await bank_owner.read_movement(session, _company(user), movement_id)
+    except bank_owner.BankDecisionNotFound as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.patch(
+    "/owner-movements/{movement_id}",
+    response_model=BankOwnerMovementDetail,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def revise_bank_owner_movement(
+    movement_id: UUID,
+    body: BankOwnerMovementRevise,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankOwnerMovementDetail:
+    try:
+        return await bank_owner.revise_movement(session, _company(user), user.id, movement_id, body)
+    except (bank_owner.BankDecisionNotFound, bank_owner.BankDecisionConflict) as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.post(
+    "/owner-movements/{movement_id}/void",
+    response_model=BankOwnerMovementDetail,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def void_bank_owner_movement(
+    movement_id: UUID,
+    body: BankDecisionVersionRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankOwnerMovementDetail:
+    try:
+        return await bank_owner.void_movement(session, _company(user), user.id, movement_id, body)
+    except (bank_owner.BankDecisionNotFound, bank_owner.BankDecisionConflict) as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.get("/entries/{entry_id}/classification", response_model=BankEntryClassificationRead)
+async def read_bank_entry_classification(
+    entry_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankEntryClassificationRead:
+    try:
+        return await bank_owner.read_classification(session, _company(user), entry_id)
+    except bank_owner.BankDecisionNotFound as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.put(
+    "/entries/{entry_id}/classification",
+    response_model=BankEntryClassificationRead,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def classify_bank_entry(
+    entry_id: UUID,
+    body: BankEntryClassify,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankEntryClassificationRead:
+    try:
+        return await bank_owner.classify(session, _company(user), user.id, entry_id, body)
+    except (bank_owner.BankDecisionNotFound, bank_owner.BankDecisionConflict) as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.post(
+    "/entries/{entry_id}/owner-history/link",
+    response_model=BankEntryClassificationRead,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def link_bank_owner_history(
+    entry_id: UUID,
+    body: BankOwnerHistoryLink,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankEntryClassificationRead:
+    try:
+        return await bank_owner.link_manual(session, _company(user), user.id, entry_id, body)
+    except (bank_owner.BankDecisionNotFound, bank_owner.BankDecisionConflict) as exc:
+        _raise_bank_decision_error(exc)
+
+
+@router.post(
+    "/entries/{entry_id}/owner-history/unlink",
+    response_model=BankEntryClassificationRead,
+    responses={409: {"model": BankDecisionConflictResponse}},
+)
+async def unlink_bank_owner_history(
+    entry_id: UUID,
+    body: BankOwnerHistoryUnlink,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankEntryClassificationRead:
+    try:
+        return await bank_owner.unlink_manual(session, _company(user), user.id, entry_id, body)
+    except (bank_owner.BankDecisionNotFound, bank_owner.BankDecisionConflict) as exc:
+        _raise_bank_decision_error(exc)
 
 
 def _raise_import_error(

@@ -1,0 +1,502 @@
+"""Manage owner capital and reviewed classifications of posted bank entries."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from jai.db import set_rls_company
+from jai.models.bank import BankSource
+from jai.models.bank_owner import (
+    BankClassificationRevision,
+    BankOwnerMovement,
+    BankOwnerMovementRevision,
+)
+from jai.models.bank_posting import BankPostedEntry
+from jai.schemas.bank_owner import (
+    BankClassification,
+    BankClassificationRevisionRead,
+    BankDecisionConflictCode,
+    BankDecisionConflictDetail,
+    BankDecisionVersionRequest,
+    BankEffect,
+    BankEntryClassificationRead,
+    BankEntryClassify,
+    BankOwnerBankCandidateRead,
+    BankOwnerHistoryLink,
+    BankOwnerHistoryUnlink,
+    BankOwnerMovementCreate,
+    BankOwnerMovementDetail,
+    BankOwnerMovementInput,
+    BankOwnerMovementList,
+    BankOwnerMovementRevise,
+)
+from jai.services.bank_owner_history import BankDecisionNotFound as BankDecisionNotFound
+from jai.services.bank_owner_history import (
+    ClassificationAction,
+    EntryFacts,
+    MovementAction,
+    bank_effect,
+    classification_detail,
+    classification_history,
+    current_decision,
+    entry_facts,
+    manual_candidates,
+    manual_detail,
+    manual_history,
+    manual_link_dates,
+    movement_list,
+    owner_bank_entries,
+    owner_classification,
+    owner_direction,
+    posted_entry,
+)
+from jai.services.money import quantize_to_minor_unit
+
+_OWNER_CLASSIFICATIONS = {"OWNER_CONTRIBUTION", "OWNER_DRAWING"}
+_OWNER_WRITE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+
+
+class BankDecisionConflict(Exception):
+    def __init__(self, detail: BankDecisionConflictDetail) -> None:
+        self.detail = detail
+
+
+def _conflict(
+    code: BankDecisionConflictCode,
+    version: int,
+    *,
+    movement_version: int | None = None,
+    counterpart_version: int | None = None,
+    movement_id: UUID | None = None,
+) -> BankDecisionConflict:
+    return BankDecisionConflict(BankDecisionConflictDetail(
+        code=code,
+        current_version=version,
+        current_movement_version=movement_version,
+        current_counterpart_version=counterpart_version,
+        current_movement_id=movement_id,
+    ))
+
+
+async def _begin_read(session: AsyncSession, company_id: UUID) -> None:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    await set_rls_company(session, company_id)
+
+
+@dataclass(frozen=True)
+class _DecisionWrite:
+    session: AsyncSession
+    company_id: UUID
+    actor_id: UUID
+    changed_at: datetime
+
+    def record_movement(
+        self,
+        movement_id: UUID,
+        version: int,
+        values: BankOwnerMovementInput | BankOwnerMovementRevision,
+        action: MovementAction,
+        reason: str,
+        *,
+        entry_id: UUID | None = None,
+        effect: BankEffect | None = None,
+    ) -> BankOwnerMovementRevision:
+        row = BankOwnerMovementRevision(
+            company_id=self.company_id,
+            movement_id=movement_id,
+            version=version + 1,
+            previous_version=version or None,
+            movement_date=values.movement_date,
+            direction=values.direction,
+            amount=quantize_to_minor_unit(values.amount),
+            explanation=values.explanation,
+            evidence=values.evidence,
+            is_void=action == "VOID",
+            bank_entry_id=entry_id,
+            bank_effect=effect,
+            action=action,
+            reason=reason,
+            actor_id=self.actor_id,
+            changed_at=self.changed_at,
+        )
+        self.session.add(row)
+        return row
+
+    def record_classification(
+        self,
+        facts: EntryFacts,
+        version: int,
+        classification: BankClassification,
+        reason: str,
+        *,
+        action: ClassificationAction = "CLASSIFY",
+        manual_id: UUID | None = None,
+        counterpart_id: UUID | None = None,
+    ) -> None:
+        self.session.add(BankClassificationRevision(
+            company_id=self.company_id,
+            entry_id=facts.entry.id,
+            version=version + 1,
+            previous_version=version or None,
+            classification=classification,
+            manual_movement_id=manual_id,
+            counterpart_entry_id=counterpart_id,
+            recognized_date=(
+                facts.entry.booking_date if classification in _OWNER_CLASSIFICATIONS else None
+            ),
+            opening_version=facts.opening.version if facts.opening is not None else None,
+            action=action,
+            reason=reason,
+            actor_id=self.actor_id,
+            changed_at=self.changed_at,
+        ))
+
+    async def finish_classification(self, entry_id: UUID) -> BankEntryClassificationRead:
+        await self.session.flush()
+        result = await classification_detail(self.session, entry_id)
+        await self.session.commit()
+        return result
+
+
+async def _begin_write(
+    session: AsyncSession, company_id: UUID, actor_id: UUID,
+) -> _DecisionWrite:
+    await set_rls_company(session, company_id)
+    # Serialize the two histories when they are revised together. After the
+    # lock, READ COMMITTED sees the winner's versions, even across API workers.
+    await session.execute(_OWNER_WRITE_LOCK, {"key": f"bank-owner:{company_id}"})
+    return _DecisionWrite(session, company_id, actor_id, datetime.now(UTC))
+
+
+async def _lock_sources(session: AsyncSession, *entries: BankPostedEntry) -> None:
+    # The same locks and order as posting and opening corrections. No writes
+    # to the immutable bank entries are needed to establish this context.
+    await session.execute(
+        select(BankSource.id)
+        .where(BankSource.id.in_({entry.source_id for entry in entries}))
+        .order_by(BankSource.id)
+        .with_for_update()
+    )
+
+
+async def _check_bank_candidates(
+    session: AsyncSession, body: BankOwnerMovementInput, current_version: int = 0,
+) -> None:
+    entries = await owner_bank_entries(session, body.direction, body.amount)
+    candidates = []
+    if entries:
+        posted = [entry for _, entry, _ in entries]
+        # A new import can attach original evidence for additional date meanings.
+        # Read the evidence under the same source locks as the forward check.
+        await _lock_sources(session, *posted)
+        facts = await entry_facts(session, posted)
+        for decision, entry, movement_date in entries:
+            matches = [
+                item for item in manual_link_dates(facts[entry.id])
+                if item.date == body.movement_date
+            ]
+            if matches:
+                candidates.append(BankOwnerBankCandidateRead(
+                    entry_id=entry.id,
+                    classification_version=decision.version,
+                    movement_date=movement_date,
+                    matched_dates=matches,
+                    direction=body.direction,
+                    amount=quantize_to_minor_unit(abs(entry.amount)),
+                    linked_manual_movement_id=decision.manual_movement_id,
+                ))
+    if body.distinct_bank_versions != {
+        candidate.entry_id: candidate.classification_version for candidate in candidates
+    }:
+        raise BankDecisionConflict(BankDecisionConflictDetail(
+            code="BANK_OWNER_BANK_CANDIDATES_CONFLICT",
+            current_version=current_version,
+            current_movement_version=current_version or None,
+            bank_candidates=candidates,
+        ))
+
+
+async def _checked_entry(
+    session: AsyncSession, entry_id: UUID, expected_version: int,
+) -> tuple[BankPostedEntry, BankClassificationRevisionRead]:
+    row = await posted_entry(session, entry_id)
+    current = current_decision(await classification_history(session, entry_id))
+    if current.version != expected_version:
+        raise _conflict("BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT", current.version)
+    return row, current
+
+
+def _check_manual_version(row: BankOwnerMovementRevision, expected: int, version: int) -> None:
+    if row.version != expected:
+        raise _conflict(
+            "BANK_OWNER_MOVEMENT_VERSION_CONFLICT", version, movement_version=row.version,
+        )
+    if row.is_void:
+        raise _conflict("BANK_OWNER_MOVEMENT_INACTIVE", version, movement_version=row.version)
+
+
+async def list_movements(
+    session: AsyncSession, company_id: UUID, year: int | None,
+    include_voided: bool = False,
+) -> BankOwnerMovementList:
+    await _begin_read(session, company_id)
+    return await movement_list(session, year, include_voided=include_voided)
+
+
+async def create_movement(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, body: BankOwnerMovementCreate,
+) -> BankOwnerMovementDetail:
+    write = await _begin_write(session, company_id, actor_id)
+    if body.client_submission_id is not None:
+        movement_id = await session.scalar(
+            select(BankOwnerMovement.id).where(
+                BankOwnerMovement.client_submission_id == body.client_submission_id,
+            )
+        )
+        if movement_id is not None:
+            history = await manual_history(session, movement_id)
+            # The first revision is immutable; a later edit or void never
+            # changes which payload originally claimed this submission ID.
+            created = history[0]
+            if (
+                created.movement_date != body.movement_date
+                or created.direction != body.direction
+                or created.amount != body.amount
+                or created.explanation != body.explanation
+                or created.evidence != body.evidence
+            ):
+                version = history[-1].version
+                raise _conflict(
+                    "BANK_OWNER_SUBMISSION_CONFLICT", version,
+                    movement_version=version, movement_id=movement_id,
+                )
+            result = await manual_detail(session, history)
+            await session.commit()
+            return result
+
+    await _check_bank_candidates(session, body)
+    movement_id = uuid4()
+    session.add(BankOwnerMovement(
+        company_id=company_id, id=movement_id, client_submission_id=body.client_submission_id,
+    ))
+    await session.flush()
+    row = write.record_movement(movement_id, 0, body, "CREATE", body.explanation)
+    result = await manual_detail(session, [row])
+    await session.commit()
+    return result
+
+
+async def read_movement(
+    session: AsyncSession, company_id: UUID, movement_id: UUID,
+) -> BankOwnerMovementDetail:
+    await _begin_read(session, company_id)
+    return await manual_detail(session, await manual_history(session, movement_id))
+
+
+async def _change_manual(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    movement_id: UUID,
+    body: BankDecisionVersionRequest,
+    revision: BankOwnerMovementInput | None,
+) -> BankOwnerMovementDetail:
+    write = await _begin_write(session, company_id, actor_id)
+    history = await manual_history(session, movement_id)
+    current = history[-1]
+    _check_manual_version(current, body.expected_version, current.version)
+    if current.bank_entry_id is not None:
+        raise _conflict(
+            "BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version, movement_version=current.version,
+        )
+    if revision is not None and (
+        revision.movement_date != current.movement_date
+        or revision.direction != current.direction
+        or revision.amount != current.amount
+    ):
+        await _check_bank_candidates(session, revision, current.version)
+    row = write.record_movement(
+        movement_id, current.version, revision or current,
+        "REVISE" if revision is not None else "VOID", body.reason,
+    )
+    result = await manual_detail(session, [*history, row])
+    await session.commit()
+    return result
+
+
+async def revise_movement(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, movement_id: UUID,
+    body: BankOwnerMovementRevise,
+) -> BankOwnerMovementDetail:
+    return await _change_manual(session, company_id, actor_id, movement_id, body, body)
+
+
+async def void_movement(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, movement_id: UUID,
+    body: BankDecisionVersionRequest,
+) -> BankOwnerMovementDetail:
+    return await _change_manual(session, company_id, actor_id, movement_id, body, None)
+
+
+async def read_classification(
+    session: AsyncSession, company_id: UUID, entry_id: UUID,
+) -> BankEntryClassificationRead:
+    await _begin_read(session, company_id)
+    return await classification_detail(session, entry_id)
+
+
+async def _change_transfer(
+    write: _DecisionWrite,
+    row: BankPostedEntry,
+    current: BankClassificationRevisionRead,
+    body: BankEntryClassify,
+) -> None:
+    session = write.session
+    existing_id = current.counterpart_entry_id
+    starting = existing_id is None
+    counterpart_id = body.counterpart_entry_id if starting else existing_id
+    if (
+        counterpart_id is None
+        or counterpart_id == row.id
+        or (not starting and body.counterpart_entry_id not in {None, existing_id})
+    ):
+        raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
+    if not starting and body.classification != "UNCLASSIFIED":
+        raise _conflict("BANK_TRANSFER_LINK_CONFLICT", current.version)
+    counterpart = await posted_entry(session, counterpart_id)
+    other = current_decision(await classification_history(session, counterpart.id))
+    if body.expected_counterpart_version != other.version:
+        raise _conflict(
+            "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT", current.version,
+            counterpart_version=other.version,
+        )
+    if (
+        (starting and other.classification != "UNCLASSIFIED")
+        or (not starting and other.counterpart_entry_id != row.id)
+    ):
+        raise _conflict(
+            "BANK_TRANSFER_LINK_CONFLICT", current.version, counterpart_version=other.version,
+        )
+    if (
+        not row.amount
+        or row.amount != -counterpart.amount
+        or row.source_id == counterpart.source_id
+    ):
+        raise _conflict(
+            "BANK_TRANSFER_MISMATCH", current.version, counterpart_version=other.version,
+        )
+
+    await _lock_sources(session, row, counterpart)
+    facts = await entry_facts(session, [row, counterpart])
+    write.record_classification(
+        facts[row.id], current.version, body.classification, body.reason,
+        counterpart_id=counterpart_id if starting else None,
+    )
+    write.record_classification(
+        facts[counterpart.id], other.version, body.classification, body.reason,
+        counterpart_id=row.id if starting else None,
+    )
+
+
+def _check_booking_date(facts: EntryFacts, version: int) -> None:
+    if facts.entry.booking_date is None:
+        raise _conflict("BANK_BOOKING_DATE_REQUIRED", version)
+
+
+async def classify(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankEntryClassify,
+) -> BankEntryClassificationRead:
+    write = await _begin_write(session, company_id, actor_id)
+    row, current = await _checked_entry(session, entry_id, body.expected_version)
+    if current.manual_movement_id is not None:
+        raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
+    if body.classification == "INTERNAL_TRANSFER" or current.counterpart_entry_id is not None:
+        await _change_transfer(write, row, current, body)
+    else:
+        if body.counterpart_entry_id is not None or body.expected_counterpart_version is not None:
+            raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
+        await _lock_sources(session, row)
+        facts = (await entry_facts(session, [row]))[entry_id]
+        if body.classification in _OWNER_CLASSIFICATIONS:
+            _check_booking_date(facts, current.version)
+            direction = owner_direction(row.amount)
+            if direction is None or body.classification != owner_classification(direction):
+                raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
+            # Manual writes take the same company lock, so the confirmation
+            # must cover the latest candidate versions before the bank write.
+            candidates = await manual_candidates(session, facts.entry, manual_link_dates(facts))
+            if body.distinct_manual_versions != {item.id: item.version for item in candidates}:
+                raise _conflict("BANK_MANUAL_CANDIDATES_CONFLICT", current.version)
+        if body.classification == "PRIVATE_REIMBURSEMENT" and row.amount >= 0:
+            raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
+        write.record_classification(facts, current.version, body.classification, body.reason)
+    return await write.finish_classification(entry_id)
+
+
+async def link_manual(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankOwnerHistoryLink,
+) -> BankEntryClassificationRead:
+    write = await _begin_write(session, company_id, actor_id)
+    row, current = await _checked_entry(session, entry_id, body.expected_version)
+    manual = (await manual_history(session, body.manual_movement_id))[-1]
+    _check_manual_version(manual, body.expected_movement_version, current.version)
+    if (
+        current.manual_movement_id is not None
+        or manual.bank_entry_id is not None
+        or current.counterpart_entry_id is not None
+    ):
+        raise _conflict(
+            "BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version, movement_version=manual.version,
+        )
+
+    await _lock_sources(session, row)
+    facts = (await entry_facts(session, [row]))[entry_id]
+    dates = manual_link_dates(facts)
+    if not dates:
+        raise _conflict("BANK_BOOKING_DATE_REQUIRED", current.version)
+    direction = owner_direction(row.amount)
+    if (
+        direction is None
+        or manual.direction != direction
+        or manual.amount != abs(row.amount)
+        or manual.movement_date not in {item.date for item in dates}
+    ):
+        raise _conflict(
+            "BANK_MANUAL_HISTORY_MISMATCH", current.version, movement_version=manual.version,
+        )
+    effect = bank_effect(facts.entry.booking_date, facts.opening)
+    assert effect != "UNKNOWN"  # Posting requires a confirmed opening for its source.
+    write.record_movement(
+        manual.movement_id, manual.version, manual, "LINK", body.reason,
+        entry_id=entry_id, effect=effect,
+    )
+    write.record_classification(
+        facts, current.version, owner_classification(direction), body.reason,
+        action="LINK_MANUAL", manual_id=manual.movement_id,
+    )
+    return await write.finish_classification(entry_id)
+
+
+async def unlink_manual(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankOwnerHistoryUnlink,
+) -> BankEntryClassificationRead:
+    write = await _begin_write(session, company_id, actor_id)
+    row, current = await _checked_entry(session, entry_id, body.expected_version)
+    if current.manual_movement_id is None:
+        raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
+    manual = (await manual_history(session, current.manual_movement_id))[-1]
+    _check_manual_version(manual, body.expected_movement_version, current.version)
+    assert manual.bank_entry_id == entry_id  # Both associations were committed atomically.
+    await _lock_sources(session, row)
+    facts = (await entry_facts(session, [row]))[entry_id]
+    write.record_movement(manual.movement_id, manual.version, manual, "UNLINK", body.reason)
+    write.record_classification(
+        facts, current.version, "UNCLASSIFIED", body.reason, action="UNLINK_MANUAL",
+    )
+    return await write.finish_classification(entry_id)

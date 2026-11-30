@@ -17,6 +17,7 @@ export function isBankPdfPageOutstanding(status: BankPdfPage['status']): boolean
 
 export function useBankImportPresentation() {
   const { t } = useI18n()
+  const { evidenceLocation, showValue } = useBankObservationPresentation()
   const sources = ref<BankSource[]>([])
   const sourcesLoading = ref(true)
   const sourcesFailed = ref(false)
@@ -44,6 +45,13 @@ export function useBankImportPresentation() {
     return source ? `${source.label} · ${source.iban}` : id
   }
 
+  onMounted(loadSources)
+  return { sourcesLoading, sourcesFailed, sourceOptions, loadSources, sourceName, evidenceLocation, showValue }
+}
+
+export function useBankObservationPresentation() {
+  const { t } = useI18n()
+
   function evidenceLocation(location: BankEvidenceLocation | null): string {
     if (!location) return t('bankImport.noLocation')
     if (location.kind === 'ROW') return t('bankImport.location.row', { row: location.row })
@@ -57,8 +65,7 @@ export function useBankImportPresentation() {
     return value === null || value === '' ? t('bankImport.unknown') : value
   }
 
-  onMounted(loadSources)
-  return { sourcesLoading, sourcesFailed, sourceOptions, loadSources, sourceName, evidenceLocation, showValue }
+  return { evidenceLocation, showValue }
 }
 
 export function bankImportErrorKey(error: unknown): string | undefined {

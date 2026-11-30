@@ -11,6 +11,8 @@ import {
   type BankSource,
 } from '../../api/bank'
 import { useTheme } from '../../composables/useTheme'
+import BankEntryReview from './BankEntryReview.vue'
+import BankOwnerMovements from './BankOwnerMovements.vue'
 
 interface SourceDraft {
   kind: 'source'
@@ -39,6 +41,10 @@ const formError = ref<string | null>(null)
 const conflict = ref<ReturnType<typeof readBankConflict>>(null)
 const saveNotice = ref<{ key: 'accountReady' | 'openingSaved'; account: string } | null>(null)
 const entryDates = ['booking_date', 'value_date', 'transaction_date'] as const
+const reviewingEntryId = ref<string | null>(null)
+const entryReviewTrigger = ref<HTMLElement | null>(null)
+const ownerRefreshVersion = ref(0)
+const entryRefreshVersion = ref(0)
 
 const sources = computed(() => ledger.value?.sources ?? [])
 const sourcesById = computed(() => new Map(sources.value.map(source => [source.id, source])))
@@ -104,6 +110,25 @@ function clearFormFeedback() {
 
 function focusField(id: string) {
   void nextTick(() => document.getElementById(id)?.focus())
+}
+
+function reviewEntry(id: string, event: MouseEvent) {
+  if (reviewingEntryId.value) {
+    if (reviewingEntryId.value === id) focusField('bank-entry-review-heading')
+    return
+  }
+  entryReviewTrigger.value = event.currentTarget as HTMLElement
+  reviewingEntryId.value = id
+}
+
+function closeEntryReview() {
+  reviewingEntryId.value = null
+  void nextTick(() => {
+    const origin = entryReviewTrigger.value
+    if (origin?.isConnected) origin.focus()
+    else document.getElementById('bank-entries')?.focus()
+    entryReviewTrigger.value = null
+  })
 }
 
 function startSource() {
@@ -358,8 +383,25 @@ onMounted(load)
       </n-card>
     </section>
 
-    <section v-if="ledger" aria-labelledby="bank-entries">
-      <h2 id="bank-entries">{{ t('bankLedger.entries') }}</h2>
+    <BankOwnerMovements
+      v-if="ledger"
+      :refresh-version="ownerRefreshVersion"
+      :reviewing-entry-id="reviewingEntryId"
+      @review-entry="reviewEntry"
+      @changed="entryRefreshVersion++"
+    />
+
+    <section v-if="ledger" class="bank-entries" aria-labelledby="bank-entries">
+      <h2 id="bank-entries" tabindex="-1">{{ t('bankLedger.entries') }}</h2>
+      <BankEntryReview
+        v-if="reviewingEntryId"
+        :key="reviewingEntryId"
+        :entry-id="reviewingEntryId"
+        :refresh-version="entryRefreshVersion"
+        :source-name="sourceName"
+        @close="closeEntryReview"
+        @changed="ownerRefreshVersion++"
+      />
       <p v-if="!ledger.entries.length">{{ t('bankLedger.noEntries') }}</p>
       <div v-else class="bank-entry-table" tabindex="0" role="region" aria-labelledby="bank-entries">
         <n-table>
@@ -370,10 +412,11 @@ onMounted(load)
               <th scope="col">{{ t('bankImport.field.description') }}</th>
               <th scope="col">{{ t('bankLedger.entryAmount') }}</th>
               <th scope="col">{{ t('bankLedger.evidenceCount') }}</th>
+              <th scope="col">{{ t('bankDecision.actions') }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="entry in ledger.entries" :key="entry.id">
+            <tr v-for="entry in ledger.entries" :key="entry.id" :data-entry-id="entry.id">
               <td v-for="field in entryDates" :key="field">
                 <time v-if="entry[field]" :datetime="entry[field]">{{ entry[field] }}</time>
                 <span v-else>{{ t('bankImport.unknown') }}</span>
@@ -382,6 +425,15 @@ onMounted(load)
               <td>{{ entry.description || '—' }}</td>
               <td>{{ entry.amount }}</td>
               <td>{{ entry.evidence_count ?? 0 }}</td>
+              <td>
+                <n-button
+                  size="small"
+                  :disabled="!!reviewingEntryId && reviewingEntryId !== entry.id"
+                  :aria-expanded="reviewingEntryId === entry.id"
+                  :aria-controls="reviewingEntryId === entry.id ? 'bank-entry-review' : undefined"
+                  @click="reviewEntry(entry.id, $event)"
+                >{{ t('bankDecision.reviewEntry') }}</n-button>
+              </td>
             </tr>
           </tbody>
         </n-table>
@@ -443,6 +495,13 @@ onMounted(load)
 }
 .bank-entry-table {
   overflow-x: auto;
+}
+.bank-entries {
+  display: grid;
+  gap: 0.75rem;
+}
+.bank-entries h2 {
+  margin: 0;
 }
 .bank-entry-table time {
   white-space: nowrap;

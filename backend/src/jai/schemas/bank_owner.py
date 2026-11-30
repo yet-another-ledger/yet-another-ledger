@@ -1,0 +1,223 @@
+"""Contracts for owner capital, bank classifications and historical evidence."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from jai.schemas.bank import BankAmountInput, BankEntryRead, BankOpeningConfirm, NonBlankText
+from jai.schemas.bank_import import BankEvidenceLocation
+from jai.schemas.bank_posting import BankPostingObservation
+
+type BankOwnerDirection = Literal["CONTRIBUTION", "DRAWING"]
+type BankClassification = Literal[
+    "UNCLASSIFIED",
+    "OWNER_CONTRIBUTION",
+    "OWNER_DRAWING",
+    "BUSINESS_PAYMENT",
+    "PLATFORM_SETTLEMENT",
+    "PRIVATE_REIMBURSEMENT",
+    "INTERNAL_TRANSFER",
+]
+type BankEffect = Literal["PRE_OPENING", "BOOKED", "UNKNOWN"]
+
+
+class BankOwnerMovementInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    movement_date: date
+    direction: BankOwnerDirection
+    amount: BankAmountInput = Field(gt=0, description="Positive EUR decimal string in whole cents.")
+    explanation: NonBlankText
+    evidence: NonBlankText | None = None
+    distinct_bank_versions: dict[UUID, Annotated[int, Field(ge=1, strict=True)]] = Field(
+        default_factory=dict,
+        description=(
+            "For a new or changed economic movement, confirm that all current matching bank "
+            "entries represent separate movements, keyed by entry ID with its reviewed "
+            "classification version."
+        ),
+    )
+
+    @field_validator("movement_date", mode="before")
+    @classmethod
+    def require_movement_date_string(cls, value: object) -> str:
+        return BankOpeningConfirm.require_date_string(value)
+
+    @field_validator("amount", mode="before", json_schema_input_type=str)
+    @classmethod
+    def require_amount_string(cls, value: object) -> str:
+        return BankOpeningConfirm.require_balance_string(value)
+
+
+class BankOwnerMovementCreate(BankOwnerMovementInput):
+    client_submission_id: UUID | None = Field(
+        default=None, description="Stable ID for retries of one manual submission."
+    )
+
+
+class BankDecisionVersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=0, strict=True)
+    reason: NonBlankText
+
+
+class BankOwnerMovementRevise(BankOwnerMovementInput, BankDecisionVersionRequest):
+    pass
+
+
+class BankOwnerMovementRead(BaseModel):
+    id: UUID
+    version: int
+    origin: Literal["MANUAL", "BANK"]
+    status: Literal["ACTIVE", "VOID"]
+    movement_date: date
+    direction: BankOwnerDirection
+    amount: Decimal
+    explanation: str
+    evidence: str | None
+    bank_entry_id: UUID | None
+    bank_effect: BankEffect | None
+
+
+class BankOwnerMovementRevisionRead(BankOwnerMovementRead):
+    action: Literal["CREATE", "REVISE", "VOID", "LINK", "UNLINK"]
+    reason: str
+    actor_id: UUID
+    changed_at: datetime
+
+
+class BankOwnerMovementDetail(BaseModel):
+    current: BankOwnerMovementRead
+    history: list[BankOwnerMovementRevisionRead]
+
+
+class BankOwnerMovementList(BaseModel):
+    year: int | None
+    items: list[BankOwnerMovementRead]
+    contributions: Decimal
+    drawings: Decimal
+
+
+class BankEntryClassify(BankDecisionVersionRequest):
+    classification: BankClassification
+    counterpart_entry_id: UUID | None = None
+    expected_counterpart_version: int | None = Field(default=None, ge=0, strict=True)
+    distinct_manual_versions: dict[UUID, Annotated[int, Field(ge=1, strict=True)]] = Field(
+        default_factory=dict,
+        description=(
+            "For an owner classification, confirm that all current matching manual movements "
+            "are separate from the bank entry, keyed by movement ID with its reviewed version."
+        ),
+    )
+
+
+class BankOwnerHistoryLink(BankDecisionVersionRequest):
+    manual_movement_id: UUID
+    expected_movement_version: int = Field(ge=1, strict=True)
+
+
+class BankOwnerHistoryUnlink(BankDecisionVersionRequest):
+    expected_movement_version: int = Field(ge=1, strict=True)
+
+
+class BankClassificationRevisionRead(BaseModel):
+    version: int
+    classification: BankClassification
+    action: Literal["CLASSIFY", "LINK_MANUAL", "UNLINK_MANUAL"] | None
+    reason: str | None
+    actor_id: UUID | None
+    changed_at: datetime | None
+    manual_movement_id: UUID | None
+    counterpart_entry_id: UUID | None
+    recognized_date: date | None
+    opening_version: int | None
+
+
+class BankTransferCandidateRead(BaseModel):
+    entry: BankEntryRead
+    version: int
+
+
+class BankOriginalObservation(BaseModel):
+    location: BankEvidenceLocation
+    amount: Decimal | None
+    booking_date: date | None
+    value_date: date | None
+    transaction_date: date | None
+    balance_before: Decimal | None
+    balance_after: Decimal | None
+    description: str | None
+    reference: str | None
+
+
+class BankClassificationObservation(BaseModel):
+    original: BankOriginalObservation | None
+    reviewed: BankPostingObservation
+
+
+class BankOwnerHistoryDate(BaseModel):
+    kind: Literal["BOOKING", "VALUE", "TRANSACTION"]
+    date: date
+
+
+class BankOwnerBankCandidateRead(BaseModel):
+    entry_id: UUID
+    classification_version: int
+    movement_date: date = Field(description="Effective date of the existing owner movement.")
+    matched_dates: list[BankOwnerHistoryDate] = Field(
+        description="Bank date semantics that matched the proposed movement date."
+    )
+    direction: BankOwnerDirection
+    amount: Decimal
+    linked_manual_movement_id: UUID | None
+
+
+class BankEntryClassificationRead(BaseModel):
+    entry: BankEntryRead
+    bank_effect: BankEffect
+    current: BankClassificationRevisionRead
+    history: list[BankClassificationRevisionRead]
+    observations: list[BankClassificationObservation]
+    manual_link_dates: list[BankOwnerHistoryDate]
+    manual_candidates: list[BankOwnerMovementRead] = Field(
+        description="Current matching manual movements for an unlinked, unpaired bank entry."
+    )
+    transfer_candidates: list[BankTransferCandidateRead]
+    linked_manual_movement: BankOwnerMovementRead | None
+    transfer_counterpart: BankTransferCandidateRead | None
+
+
+type BankDecisionConflictCode = Literal[
+    "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT",
+    "BANK_OWNER_MOVEMENT_VERSION_CONFLICT",
+    "BANK_OWNER_MOVEMENT_INACTIVE",
+    "BANK_OWNER_SUBMISSION_CONFLICT",
+    "BANK_MANUAL_CANDIDATES_CONFLICT",
+    "BANK_OWNER_BANK_CANDIDATES_CONFLICT",
+    "BANK_MANUAL_HISTORY_MISMATCH",
+    "BANK_MANUAL_HISTORY_LINK_CONFLICT",
+    "BANK_TRANSFER_MISMATCH",
+    "BANK_TRANSFER_LINK_CONFLICT",
+    "BANK_CLASSIFICATION_MISMATCH",
+    "BANK_BOOKING_DATE_REQUIRED",
+]
+
+
+class BankDecisionConflictDetail(BaseModel):
+    code: BankDecisionConflictCode
+    current_version: int
+    current_movement_version: int | None = None
+    current_counterpart_version: int | None = None
+    current_movement_id: UUID | None = None
+    bank_candidates: list[BankOwnerBankCandidateRead] | None = Field(
+        default=None,
+        description="Current bank candidates for BANK_OWNER_BANK_CANDIDATES_CONFLICT.",
+    )
+
+
+class BankDecisionConflictResponse(BaseModel):
+    detail: BankDecisionConflictDetail

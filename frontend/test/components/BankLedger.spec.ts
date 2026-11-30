@@ -68,7 +68,7 @@ function setup(locale = 'en') {
     attachTo: document.body,
     global: {
       plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
-      stubs: { RouterLink: RouterLinkStub },
+      stubs: { RouterLink: RouterLinkStub, BankOwnerMovements: true },
     },
   })
   return wrapper
@@ -417,7 +417,7 @@ describe('Bank ledger opening confirmation', () => {
     expect(view.text()).toContain('EUR 103.75')
     expect(view.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual([
       '2026-01-02', '2026-01-01', '2025-12-31', first.label + ' · ' + first.iban,
-      'Synthetic bank movement', '3.75', '3',
+      'Synthetic bank movement', '3.75', '3', 'Review bank entry',
     ])
 
     await view.get(`#bank-opening-${first.id}`).trigger('click')
