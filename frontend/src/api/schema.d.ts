@@ -2283,6 +2283,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/sources/{source_id}/csv-mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Bank Csv Mapping */
+        get: operations["read_bank_csv_mapping_api_v1_bank_sources__source_id__csv_mapping_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/imports/{import_id}/csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect Bank Csv */
+        get: operations["inspect_bank_csv_api_v1_bank_imports__import_id__csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/imports/{import_id}/csv/suggest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suggest Bank Csv Mapping */
+        post: operations["suggest_bank_csv_mapping_api_v1_bank_imports__import_id__csv_suggest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/imports/{import_id}/csv/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Bank Csv Mapping */
+        post: operations["preview_bank_csv_mapping_api_v1_bank_imports__import_id__csv_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/imports/{import_id}/csv-mapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Confirm Bank Csv Mapping */
+        put: operations["confirm_bank_csv_mapping_api_v1_bank_imports__import_id__csv_mapping_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/imports/{import_id}/original": {
         parameters: {
             query?: never;
@@ -4687,6 +4772,7 @@ export interface components {
             /** Reference */
             reference: string | null;
             camt?: components["schemas"]["BankCamtEntryRead"] | null;
+            csv?: components["schemas"]["BankCsvCandidateRead"] | null;
         };
         /** BankCandidateRevision */
         BankCandidateRevision: {
@@ -4703,6 +4789,208 @@ export interface components {
             balance_after?: components["schemas"]["ReviewAmount"] | null;
             description?: components["schemas"]["ReviewText"] | null;
             reference?: components["schemas"]["ReviewText"] | null;
+        };
+        /** BankCsvCandidateRead */
+        BankCsvCandidateRead: {
+            /** Currency */
+            currency: string | null;
+            /** Direction */
+            direction: ("CREDIT" | "DEBIT") | null;
+            /**
+             * Fields
+             * @description Original cells by normalized header.
+             */
+            fields: {
+                [key: string]: string;
+            };
+        };
+        /** BankCsvColumns */
+        BankCsvColumns: {
+            amount: components["schemas"]["NonBlankText"];
+            currency: components["schemas"]["NonBlankText"];
+            direction?: components["schemas"]["NonBlankText"] | null;
+            booking_date?: components["schemas"]["NonBlankText"] | null;
+            value_date?: components["schemas"]["NonBlankText"] | null;
+            transaction_date?: components["schemas"]["NonBlankText"] | null;
+            balance_before?: components["schemas"]["NonBlankText"] | null;
+            balance_after?: components["schemas"]["NonBlankText"] | null;
+            description?: components["schemas"]["NonBlankText"] | null;
+            reference?: components["schemas"]["NonBlankText"] | null;
+            account_identifier?: components["schemas"]["NonBlankText"] | null;
+        };
+        /** BankCsvConfirmationRead */
+        BankCsvConfirmationRead: {
+            preview: components["schemas"]["BankImportPreviewRead"];
+            saved_mapping: components["schemas"]["BankCsvMappingRead"] | null;
+        };
+        /** BankCsvConfirmationRequest */
+        BankCsvConfirmationRequest: {
+            /** Expected Review Version */
+            expected_review_version: number;
+            mapping: components["schemas"]["BankCsvMapping"];
+            /**
+             * Source Id
+             * @description Omit to retain the reviewed source.
+             */
+            source_id?: string | null;
+            /** @description Omit to retain the reviewed coverage start. */
+            coverage_start?: components["schemas"]["ReviewDate"] | null;
+            /** @description Omit to retain the reviewed coverage end. */
+            coverage_end?: components["schemas"]["ReviewDate"] | null;
+            /**
+             * Save For Source
+             * @default false
+             */
+            save_for_source?: boolean;
+            /** Expected Mapping Version */
+            expected_mapping_version?: number | null;
+        };
+        /** BankCsvConflictResponse */
+        BankCsvConflictResponse: {
+            /** Detail */
+            detail: components["schemas"]["BankImportConflictDetail"] | components["schemas"]["BankCsvMappingConflictDetail"];
+        };
+        /** @enum {string} */
+        BankCsvDateFormat: "YYYY-MM-DD" | "DD-MM-YYYY" | "DD/MM/YYYY" | "MM/DD/YYYY" | "YYYY/MM/DD";
+        /** @enum {string} */
+        BankCsvDelimiter: "," | ";" | "\t" | "|";
+        /** BankCsvErrorDetail */
+        BankCsvErrorDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "BANK_CSV_FORMAT" | "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CSV_MAPPING_INVALID";
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["BankReviewDiagnostic"][];
+        };
+        /** BankCsvErrorResponse */
+        BankCsvErrorResponse: {
+            detail: components["schemas"]["BankCsvErrorDetail"];
+        };
+        /** BankCsvInspectionRead */
+        BankCsvInspectionRead: {
+            /** Review Version */
+            review_version: number;
+            delimiter: components["schemas"]["BankCsvDelimiter"];
+            /** Headers */
+            headers: string[];
+            suggestion: components["schemas"]["BankCsvMapping"] | null;
+            /** Ai Available */
+            ai_available: boolean;
+            /**
+             * Ai Headers
+             * @description Validated column labels eligible for the model.
+             */
+            ai_headers: string[];
+            /** Diagnostics */
+            diagnostics: components["schemas"]["BankReviewDiagnostic"][];
+        };
+        /** BankCsvMapping */
+        BankCsvMapping: {
+            columns: components["schemas"]["BankCsvColumns"];
+            /** @default , */
+            delimiter?: components["schemas"]["BankCsvDelimiter"];
+            /**
+             * Decimal Separator
+             * @default .
+             * @enum {string}
+             */
+            decimal_separator?: "." | ",";
+            /** Grouping Separator */
+            grouping_separator?: ("." | "," | " ") | null;
+            /** @default YYYY-MM-DD */
+            date_format?: components["schemas"]["BankCsvDateFormat"];
+            /** @default AUTO */
+            row_order?: components["schemas"]["BankCsvRowOrder"];
+            /**
+             * Amount Mode
+             * @default SIGNED
+             * @enum {string}
+             */
+            amount_mode?: "SIGNED" | "DIRECTION";
+            /** Credit Values */
+            credit_values?: components["schemas"]["NonBlankText"][];
+            /** Debit Values */
+            debit_values?: components["schemas"]["NonBlankText"][];
+        };
+        /** BankCsvMappingConflictDetail */
+        BankCsvMappingConflictDetail: {
+            /**
+             * Code
+             * @default BANK_CSV_MAPPING_VERSION_CONFLICT
+             * @constant
+             */
+            code?: "BANK_CSV_MAPPING_VERSION_CONFLICT";
+            /** Current Mapping Version */
+            current_mapping_version: number;
+        };
+        /** BankCsvMappingRead */
+        BankCsvMappingRead: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * Version
+             * @description Zero when no mapping has been approved.
+             */
+            version: number;
+            mapping: components["schemas"]["BankCsvMapping"] | null;
+            /** Approved At */
+            approved_at: string | null;
+        };
+        /** BankCsvPreviewRequest */
+        BankCsvPreviewRequest: {
+            /** Expected Review Version */
+            expected_review_version: number;
+            mapping: components["schemas"]["BankCsvMapping"];
+            /**
+             * Source Id
+             * @description Omit to retain the reviewed source.
+             */
+            source_id?: string | null;
+            /** @description Omit to retain the reviewed coverage start. */
+            coverage_start?: components["schemas"]["ReviewDate"] | null;
+            /** @description Omit to retain the reviewed coverage end. */
+            coverage_end?: components["schemas"]["ReviewDate"] | null;
+        };
+        /** @enum {string} */
+        BankCsvRowOrder: "AUTO" | "ASCENDING" | "DESCENDING";
+        /** BankCsvStatementRead */
+        BankCsvStatementRead: {
+            mapping: components["schemas"]["BankCsvMapping"];
+            /** Mapping Confirmed */
+            mapping_confirmed: boolean;
+            /** Mapping Source Id */
+            mapping_source_id: string | null;
+            /** Mapping Version */
+            mapping_version: number | null;
+            /** Resolved Order */
+            resolved_order: ("ASCENDING" | "DESCENDING") | null;
+            /**
+             * Balance Check
+             * @description Verification of reported running balances.
+             * @default UNVERIFIED
+             * @enum {string}
+             */
+            balance_check?: "MATCHED" | "MISMATCH" | "UNVERIFIED";
+        };
+        /** BankCsvSuggestionRead */
+        BankCsvSuggestionRead: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "SUGGESTED" | "UNAVAILABLE" | "FAILED";
+            mapping: components["schemas"]["BankCsvMapping"] | null;
+        };
+        /** BankCsvSuggestionRequest */
+        BankCsvSuggestionRequest: {
+            /** Expected Review Version */
+            expected_review_version: number;
+            delimiter: components["schemas"]["BankCsvDelimiter"];
         };
         /** BankDateObservation */
         BankDateObservation: {
@@ -4820,7 +5108,7 @@ export interface components {
              * Detail
              * @enum {string}
              */
-            detail: "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CAMT_SOURCE_MISMATCH";
+            detail: "BANK_IMPORT_COVERAGE_ORDER" | "BANK_CAMT_SOURCE_MISMATCH" | "BANK_CSV_SOURCE_MISMATCH";
         };
         /** BankImportRevisionRequest */
         BankImportRevisionRequest: {
@@ -5083,6 +5371,7 @@ export interface components {
              */
             extraction_complete?: boolean | null;
             camt?: components["schemas"]["BankCamtStatementRead"] | null;
+            csv?: components["schemas"]["BankCsvStatementRead"] | null;
         };
         /** BankStatementGroupRevision */
         BankStatementGroupRevision: {
@@ -19446,6 +19735,238 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankImportPreviewRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_bank_csv_mapping_api_v1_bank_sources__source_id__csv_mapping_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvMappingRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_bank_csv_api_v1_bank_imports__import_id__csv_get: {
+        parameters: {
+            query?: {
+                delimiter?: components["schemas"]["BankCsvDelimiter"] | null;
+            };
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvInspectionRead"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suggest_bank_csv_mapping_api_v1_bank_imports__import_id__csv_suggest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankCsvSuggestionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvSuggestionRead"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_bank_csv_mapping_api_v1_bank_imports__import_id__csv_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankCsvPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankImportPreviewRead"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_bank_csv_mapping_api_v1_bank_imports__import_id__csv_mapping_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankCsvConfirmationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvConfirmationRead"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankCsvConflictResponse"];
                 };
             };
             /** @description Validation Error */

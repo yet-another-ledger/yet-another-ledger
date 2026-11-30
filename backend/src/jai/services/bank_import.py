@@ -20,6 +20,7 @@ from sqlalchemy.orm import aliased
 from jai.db import set_rls_company
 from jai.models.bank import BankSource
 from jai.models.bank_import import (
+    BankCsvMappingRevision,
     BankImport,
     BankImportFile,
     BankImportRevision,
@@ -27,6 +28,17 @@ from jai.models.bank_import import (
 )
 from jai.schemas.bank_import import (
     BankCandidateRead,
+    BankCsvConfirmationRead,
+    BankCsvConfirmationRequest,
+    BankCsvDelimiter,
+    BankCsvErrorDetail,
+    BankCsvInspectionRead,
+    BankCsvMapping,
+    BankCsvMappingConflictDetail,
+    BankCsvMappingRead,
+    BankCsvPreviewRequest,
+    BankCsvSuggestionRead,
+    BankCsvSuggestionRequest,
     BankImportConflictDetail,
     BankImportFileRead,
     BankImportListRead,
@@ -41,7 +53,7 @@ from jai.schemas.bank_import import (
     BankStatementGroupRead,
     BankStatementGroupRevision,
 )
-from jai.services import bank_camt
+from jai.services import ai, bank_camt, bank_csv
 from jai.services.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -88,6 +100,20 @@ class BankImportCoverageOrder(ValueError):
 
 class BankCamtSourceMismatch(ValueError):
     pass
+
+
+class BankCsvSourceMismatch(ValueError):
+    pass
+
+
+class BankCsvConflict(ValueError):
+    def __init__(self, detail: BankCsvMappingConflictDetail) -> None:
+        self.detail = detail
+
+
+class BankCsvReviewError(ValueError):
+    def __init__(self, detail: BankCsvErrorDetail) -> None:
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -200,6 +226,11 @@ async def _lock_parent(session: AsyncSession, import_id: UUID) -> None:
 async def _lock_review(session: AsyncSession, import_id: UUID, expected_version: int) -> _Record:
     await _lock_parent(session, import_id)
     record = await _record(session, import_id)
+    _require_current_review(record, expected_version)
+    return record
+
+
+def _require_current_review(record: _Record, expected_version: int) -> None:
     revision = record[2]
     code: Literal["BANK_IMPORT_VERSION_CONFLICT", "BANK_IMPORT_NOT_EDITABLE"]
     if revision.version != expected_version:
@@ -207,7 +238,7 @@ async def _lock_review(session: AsyncSession, import_id: UUID, expected_version:
     elif revision.status in {"DISCARDED", "CONFIRMED"}:
         code = "BANK_IMPORT_NOT_EDITABLE"
     else:
-        return record
+        return
     raise BankImportConflict(
         BankImportConflictDetail(
             code=code,
@@ -314,6 +345,7 @@ def _review_evidence(
         if statement.camt is not None and statement.source_id is None:
             issues.append(bank_camt.source_required(statement))
         current = bank_camt.review_balances(statement.model_copy(update={"diagnostics": issues}))
+        current = bank_csv.review_group(current)
         reviewed.append(current.model_copy(update={"completeness": _group_completeness(current)}))
     return active(diagnostics), reviewed
 
@@ -563,7 +595,11 @@ async def get_preview(
         _DIAGNOSTICS.validate_python(record[2].diagnostics),
         await _stored_statements(session, record),
     )
-    return _preview(record, diagnostics, statements)
+    preview = _preview(record, diagnostics, statements)
+    if preview.status in {"READY", "NEEDS_REVIEW"} and any(group.csv for group in statements):
+        status, completeness = _review_state(diagnostics, statements)
+        return preview.model_copy(update={"status": status, "completeness": completeness})
+    return preview
 
 
 async def open_original(
@@ -573,8 +609,12 @@ async def open_original(
     file = await session.scalar(select(BankImportFile).where(BankImportFile.import_id == import_id))
     if file is None:
         raise BankImportNotFound("Bank import not found.")
+    return file.filename, _open_file(file, storage)
+
+
+def _open_file(file: BankImportFile, storage: Storage) -> bytes:
     try:
-        return file.filename, storage.open(file.storage_key)
+        return storage.open(file.storage_key)
     except FileNotFoundError as exc:
         raise BankImportNotFound("Bank statement original not found.") from exc
 
@@ -594,19 +634,11 @@ async def _write_review(
         diagnostics, statements, extracting=operation == "EXTRACTION"
     )
 
-    status: BankImportStatus
-    completeness: BankReviewCompleteness
     if operation == "DISCARD":
-        status = "DISCARDED"
-        completeness = _COMPLETENESS.validate_python(current.completeness)
-    elif (
-        reviewed_statements
-        and not _has_blocker(active_diagnostics)
-        and all(statement.completeness == "COMPLETE" for statement in reviewed_statements)
-    ):
-        status, completeness = "READY", "COMPLETE"
+        status: BankImportStatus = "DISCARDED"
+        completeness: BankReviewCompleteness = _COMPLETENESS.validate_python(current.completeness)
     else:
-        status, completeness = "NEEDS_REVIEW", "INCOMPLETE"
+        status, completeness = _review_state(active_diagnostics, reviewed_statements)
 
     revision = await _append_review(
         session,
@@ -621,6 +653,265 @@ async def _write_review(
         reason=reason,
     )
     return _preview((item, file, revision), active_diagnostics, reviewed_statements)
+
+
+def _review_state(
+    diagnostics: list[BankReviewDiagnostic], statements: list[BankStatementGroupRead]
+) -> tuple[BankImportStatus, BankReviewCompleteness]:
+    if (
+        statements
+        and not _has_blocker(diagnostics)
+        and all(statement.completeness == "COMPLETE" for statement in statements)
+    ):
+        return "READY", "COMPLETE"
+    return "NEEDS_REVIEW", "INCOMPLETE"
+
+
+async def _current_csv_mapping(
+    session: AsyncSession, source_id: UUID
+) -> BankCsvMappingRead:
+    row = await session.scalar(
+        select(BankCsvMappingRevision)
+        .where(BankCsvMappingRevision.source_id == source_id)
+        .order_by(BankCsvMappingRevision.version.desc())
+        .limit(1)
+    )
+    if row is None:
+        return BankCsvMappingRead(source_id=source_id, version=0, mapping=None, approved_at=None)
+    return BankCsvMappingRead(
+        source_id=source_id,
+        version=row.version,
+        mapping=BankCsvMapping.model_validate(row.mapping),
+        approved_at=row.approved_at,
+    )
+
+
+async def read_csv_mapping(
+    session: AsyncSession, company_id: UUID, source_id: UUID
+) -> BankCsvMappingRead:
+    await set_rls_company(session, company_id)
+    await _require_sources(session, {source_id})
+    return await _current_csv_mapping(session, source_id)
+
+
+def _open_csv_original(record: _Record, storage: Storage) -> bytes:
+    file = record[1]
+    if file.format != "CSV":
+        raise BankCsvReviewError(BankCsvErrorDetail(code="BANK_CSV_FORMAT"))
+    return _open_file(file, storage)
+
+
+async def inspect_csv(
+    session: AsyncSession,
+    company_id: UUID,
+    import_id: UUID,
+    delimiter: BankCsvDelimiter | None,
+    storage: Storage,
+) -> BankCsvInspectionRead:
+    await set_rls_company(session, company_id)
+    record = await _record(session, import_id)
+    content = _open_csv_original(record, storage)
+    detected_delimiter, headers, examples, diagnostics = await asyncio.to_thread(
+        bank_csv.inspect_header, content, delimiter, sample_rows=3
+    )
+    suggestion = (
+        None if diagnostics else bank_csv.suggest_mapping(detected_delimiter, headers, examples)
+    )
+    ai_headers = [] if diagnostics else bank_csv.model_headers(headers)
+    return BankCsvInspectionRead(
+        review_version=record[2].version,
+        delimiter=detected_delimiter,
+        headers=headers,
+        suggestion=suggestion,
+        ai_available=bool(ai_headers) and await ai.bank_csv_provider_available(session),
+        ai_headers=ai_headers,
+        diagnostics=diagnostics,
+    )
+
+
+async def suggest_csv_mapping(
+    session: AsyncSession,
+    company_id: UUID,
+    import_id: UUID,
+    body: BankCsvSuggestionRequest,
+    storage: Storage,
+) -> BankCsvSuggestionRead:
+    await set_rls_company(session, company_id)
+    record = await _record(session, import_id)
+    _require_current_review(record, body.expected_review_version)
+    content = _open_csv_original(record, storage)
+    delimiter, headers, _, diagnostics = await asyncio.to_thread(
+        bank_csv.inspect_header, content, body.delimiter
+    )
+    if diagnostics:
+        return BankCsvSuggestionRead(status="FAILED", mapping=None)
+    ai_headers = bank_csv.model_headers(headers)
+    if not ai_headers:
+        return BankCsvSuggestionRead(status="UNAVAILABLE", mapping=None)
+    return await ai.suggest_bank_csv_mapping(session, ai_headers, delimiter)
+
+
+async def _keep_csv_manual_edits(
+    record: _Record,
+    current: BankStatementGroupRead | None,
+    proposed: BankStatementGroupRead,
+    content: bytes,
+) -> BankStatementGroupRead:
+    item, _, revision = record
+    if current is None or current.csv is None or not current.csv.mapping_confirmed:
+        return proposed
+
+    assert proposed.csv is not None
+    same_mapping = proposed.csv.mapping == current.csv.mapping
+    baseline = proposed
+    if not same_mapping:
+        # Reconstruct the raw interpretation even when a previous confirmation
+        # already preserved manual revisions in its snapshot.
+        previous_body = BankCsvPreviewRequest(
+            expected_review_version=revision.version, mapping=current.csv.mapping,
+            source_id=current.source_id,
+        )
+        baseline = await asyncio.to_thread(bank_csv.extract, content, item.id, previous_body, None)
+    manual_fields = {
+        field: getattr(current, field)
+        for field in ("candidates", "opening_balance", "closing_balance")
+        if getattr(current, field) != getattr(baseline, field)
+    }
+    if not manual_fields:
+        return proposed
+    if not same_mapping:
+        discrepancy = bank_csv.issue(
+            "BANK_CSV_REVIEW_REVISED",
+            "The mapping cannot replace manually revised rows or balances.",
+        )
+        return proposed.model_copy(update={
+            "diagnostics": [*proposed.diagnostics, discrepancy],
+            "extraction_complete": False,
+        })
+    return proposed.model_copy(update=manual_fields)
+
+
+async def _prepare_csv(
+    session: AsyncSession, record: _Record, body: BankCsvPreviewRequest, storage: Storage
+) -> BankStatementGroupRead:
+    content = _open_csv_original(record, storage)
+    current = next(iter(await _stored_statements(session, record)), None)
+    if current is not None and current.csv is not None and current.csv.mapping_confirmed:
+        body = body.model_copy(update={
+            field: getattr(current, field)
+            for field in ("source_id", "coverage_start", "coverage_end")
+            if field not in body.model_fields_set
+        })
+    if (
+        body.coverage_start is not None and body.coverage_end is not None
+        and body.coverage_start > body.coverage_end
+    ):
+        raise BankCsvReviewError(BankCsvErrorDetail(code="BANK_IMPORT_COVERAGE_ORDER"))
+    sources = await _require_sources(session, {body.source_id} if body.source_id else set())
+    iban = sources.get(body.source_id) if body.source_id is not None else None
+    parsed = await asyncio.to_thread(bank_csv.extract, content, record[0].id, body, iban)
+    return await _keep_csv_manual_edits(record, current, parsed, content)
+
+
+async def preview_csv(
+    session: AsyncSession,
+    company_id: UUID,
+    import_id: UUID,
+    body: BankCsvPreviewRequest,
+    storage: Storage,
+) -> BankImportPreviewRead:
+    await set_rls_company(session, company_id)
+    record = await _record(session, import_id)
+    _require_current_review(record, body.expected_review_version)
+    parsed = await _prepare_csv(session, record, body, storage)
+    diagnostics, statements = _review_evidence([], [parsed])
+    status, completeness = _review_state(diagnostics, statements)
+    return _preview(record, diagnostics, statements).model_copy(update={
+        "status": status, "completeness": completeness,
+    })
+
+
+async def _csv_approval(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    body: BankCsvConfirmationRequest,
+    source_id: UUID | None,
+) -> BankCsvMappingRead | None:
+    if body.expected_mapping_version is None:
+        return None
+    if source_id is None:
+        raise BankCsvReviewError(BankCsvErrorDetail(
+            code="BANK_CSV_MAPPING_INVALID",
+            diagnostics=[bank_csv.issue("BANK_CSV_SOURCE_REQUIRED", "Select a statement source.")],
+        ))
+    # Serialize the first and subsequent mappings on their immutable source.
+    source = await session.scalar(
+        select(BankSource.id).where(BankSource.id == source_id).with_for_update()
+    )
+    if source is None:
+        raise BankImportNotFound("Bank source not found.")
+    current = await _current_csv_mapping(session, source)
+    if current.version != body.expected_mapping_version:
+        raise BankCsvConflict(BankCsvMappingConflictDetail(current_mapping_version=current.version))
+    if current.mapping == body.mapping:
+        return current
+    if not body.save_for_source:
+        raise BankCsvReviewError(BankCsvErrorDetail(
+            code="BANK_CSV_MAPPING_INVALID",
+            diagnostics=[bank_csv.issue(
+                "BANK_CSV_APPROVED_MAPPING_MISMATCH",
+                "The submitted mapping differs from the saved version.",
+            )],
+        ))
+    row = BankCsvMappingRevision(
+        company_id=company_id,
+        source_id=source,
+        version=current.version + 1,
+        mapping=body.mapping.model_dump(mode="json"),
+        approved_by=actor_id,
+    )
+    session.add(row)
+    await session.flush()
+    return BankCsvMappingRead(
+        source_id=source, version=row.version, mapping=body.mapping, approved_at=row.approved_at
+    )
+
+
+async def confirm_csv_mapping(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    import_id: UUID,
+    body: BankCsvConfirmationRequest,
+    storage: Storage,
+) -> BankCsvConfirmationRead:
+    try:
+        await set_rls_company(session, company_id)
+        record = await _lock_review(session, import_id, body.expected_review_version)
+        statement = await _prepare_csv(session, record, body, storage)
+        issues = bank_csv.confirmation_issues(bank_csv.review_group(statement))
+        if issues:
+            raise BankCsvReviewError(BankCsvErrorDetail(
+                code="BANK_CSV_MAPPING_INVALID", diagnostics=issues
+            ))
+        approval = await _csv_approval(session, company_id, actor_id, body, statement.source_id)
+        assert statement.csv is not None
+        confirmed = statement.csv.model_copy(update={
+            "mapping_confirmed": True,
+            "mapping_source_id": approval.source_id if approval is not None else None,
+            "mapping_version": approval.version if approval is not None else None,
+        })
+        statement = statement.model_copy(update={"csv": confirmed})
+        preview = await _write_review(
+            session, record, "OWNER_REVISION", [], [statement], actor_id=actor_id,
+            reason="Owner confirmed the CSV column mapping.",
+        )
+        await session.commit()
+        return BankCsvConfirmationRead(preview=preview, saved_mapping=approval)
+    except BaseException:
+        await session.rollback()
+        raise
 
 
 async def save_extraction_result(
@@ -713,6 +1004,13 @@ async def revise_import(
         if change.source_id is not None and statement.camt and statement.camt.account_iban:
             if sources[change.source_id] != statement.camt.account_iban:
                 raise BankCamtSourceMismatch
+        if (
+            change.source_id is not None
+            and statement.csv is not None
+            and statement.account_identifier is not None
+            and sources[change.source_id] != statement.account_identifier
+        ):
+            raise BankCsvSourceMismatch
         statements[change.id] = _updated_statement(statement, change)
 
     preview = await _write_review(

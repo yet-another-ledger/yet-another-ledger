@@ -1,4 +1,4 @@
-import { ApiError, downloadBlob, get, http, patch, post } from './http'
+import { ApiError, downloadBlob, get, http, patch, post, put } from './http'
 import type { components } from './schema'
 
 type BankSchemas = components['schemas']
@@ -12,6 +12,14 @@ export type BankStatementGroup = BankSchemas['BankStatementGroupRead']
 export type BankCandidate = BankSchemas['BankCandidateRead']
 export type BankCamtEntry = BankSchemas['BankCamtEntryRead']
 export type BankCamtStatement = BankSchemas['BankCamtStatementRead']
+export type BankCsvMapping = BankSchemas['BankCsvMapping']
+export type BankCsvDelimiter = BankSchemas['BankCsvDelimiter']
+export type BankCsvInspection = BankSchemas['BankCsvInspectionRead']
+export type BankCsvSavedMapping = BankSchemas['BankCsvMappingRead']
+export type BankCsvSuggestion = BankSchemas['BankCsvSuggestionRead']
+export type BankCsvPreviewRequest = BankSchemas['BankCsvPreviewRequest']
+export type BankCsvConfirmation = BankSchemas['BankCsvConfirmationRead']
+export type BankCsvConfirmationRequest = BankSchemas['BankCsvConfirmationRequest']
 export type BankDateObservation = BankSchemas['BankDateObservation']
 export type BankEvidenceLocation = BankSchemas['BankEvidenceLocation']
 export type BankReviewDiagnostic = BankSchemas['BankReviewDiagnostic']
@@ -45,6 +53,52 @@ function importPath(id: string): string {
   return `${importsPath}/${encodeURIComponent(id)}`
 }
 
+export function inspectBankCsv(id: string, delimiter?: BankCsvDelimiter): Promise<BankCsvInspection> {
+  const query = delimiter === undefined ? '' : `?${new URLSearchParams({ delimiter })}`
+  return get(`${importPath(id)}/csv${query}`)
+}
+
+export function readBankCsvMapping(sourceId: string): Promise<BankCsvSavedMapping> {
+  return get(`/api/v1/bank/sources/${encodeURIComponent(sourceId)}/csv-mapping`)
+}
+
+export function suggestBankCsvMapping(id: string, body: BankSchemas['BankCsvSuggestionRequest']): Promise<BankCsvSuggestion> {
+  return post(`${importPath(id)}/csv/suggest`, body)
+}
+
+export function previewBankCsvMapping(id: string, body: BankCsvPreviewRequest): Promise<BankImportPreview> {
+  return post(`${importPath(id)}/csv/preview`, body)
+}
+
+export function confirmBankCsvMapping(id: string, body: BankCsvConfirmationRequest): Promise<BankCsvConfirmation> {
+  return put(`${importPath(id)}/csv-mapping`, body)
+}
+
+export function readBankCsvError(error: unknown): BankSchemas['BankCsvErrorDetail'] | null {
+  if (!(error instanceof ApiError) || error.status !== 400) return null
+  const detail = responseDetail(error.detail)
+  if (!detail || !('code' in detail)) return null
+  if (detail.code !== 'BANK_CSV_FORMAT' && detail.code !== 'BANK_IMPORT_COVERAGE_ORDER' &&
+    detail.code !== 'BANK_CSV_MAPPING_INVALID') return null
+  return { code: detail.code, diagnostics: 'diagnostics' in detail && Array.isArray(detail.diagnostics)
+    ? detail.diagnostics : [] }
+}
+
+export function readBankCsvMappingConflict(error: unknown): number | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail = responseDetail(error.detail)
+  if (!detail || !('code' in detail) || detail.code !== 'BANK_CSV_MAPPING_VERSION_CONFLICT' ||
+    !('current_mapping_version' in detail) || typeof detail.current_mapping_version !== 'number') return null
+  const version = detail.current_mapping_version
+  return Number.isSafeInteger(version) && version >= 0 ? version : null
+}
+
+function responseDetail(body: unknown): object | null {
+  if (!body || typeof body !== 'object' || !('detail' in body)) return null
+  const detail = body.detail
+  return detail && typeof detail === 'object' ? detail : null
+}
+
 export function readBankImport(id: string): Promise<BankImportPreview> {
   return get(`${importPath(id)}/preview`)
 }
@@ -70,10 +124,8 @@ const importStatuses: readonly BankImportStatus[] = [
 
 export function readBankImportConflict(error: unknown): BankImportConflict | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null
-  const body = error.detail
-  if (!body || typeof body !== 'object' || !('detail' in body)) return null
-  const detail = body.detail
-  if (!detail || typeof detail !== 'object' || !('code' in detail)) return null
+  const detail = responseDetail(error.detail)
+  if (!detail || !('code' in detail)) return null
   if (detail.code !== 'BANK_IMPORT_VERSION_CONFLICT' && detail.code !== 'BANK_IMPORT_NOT_EDITABLE') return null
   if (!('current_review_version' in detail) || typeof detail.current_review_version !== 'number' ||
     !Number.isSafeInteger(detail.current_review_version) || detail.current_review_version < 1 ||

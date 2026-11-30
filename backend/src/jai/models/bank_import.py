@@ -12,6 +12,29 @@ from sqlalchemy.orm import Mapped, mapped_column
 from jai.db import Base
 
 
+class BankCsvMappingRevision(Base):
+    """An owner-approved CSV interpretation for one bank source."""
+
+    __tablename__ = "bank_csv_mapping_revision"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "source_id"],
+            ["bank_source.company_id", "bank_source.id"],
+            name="fk_bank_csv_mapping_source",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    source_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    mapping: Mapped[dict[str, object]] = mapped_column(JSONB)
+    approved_by: Mapped[UUID]
+    approved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
 class BankImport(Base):
     __tablename__ = "bank_import"
     __table_args__ = (

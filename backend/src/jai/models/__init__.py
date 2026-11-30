@@ -4,6 +4,7 @@ from jai.models.agent_operation import AgentOperation  # noqa: F401
 from jai.models.agent_token import AgentToken  # noqa: F401
 from jai.models.bank import BankOpening, BankOpeningRevision, BankSource  # noqa: F401
 from jai.models.bank_import import (  # noqa: F401
+    BankCsvMappingRevision,
     BankImport,
     BankImportFile,
     BankImportRevision,

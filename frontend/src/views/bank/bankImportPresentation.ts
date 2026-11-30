@@ -68,5 +68,6 @@ export function bankImportErrorKey(error: unknown): string | undefined {
     case 'BANK_IMPORT_FORMAT': return 'bankImport.unsupportedFormat'
     case 'BANK_IMPORT_COVERAGE_ORDER': return 'bankImport.coverageOrder'
     case 'BANK_CAMT_SOURCE_MISMATCH': return 'bankImport.camt.sourceMismatch'
+    case 'BANK_CSV_SOURCE_MISMATCH': return 'bankImport.csv.sourceMismatch'
   }
 }

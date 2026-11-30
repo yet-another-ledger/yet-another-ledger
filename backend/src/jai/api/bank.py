@@ -24,6 +24,16 @@ from jai.schemas.bank import (
     BankSourceRead,
 )
 from jai.schemas.bank_import import (
+    BankCsvConfirmationRead,
+    BankCsvConfirmationRequest,
+    BankCsvConflictResponse,
+    BankCsvDelimiter,
+    BankCsvErrorResponse,
+    BankCsvInspectionRead,
+    BankCsvMappingRead,
+    BankCsvPreviewRequest,
+    BankCsvSuggestionRead,
+    BankCsvSuggestionRequest,
     BankImportConflictResponse,
     BankImportListRead,
     BankImportPreviewRead,
@@ -121,16 +131,23 @@ def _raise_import_error(
     | bank_import.BankImportUploadRejected
     | bank_import.BankImportConflict
     | bank_import.BankImportCoverageOrder
-    | bank_import.BankCamtSourceMismatch,
+    | bank_import.BankCamtSourceMismatch
+    | bank_import.BankCsvSourceMismatch
+    | bank_import.BankCsvConflict
+    | bank_import.BankCsvReviewError,
 ) -> NoReturn:
     if isinstance(exc, bank_import.BankImportNotFound):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, bank_import.BankImportUploadRejected):
         raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
-    if isinstance(exc, bank_import.BankImportConflict):
+    if isinstance(exc, (bank_import.BankImportConflict, bank_import.BankCsvConflict)):
         raise HTTPException(status_code=409, detail=exc.detail.model_dump()) from exc
+    if isinstance(exc, bank_import.BankCsvReviewError):
+        raise HTTPException(status_code=400, detail=exc.detail.model_dump(mode="json")) from exc
     if isinstance(exc, bank_import.BankCamtSourceMismatch):
         raise HTTPException(status_code=400, detail="BANK_CAMT_SOURCE_MISMATCH") from exc
+    if isinstance(exc, bank_import.BankCsvSourceMismatch):
+        raise HTTPException(status_code=400, detail="BANK_CSV_SOURCE_MISMATCH") from exc
     raise HTTPException(status_code=400, detail="BANK_IMPORT_COVERAGE_ORDER") from exc
 
 
@@ -180,6 +197,107 @@ async def preview_bank_import(
     try:
         return await bank_import.get_preview(session, _company(user), import_id)
     except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+
+
+@router.get("/sources/{source_id}/csv-mapping", response_model=BankCsvMappingRead)
+async def read_bank_csv_mapping(
+    source_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankCsvMappingRead:
+    try:
+        return await bank_import.read_csv_mapping(session, _company(user), source_id)
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+
+
+@router.get(
+    "/imports/{import_id}/csv",
+    response_model=BankCsvInspectionRead,
+    responses={400: {"model": BankCsvErrorResponse}},
+)
+async def inspect_bank_csv(
+    import_id: UUID,
+    delimiter: BankCsvDelimiter | None = None,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankCsvInspectionRead:
+    try:
+        return await bank_import.inspect_csv(
+            session, _company(user), import_id, delimiter, get_storage()
+        )
+    except (bank_import.BankImportNotFound, bank_import.BankCsvReviewError) as exc:
+        _raise_import_error(exc)
+
+
+@router.post(
+    "/imports/{import_id}/csv/suggest",
+    response_model=BankCsvSuggestionRead,
+    responses={400: {"model": BankCsvErrorResponse}, 409: {"model": BankCsvConflictResponse}},
+)
+async def suggest_bank_csv_mapping(
+    import_id: UUID,
+    body: BankCsvSuggestionRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankCsvSuggestionRead:
+    try:
+        return await bank_import.suggest_csv_mapping(
+            session, _company(user), import_id, body, get_storage()
+        )
+    except (
+        bank_import.BankImportNotFound,
+        bank_import.BankImportConflict,
+        bank_import.BankCsvReviewError,
+    ) as exc:
+        _raise_import_error(exc)
+
+
+@router.post(
+    "/imports/{import_id}/csv/preview",
+    response_model=BankImportPreviewRead,
+    responses={400: {"model": BankCsvErrorResponse}, 409: {"model": BankCsvConflictResponse}},
+)
+async def preview_bank_csv_mapping(
+    import_id: UUID,
+    body: BankCsvPreviewRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankImportPreviewRead:
+    try:
+        return await bank_import.preview_csv(
+            session, _company(user), import_id, body, get_storage()
+        )
+    except (
+        bank_import.BankImportNotFound,
+        bank_import.BankImportConflict,
+        bank_import.BankCsvReviewError,
+    ) as exc:
+        _raise_import_error(exc)
+
+
+@router.put(
+    "/imports/{import_id}/csv-mapping",
+    response_model=BankCsvConfirmationRead,
+    responses={400: {"model": BankCsvErrorResponse}, 409: {"model": BankCsvConflictResponse}},
+)
+async def confirm_bank_csv_mapping(
+    import_id: UUID,
+    body: BankCsvConfirmationRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankCsvConfirmationRead:
+    try:
+        return await bank_import.confirm_csv_mapping(
+            session, _company(user), user.id, import_id, body, get_storage()
+        )
+    except (
+        bank_import.BankImportNotFound,
+        bank_import.BankImportConflict,
+        bank_import.BankCsvConflict,
+        bank_import.BankCsvReviewError,
+    ) as exc:
         _raise_import_error(exc)
 
 
@@ -239,6 +357,7 @@ async def revise_bank_import(
         bank_import.BankImportConflict,
         bank_import.BankImportCoverageOrder,
         bank_import.BankCamtSourceMismatch,
+        bank_import.BankCsvSourceMismatch,
     ) as exc:
         _raise_import_error(exc)
 

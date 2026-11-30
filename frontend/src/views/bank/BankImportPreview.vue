@@ -9,14 +9,13 @@ import {
   readBankImportConflict,
   reviseBankImport,
   type BankCandidate,
+  type BankCsvConfirmation,
   type BankImportPreview,
   type BankStatementGroup,
 } from '../../api/bank'
 import { useTheme } from '../../composables/useTheme'
-import BankCamtBalanceEvidence from './BankCamtBalanceEvidence.vue'
-import BankCamtEntryEvidence from './BankCamtEntryEvidence.vue'
-import BankImportDateObservations from './BankImportDateObservations.vue'
-import BankImportDiagnostics from './BankImportDiagnostics.vue'
+import BankCsvMappingEditor from './BankCsvMappingEditor.vue'
+import BankImportReviewResults from './BankImportReviewResults.vue'
 import { bankImportErrorKey, statusTag, useBankImportPresentation } from './bankImportPresentation'
 import {
   candidateFields,
@@ -45,13 +44,13 @@ const actionError = ref('')
 const downloadError = ref('')
 const notice = ref('')
 const conflict = ref<ReturnType<typeof readBankImportConflict>>(null)
-const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
+const csvOpen = ref(false)
 
 const editable = computed(() => {
   const status = preview.value?.status
   return status === 'PENDING_EXTRACTION' || status === 'NEEDS_REVIEW' || status === 'READY'
 })
-const editsEnabled = computed(() => editable.value && !loading.value && !action.value && !loadError.value && !conflict.value)
+const editsEnabled = computed(() => editable.value && !loading.value && !action.value && !loadError.value && !conflict.value && !csvOpen.value)
 const request = computed(() =>
   draft.value && preview.value ? revisionRequest(draft.value, preview.value.review_version) : null,
 )
@@ -162,6 +161,23 @@ async function mutate(kind: 'revise' | 'discard', body?: NonNullable<typeof requ
   }
 }
 
+function openCsvEditor() {
+  if (!editsEnabled.value || draft.value || discardOpen.value) return
+  notice.value = ''
+  csvOpen.value = true
+}
+
+function closeCsvEditor() {
+  csvOpen.value = false
+  void nextTick(() => document.getElementById('bank-import-open-csv')?.focus())
+}
+
+function mappingConfirmed(result: BankCsvConfirmation) {
+  preview.value = result.preview
+  closeCsvEditor()
+  notice.value = 'bankImport.csv.savedReview'
+}
+
 async function download() {
   if (!preview.value || downloading.value) return
   downloadError.value = ''
@@ -215,7 +231,17 @@ onMounted(load)
             {{ t('bankImport.downloadOriginal') }}
           </n-button>
           <n-button
-            v-if="editable && !discardOpen"
+            v-if="preview.file.format === 'CSV' && editable && !csvOpen"
+            id="bank-import-open-csv"
+            :type="preview.statements.length ? 'default' : 'primary'"
+            :disabled="!editsEnabled || !!draft || discardOpen"
+            @click="openCsvEditor"
+          >
+            {{ t(preview.statements.some(group => group.csv?.mapping_confirmed)
+              ? 'bankImport.csv.editMapping' : 'bankImport.csv.openMapping') }}
+          </n-button>
+          <n-button
+            v-if="editable && !discardOpen && !csvOpen"
             id="bank-import-discard"
             :disabled="!editsEnabled || !!draft"
             @click="discardOpen = true"
@@ -332,127 +358,41 @@ onMounted(load)
         </form>
       </n-card>
 
-      <BankImportDiagnostics :diagnostics="preview.diagnostics" :evidence-location="evidenceLocation" />
-      <p v-if="!preview.statements.length">
-        {{ t(preview.file.format === 'CAMT' && preview.status !== 'PENDING_EXTRACTION' && preview.diagnostics.length
-          ? 'bankImport.camt.noStatements' : 'bankImport.noStatements') }}
-      </p>
-      <n-card
-        v-for="(statement, index) in preview.statements"
-        :key="statement.id"
-        :data-statement-id="statement.id"
-        size="small"
+      <BankCsvMappingEditor
+        v-if="csvOpen"
+        :snapshot="preview"
+        :editable="editable"
+        :source-options="sourceOptions"
+        :sources-loading="sourcesLoading"
+        :sources-failed="sourcesFailed"
+        :evidence-location="evidenceLocation"
+        @retry-sources="loadSources"
+        @close="closeCsvEditor"
+        @refresh="preview = $event"
+        @confirmed="mappingConfirmed"
       >
-        <template #header>
-          <h2 class="import-statement-title">
-            {{ (statement.camt && statement.account_identifier) || t('bankImport.statement', { number: index + 1 }) }}
-          </h2>
+        <template #preview="{ result }">
+          <BankImportReviewResults
+            :preview="result"
+            :source-name="sourceName"
+            :evidence-location="evidenceLocation"
+            :show-value="showValue"
+          />
         </template>
-        <dl class="import-facts">
-          <div v-for="key in statementFields" :key="key">
-            <dt>{{ t(`bankImport.field.${key}`) }}</dt>
-            <dd>{{ key === 'source_id' ? sourceName(statement[key]) : showValue(statement[key]) }}</dd>
-          </div>
-          <div v-if="!statement.camt || !statement.account_identifier">
-            <dt>{{ t('bankImport.accountIdentifier') }}</dt><dd>{{ showValue(statement.account_identifier) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('bankImport.currency') }}</dt><dd>{{ showValue(statement.currency) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('bankImport.completenessLabel') }}</dt>
-            <dd>{{ t(`bankImport.completeness.${statement.completeness}`) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('bankImport.originalLocation') }}</dt>
-            <dd>{{ evidenceLocation(statement.source_location) }}</dd>
-          </div>
-          <template v-if="statement.camt">
-            <div>
-              <dt>{{ t('bankImport.camt.version') }}</dt><dd>{{ statement.camt.version }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('bankImport.camt.statementReference') }}</dt>
-              <dd>{{ statement.camt.statement_reference ?? t('bankImport.camt.notReported') }}</dd>
-            </div>
-            <div>
-              <dt>{{ t(statement.extraction_complete === false ? 'bankImport.camt.partialMovement' : 'bankImport.camt.bookedMovement') }}</dt>
-              <dd>{{ showValue(statement.camt.booked_movement) }}</dd>
-            </div>
-            <div>
-              <dt>{{ t('bankImport.camt.balanceCheckLabel') }}</dt>
-              <dd>{{ t(`bankImport.camt.balanceCheck.${statement.camt.balance_check}`) }}</dd>
-            </div>
-          </template>
-        </dl>
-        <n-button v-if="editable" size="small" :disabled="!editsEnabled || !!draft || discardOpen" @click="edit(statement)">
-          {{ t('bankImport.editStatement') }}
-        </n-button>
-        <BankImportDiagnostics :diagnostics="statement.diagnostics" :evidence-location="evidenceLocation" />
-        <BankCamtBalanceEvidence
-          v-if="statement.camt"
-          :statement="statement.camt"
-          :evidence-location="evidenceLocation"
-        />
-        <h3>{{ t(statement.camt ? 'bankImport.camt.bookedEntries' : 'bankImport.candidates') }}</h3>
-        <p v-if="!statement.candidates.length">
-          {{ statement.camt
-            ? t(statement.extraction_complete ? 'bankImport.camt.noBookedEntries' : 'bankImport.camt.noExtractedEntries')
-            : t('bankImport.noCandidates') }}
-        </p>
-        <div v-else class="import-list">
-          <details
-            v-for="candidate in statement.candidates"
-            :key="candidate.id"
-            class="import-candidate"
-            :data-candidate-id="candidate.id"
-          >
-            <summary>
-              {{ candidate.camt ? showValue(candidate.booking_date) : evidenceLocation(candidate.source_location) }} ·
-              {{ showValue(candidate.amount) }}
-              <span v-if="candidate.camt?.currency && candidate.amount !== null">{{ candidate.camt.currency }}</span>
-            </summary>
-            <dl class="import-facts">
-              <div v-for="key in candidate.camt ? camtCandidateFields : candidateFields" :key="key" :data-field="key">
-                <dt>{{ t(`bankImport.field.${key}`) }}</dt>
-                <dd>{{ showValue(candidate[key]) }}</dd>
-              </div>
-              <div v-if="candidate.camt">
-                <dt>{{ t('bankImport.originalLocation') }}</dt>
-                <dd>{{ evidenceLocation(candidate.source_location) }}</dd>
-              </div>
-            </dl>
-            <BankImportDateObservations
-              :observations="candidate.date_observations"
-              :evidence-location="evidenceLocation"
-              :show-value="showValue"
-            />
-            <BankCamtEntryEvidence
-              v-if="candidate.camt"
-              :entry="candidate.camt"
-              :evidence-location="evidenceLocation"
-              :show-value="showValue"
-            />
-            <n-button
-              v-if="editable"
-              size="small"
-              :disabled="!editsEnabled || !!draft || discardOpen"
-              @click="edit(statement, candidate)"
-            >
-              {{ t('bankImport.editCandidate') }}
-            </n-button>
-          </details>
-        </div>
-      </n-card>
+      </BankCsvMappingEditor>
+
+      <BankImportReviewResults
+        v-if="!csvOpen"
+        :preview="preview"
+        :source-name="sourceName"
+        :evidence-location="evidenceLocation"
+        :show-value="showValue"
+        :show-revision="editable"
+        :revision-disabled="!editsEnabled || !!draft || discardOpen"
+        @edit="edit"
+      />
     </template>
   </div>
 </template>
 
 <style scoped src="./bankImport.css"></style>
-<style scoped>
-.import-statement-title {
-  font: inherit;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-</style>

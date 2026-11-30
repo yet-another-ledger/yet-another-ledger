@@ -271,6 +271,97 @@ class BankReviewDiagnostic(BaseModel):
     missing_field: BankMissingReviewField | None = None
 
 
+type BankCsvDelimiter = Literal[",", ";", "\t", "|"]
+type BankCsvDateFormat = Literal[
+    "YYYY-MM-DD", "DD-MM-YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY/MM/DD"
+]
+type BankCsvRowOrder = Literal["AUTO", "ASCENDING", "DESCENDING"]
+
+
+class BankCsvColumns(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: NonBlankText
+    currency: NonBlankText
+    direction: NonBlankText | None = None
+    booking_date: NonBlankText | None = None
+    value_date: NonBlankText | None = None
+    transaction_date: NonBlankText | None = None
+    balance_before: NonBlankText | None = None
+    balance_after: NonBlankText | None = None
+    description: NonBlankText | None = None
+    reference: NonBlankText | None = None
+    account_identifier: NonBlankText | None = None
+
+    @model_validator(mode="after")
+    def require_unambiguous_fields(self) -> Self:
+        dates = [self.booking_date, self.value_date, self.transaction_date]
+        if not any(dates):
+            raise ValueError("Map at least one date column and confirm its meaning.")
+        if self.account_identifier is not None:
+            account_label = re.sub(r"[^a-z]", "", self.account_identifier.casefold())
+            if any(
+                label in account_label
+                for label in ("counterparty", "tegenrekening", "payer", "payee", "beneficiary")
+            ):
+                raise ValueError("Select a statement account column.")
+        other = [
+            value
+            for name, value in self.model_dump(exclude_none=True).items()
+            if name not in {"booking_date", "value_date", "transaction_date"}
+        ]
+        if len(set(other)) != len(other) or set(other).intersection(dates):
+            raise ValueError("Map each non-date column to one meaning.")
+        return self
+
+
+class BankCsvMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    columns: BankCsvColumns
+    delimiter: BankCsvDelimiter = ","
+    decimal_separator: Literal[".", ","] = "."
+    grouping_separator: Literal[".", ",", " "] | None = None
+    date_format: BankCsvDateFormat = "YYYY-MM-DD"
+    row_order: BankCsvRowOrder = "AUTO"
+    amount_mode: Literal["SIGNED", "DIRECTION"] = "SIGNED"
+    credit_values: list[NonBlankText] = Field(
+        default_factory=lambda: ["CREDIT", "CRDT"], min_length=1, max_length=20
+    )
+    debit_values: list[NonBlankText] = Field(
+        default_factory=lambda: ["DEBIT", "DBIT"], min_length=1, max_length=20
+    )
+
+    @model_validator(mode="after")
+    def require_consistent_conventions(self) -> Self:
+        if self.decimal_separator == self.grouping_separator:
+            raise ValueError("Decimal and grouping separators must differ.")
+        if self.amount_mode == "DIRECTION" and self.columns.direction is None:
+            raise ValueError("Map a direction column for unsigned amounts.")
+        if {value.casefold() for value in self.credit_values}.intersection(
+            value.casefold() for value in self.debit_values
+        ):
+            raise ValueError("Credit and debit values must differ.")
+        return self
+
+
+class BankCsvCandidateRead(BaseModel):
+    currency: str | None
+    direction: Literal["CREDIT", "DEBIT"] | None
+    fields: dict[str, str] = Field(description="Original cells by normalized header.")
+
+
+class BankCsvStatementRead(BaseModel):
+    mapping: BankCsvMapping
+    mapping_confirmed: bool
+    mapping_source_id: UUID | None
+    mapping_version: int | None
+    resolved_order: Literal["ASCENDING", "DESCENDING"] | None
+    balance_check: Literal["MATCHED", "MISMATCH", "UNVERIFIED"] = Field(
+        default="UNVERIFIED", description="Verification of reported running balances."
+    )
+
+
 class BankCandidateRead(BaseModel):
     id: UUID
     source_location: BankEvidenceLocation
@@ -284,6 +375,7 @@ class BankCandidateRead(BaseModel):
     description: str | None
     reference: str | None
     camt: BankCamtEntryRead | None = None
+    csv: BankCsvCandidateRead | None = None
 
 
 class BankStatementGroupRead(BaseModel):
@@ -304,6 +396,7 @@ class BankStatementGroupRead(BaseModel):
         description="All original material was extracted, even if review values are missing.",
     )
     camt: BankCamtStatementRead | None = None
+    csv: BankCsvStatementRead | None = None
 
 
 class BankImportFileRead(BaseModel):
@@ -385,6 +478,65 @@ class BankImportVersionRequest(BaseModel):
     expected_review_version: int = Field(ge=1, strict=True)
 
 
+class BankCsvMappingRead(BaseModel):
+    source_id: UUID
+    version: int = Field(ge=0, description="Zero when no mapping has been approved.")
+    mapping: BankCsvMapping | None
+    approved_at: datetime | None
+
+
+class BankCsvInspectionRead(BaseModel):
+    review_version: int
+    delimiter: BankCsvDelimiter
+    headers: list[str]
+    suggestion: BankCsvMapping | None
+    ai_available: bool
+    ai_headers: list[str] = Field(description="Validated column labels eligible for the model.")
+    diagnostics: list[BankReviewDiagnostic]
+
+
+class BankCsvSuggestionRequest(BankImportVersionRequest):
+    delimiter: BankCsvDelimiter
+
+
+class BankCsvSuggestionRead(BaseModel):
+    status: Literal["SUGGESTED", "UNAVAILABLE", "FAILED"]
+    mapping: BankCsvMapping | None
+
+
+class BankCsvPreviewRequest(BankImportVersionRequest):
+    mapping: BankCsvMapping
+    source_id: UUID | None = Field(default=None, description="Omit to retain the reviewed source.")
+    coverage_start: ReviewDate | None = Field(
+        default=None, description="Omit to retain the reviewed coverage start."
+    )
+    coverage_end: ReviewDate | None = Field(
+        default=None, description="Omit to retain the reviewed coverage end."
+    )
+
+
+class BankCsvConfirmationRequest(BankCsvPreviewRequest):
+    save_for_source: bool = False
+    expected_mapping_version: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def require_version_for_save(self) -> Self:
+        if self.save_for_source and self.expected_mapping_version is None:
+            raise ValueError("Supply the expected source mapping version.")
+        if (
+            self.expected_mapping_version is not None
+            and "source_id" in self.model_fields_set
+            and self.source_id is None
+        ):
+            raise ValueError("Select a source when checking its mapping version.")
+        return self
+
+
+class BankCsvConfirmationRead(BaseModel):
+    preview: BankImportPreviewRead
+    saved_mapping: BankCsvMappingRead | None
+
+
 class BankImportRevisionRequest(BankImportVersionRequest):
     reason: NonBlankText
     statements: list[BankStatementGroupRevision] = Field(min_length=1)
@@ -406,9 +558,29 @@ class BankImportConflictResponse(BaseModel):
     detail: BankImportConflictDetail
 
 
+class BankCsvMappingConflictDetail(BaseModel):
+    code: Literal["BANK_CSV_MAPPING_VERSION_CONFLICT"] = "BANK_CSV_MAPPING_VERSION_CONFLICT"
+    current_mapping_version: int
+
+
+class BankCsvConflictResponse(BaseModel):
+    detail: BankImportConflictDetail | BankCsvMappingConflictDetail
+
+
+class BankCsvErrorDetail(BaseModel):
+    code: Literal["BANK_CSV_FORMAT", "BANK_IMPORT_COVERAGE_ORDER", "BANK_CSV_MAPPING_INVALID"]
+    diagnostics: list[BankReviewDiagnostic] = Field(default_factory=list)
+
+
+class BankCsvErrorResponse(BaseModel):
+    detail: BankCsvErrorDetail
+
+
 class BankImportUploadError(BaseModel):
     detail: Literal["BANK_IMPORT_EMPTY_FILE", "BANK_IMPORT_FILE_TOO_LARGE", "BANK_IMPORT_FORMAT"]
 
 
 class BankImportRevisionError(BaseModel):
-    detail: Literal["BANK_IMPORT_COVERAGE_ORDER", "BANK_CAMT_SOURCE_MISMATCH"]
+    detail: Literal[
+        "BANK_IMPORT_COVERAGE_ORDER", "BANK_CAMT_SOURCE_MISMATCH", "BANK_CSV_SOURCE_MISMATCH"
+    ]

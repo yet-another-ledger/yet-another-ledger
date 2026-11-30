@@ -10,7 +10,7 @@ const { t, te } = useI18n()
 
 function message(diagnostic: BankReviewDiagnostic): string {
   const key = `bankImport.diagnostic.${diagnostic.code}`
-  if (diagnostic.code === 'BANK_CAMT_MISSING_FIELD') {
+  if (['BANK_CAMT_MISSING_FIELD', 'BANK_CSV_COVERAGE_REQUIRED', 'BANK_CSV_BOUNDARY_REQUIRED'].includes(diagnostic.code)) {
     return diagnostic.missing_field
       ? t(key, { field: t(`bankImport.field.${diagnostic.missing_field.field}`) })
       : diagnostic.message
