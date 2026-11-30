@@ -250,6 +250,7 @@ async def _get(client: AsyncClient, path: str) -> dict:
 
 async def _approve_csv(
     client: AsyncClient, path: str, source_id: str, *, has_reference: bool = False,
+    period: tuple[str, str] = YEAR,
 ) -> dict:
     preview = await _get(client, f"{path}/preview")
     response = await client.put(
@@ -257,8 +258,8 @@ async def _approve_csv(
         json={
             "expected_review_version": preview["review_version"],
             "source_id": source_id,
-            "coverage_start": YEAR[0],
-            "coverage_end": YEAR[1],
+            "coverage_start": period[0],
+            "coverage_end": period[1],
             "mapping": {
                 "columns": {
                     "booking_date": "Booked",
@@ -348,6 +349,7 @@ async def test_two_accounts_block_and_retry_whole_file(
         "205.00",
         "200.00",
     )
+    assert issue["account_opened_on"] is None
     denied = await _confirm(db_client, path, plan["review_version"])
     assert denied.status_code == 409
     assert denied.json()["detail"]["code"] == "BANK_IMPORT_POSTING_BLOCKED"
@@ -388,6 +390,125 @@ async def test_two_accounts_block_and_retry_whole_file(
     )
     assert discard.status_code == 409 and discard.json()["detail"]["status"] == "CONFIRMED"
     assert (await _get(db_client, ENTRIES)) == ledger
+
+
+@pytest.mark.parametrize("camt_version", ("02", "08"))
+async def test_actual_account_opening_blocks_entire_camt_until_corrected(
+    db_client: AsyncClient, statement_storage, admin_session_maker, camt_version: str,
+) -> None:
+    await _authenticate(db_client)
+    alpha = (await _register_source(db_client, {"label": ALPHA, "iban": ALPHA}))["id"]
+    bravo = await _source(db_client, BRAVO, 200)
+    opening = {"opening_date": JAN[0], "account_opened_on": JAN[0], "balance": "100.00"}
+    response = await db_client.post(_confirm_path(alpha), json={"expected_version": 0, **opening})
+    assert response.status_code == 200, response.text
+    assert response.json()["opening"]["account_opened_on"] == JAN[0]
+
+    earlier = ("2025-01-01", "2025-12-31")
+    row = Movement("historic", "2025-06-16", "2025-06-16", "2025-06-16", 100, 0, "Deposit")
+    original = _camt(
+        Statement("Earlier A", ALPHA, earlier, 0, (row,)),
+        Statement("January B", BRAVO, JAN, 200, (BRAVO_ROW,)),
+        version=camt_version,
+    )
+    path = await _new_import(db_client, "xml", original)
+    plan = await _plan(db_client, path)
+    groups = {group["source_id"]: group for group in plan["groups"]}
+    assert plan["state"] == groups[alpha]["state"] == "BLOCKED"
+    assert groups[bravo]["state"] == "VERIFIED"
+    (issue,) = groups[alpha]["issues"]
+    assert (issue["code"], issue["account_opened_on"]) == (
+        "ACCOUNT_OPENING_DATE_CONFLICT", JAN[0],
+    )
+    assert issue["expected_balance"] is issue["reported_balance"] is None
+
+    version = plan["review_version"]
+    denied = await _confirm(db_client, path, version)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["detail"] == {
+        "code": "BANK_IMPORT_POSTING_BLOCKED", "current_review_version": version, "plan": plan,
+    }
+    assert await _counts(admin_session_maker) == (0, 0, 0, 0, 0)
+    assert (await _get(db_client, ENTRIES))["entries"] == []
+    retained = await db_client.get(f"{path}/original")
+    assert retained.status_code == 200 and retained.content == original
+
+    corrected = await db_client.post(
+        _confirm_path(alpha),
+        json={
+            **opening, "expected_version": 1, "account_opened_on": earlier[0],
+            "reason": "Checked the original account opening record.",
+        },
+    )
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["opening"]["account_opened_on"] == earlier[0]
+    ready = await _plan(db_client, path)
+    assert ready["state"] == "READY" and ready["review_version"] == version
+    assert all(group["state"] == "VERIFIED" for group in ready["groups"])
+    result = await _ready(db_client, path)
+    assert (result["new_entries"], result["linked_entries"]) == (2, 0)
+    assert await _counts(admin_session_maker) == (1, 2, 2, 2, 4)
+
+    inverse = await db_client.post(
+        _confirm_path(alpha),
+        json={
+            **opening, "expected_version": 2, "account_opened_on": "2025-01-02",
+            "reason": "Check an inconsistent actual opening date.",
+        },
+    )
+    assert inverse.status_code == 409, inverse.text
+    assert inverse.json()["detail"]["code"] == "BANK_OPENING_EVIDENCE_CONFLICT"
+    assert await _ready(db_client, path) == result
+    assert await _counts(admin_session_maker) == (1, 2, 2, 2, 4)
+
+
+async def test_actual_account_opening_rechecks_a_ready_csv_at_confirmation(
+    db_client: AsyncClient, statement_storage, admin_session_maker,
+) -> None:
+    await _authenticate(db_client)
+    source = await _source(db_client, ALPHA, 100)
+    period = ("2025-01-01", "2025-12-31")
+    row = Movement("historic", "2025-06-16", "2025-06-16", "2025-06-16", 100, 0, "Deposit")
+    path = await _new_import(db_client, "csv", _csv((row,)))
+    await _approve_csv(db_client, path, source, period=period)
+    ready = await _plan(db_client, path)
+    assert ready["state"] == "READY"
+
+    opening = await db_client.post(
+        _confirm_path(source),
+        json={
+            "expected_version": 1, "opening_date": JAN[0], "account_opened_on": JAN[0],
+            "balance": "100.00", "reason": "Confirmed the actual opening date.",
+        },
+    )
+    assert opening.status_code == 200, opening.text
+    denied = await _confirm(db_client, path, ready["review_version"])
+    assert denied.status_code == 409, denied.text
+    detail = denied.json()["detail"]
+    assert detail["code"] == "BANK_IMPORT_POSTING_BLOCKED"
+    (group,) = detail["plan"]["groups"]
+    assert group["source_id"] == source and group["state"] == "BLOCKED"
+    (issue,) = group["issues"]
+    assert (issue["code"], issue["account_opened_on"]) == (
+        "ACCOUNT_OPENING_DATE_CONFLICT", JAN[0],
+    )
+    assert detail["plan"] == await _plan(db_client, path)
+    assert await _counts(admin_session_maker) == (0, 0, 0, 0, 0)
+
+    cleared = await db_client.post(
+        _confirm_path(source),
+        json={
+            "expected_version": 2, "opening_date": JAN[0], "account_opened_on": None,
+            "balance": "100.00", "reason": "The exact opening date lacks evidence.",
+        },
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["opening"]["account_opened_on"] is None
+    result = await _ready(db_client, path)
+    assert result["review_version"] == ready["review_version"]
+    assert result["new_entries"] == 1
+    [entry] = (await _get(db_client, ENTRIES))["entries"]
+    assert (entry["booking_date"], entry["amount"]) == (row.booking, "100.00")
 
 
 @pytest.mark.parametrize("order", (("pdf", "csv", "xml"), ("xml", "csv", "pdf")))

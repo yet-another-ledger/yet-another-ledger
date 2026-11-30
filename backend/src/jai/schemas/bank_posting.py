@@ -76,6 +76,7 @@ class BankPostingIssue(BaseModel):
         "CURRENCY_MISMATCH",
         "BALANCE_MISMATCH",
         "BALANCE_CHAIN_CONFLICT",
+        "ACCOUNT_OPENING_DATE_CONFLICT",
         "COVERAGE_GAP",
         "SUMMARY_ONLY",
         "BANK_IDENTITY_CONFLICT",
@@ -87,6 +88,7 @@ class BankPostingIssue(BaseModel):
     candidate_id: UUID | None = None
     expected_balance: Decimal | None = None
     reported_balance: Decimal | None = None
+    account_opened_on: date | None = None
 
 
 class BankPostingMatch(BaseModel):

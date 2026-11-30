@@ -6,6 +6,7 @@ import {
   incomeTaxAllocationError,
   previewIncomeTaxAllocation,
   saveIncomeTaxAllocation,
+  type AnnualIncomeTaxWorksheet,
   type IncomeTaxAllocationCommand,
   type IncomeTaxAllocationErrorCode,
   type IncomeTaxAllocationIssue,
@@ -17,7 +18,7 @@ export const worksheetDecimalPattern = /^-?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,2}
 export function useIncomeTaxWorksheetEdit(
   current: () => IncomeTaxWorksheet,
   callbacks: {
-    refreshed: (worksheet: IncomeTaxWorksheet) => void
+    refreshed: (worksheet: AnnualIncomeTaxWorksheet) => void
     saved: (worksheet: IncomeTaxWorksheet) => void
     focusPreview: () => void
   },

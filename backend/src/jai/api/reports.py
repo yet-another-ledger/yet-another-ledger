@@ -28,6 +28,11 @@ from jai.models._enums import SettingLevel
 from jai.models.company import Company
 from jai.models.user import User
 from jai.schemas.income_tax import (
+    AnnualIncomeTaxWorksheet,
+    BookBalanceSheet,
+    BookSupplementCommand,
+    BookSupplementError,
+    BookSupplementRevision,
     IncomeTaxAllocationCommand,
     IncomeTaxAllocationError,
     IncomeTaxAllocationRevision,
@@ -41,7 +46,7 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
-from jai.services.reporting import income_tax
+from jai.services.reporting import book_balance, income_tax
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -369,6 +374,15 @@ _INCOME_TAX_ALLOCATION_ERRORS: dict[int | str, dict[str, object]] = {
 }
 
 
+def book_prior_close_reader() -> book_balance.PriorCloseReader:
+    return book_balance.no_prior_close
+
+
+BookPriorCloseReader = Annotated[
+    book_balance.PriorCloseReader, Depends(book_prior_close_reader)
+]
+
+
 async def _income_tax_actor(
     user: User = Depends(current_mfa_user),
     session: AsyncSession = Depends(get_session),
@@ -383,11 +397,80 @@ async def _income_tax_actor(
 @router.get("/reports/income-tax/{year}")
 async def get_income_tax_worksheet(
     year: IncomeTaxYear,
+    prior_close_reader: BookPriorCloseReader,
     actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
     session: AsyncSession = Depends(get_session),
-) -> IncomeTaxWorksheet:
+) -> AnnualIncomeTaxWorksheet:
     """Read the annual accrued accounts and the available filing worksheet."""
-    return await income_tax.read_worksheet(session, actor[0], year)
+    return await book_balance.read_annual_worksheet(
+        session, actor[0], year, prior_close_reader=prior_close_reader,
+    )
+
+
+_BOOK_SUPPLEMENT_ERRORS: dict[int | str, dict[str, object]] = {
+    400: {"model": BookSupplementError},
+    409: {"model": BookSupplementError},
+}
+
+
+async def _book_supplements(
+    session: AsyncSession,
+    actor: tuple[uuid.UUID, uuid.UUID],
+    year: int,
+    command: BookSupplementCommand,
+    prior_close_reader: book_balance.PriorCloseReader,
+    *,
+    save: bool,
+) -> BookBalanceSheet:
+    try:
+        return await book_balance.review_supplements(
+            session, *actor, year, command, save=save, prior_close_reader=prior_close_reader,
+        )
+    except book_balance.BookSupplementRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.post(
+    "/reports/income-tax/{year}/book-supplements/preview", responses=_BOOK_SUPPLEMENT_ERRORS,
+)
+async def preview_book_supplements(
+    year: IncomeTaxYear,
+    body: BookSupplementCommand,
+    prior_close_reader: BookPriorCloseReader,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> BookBalanceSheet:
+    """Preview evidenced book changes without saving them."""
+    return await _book_supplements(session, actor, year, body, prior_close_reader, save=False)
+
+
+@router.put("/reports/income-tax/{year}/book-supplements", responses=_BOOK_SUPPLEMENT_ERRORS)
+async def save_book_supplements(
+    year: IncomeTaxYear,
+    body: BookSupplementCommand,
+    prior_close_reader: BookPriorCloseReader,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> BookBalanceSheet:
+    """Save a reasoned revision on the expected book basis."""
+    return await _book_supplements(session, actor, year, body, prior_close_reader, save=True)
+
+
+@router.get(
+    "/reports/income-tax/{year}/book-supplements/{version}",
+    responses={404: {"model": BookSupplementError}},
+)
+async def get_book_supplement_revision(
+    year: IncomeTaxYear,
+    version: IncomeTaxVersion,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> BookSupplementRevision:
+    """Read an immutable book supplement revision."""
+    try:
+        return await book_balance.read_supplement_revision(session, actor[0], year, version)
+    except book_balance.BookSupplementRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
 
 
 async def _income_tax_allocation(

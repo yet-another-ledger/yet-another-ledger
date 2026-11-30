@@ -191,6 +191,258 @@ class IncomeTaxWorksheet(BaseModel):
     unassigned_source_ids: list[str]
 
 
+type BookRowId = Literal[
+    "intangibles", "equipment", "financial_assets", "inventory", "work_in_progress",
+    "trade_debtors", "vat_receivable", "other_receivables", "securities", "bank", "cash",
+    "psp_in_transit", "capital", "reserves", "provisions", "long_term_debt",
+    "trade_creditors", "vat_payable", "other_current_debt", "owner_contributions",
+    "owner_drawings"
+]
+type BookPosition = Literal["opening", "closing", "period"]
+type BookAmountStatus = Literal["calculated", "unknown", "confirmed_zero", "not_applicable"]
+type BookEvidenceKind = Literal[
+    "bank_account", "bank_account_not_yet_open", "bank_coverage", "fixed_asset",
+    "invoice_issuance", "invoice_credit", "payment", "application", "refund", "owner_movement",
+    "history_unavailable", "book_supplement", "prior_close", "provisional_carry"
+]
+
+
+class BookYearIdentity(BaseModel):
+    id: uuid.UUID
+    company_id: uuid.UUID
+    year: int
+
+
+class BookBankAllocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: uuid.UUID
+    amount: IncomeTaxEntryAmount
+
+
+class BookAmountSupplement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["amount"]
+    amount: IncomeTaxEntryAmount
+    mode: Literal["additional", "documented_balance"]
+    basis: IncomeTaxReferenceText
+    source_reference: IncomeTaxReferenceText
+    bank_allocations: Annotated[list[BookBankAllocation], Field(max_length=50)] = Field(
+        default_factory=list,
+        description="For bank coverage gaps, the amount assigned to each bank source.",
+    )
+
+
+class BookNotApplicableSupplement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["not_applicable"]
+    basis: IncomeTaxReferenceText
+    source_reference: IncomeTaxReferenceText
+
+
+type BookSupplement = Annotated[
+    BookAmountSupplement | BookNotApplicableSupplement, Field(discriminator="kind")
+]
+
+
+class BookBankAmountInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["bank_amount"]
+    mode: Literal["additional", "documented_balance"]
+    basis: IncomeTaxReferenceText
+    source_reference: IncomeTaxReferenceText
+    bank_allocations: Annotated[list[BookBankAllocation], Field(min_length=1, max_length=50)]
+
+
+type BookSupplementInput = Annotated[
+    BookAmountSupplement | BookNotApplicableSupplement | BookBankAmountInput,
+    Field(discriminator="kind"),
+]
+
+
+class BookEvidence(BaseModel):
+    kind: BookEvidenceKind
+    source_id: str
+    reference: str | None
+    explanation_key: str
+    effective_on: date | None
+    period_start: date | None = None
+    period_end: date | None = None
+    amount: Decimal | None
+    related_invoice_id: uuid.UUID | None = None
+    related_quote_id: uuid.UUID | None = None
+    bank_import_id: uuid.UUID | None = None
+    bank_entry_id: uuid.UUID | None = None
+    bank_source_id: uuid.UUID | None = None
+
+
+class BookBankAccountCoverage(BaseModel):
+    source_id: uuid.UUID
+    label: str
+    iban: str | None = Field(default=None, description="Canonical registered account IBAN.")
+    status: Literal["verified", "missing"]
+    native_amount: Decimal | None
+
+
+class BookBankAllocationDiscrepancy(BaseModel):
+    source_id: uuid.UUID
+    manual_amount: Decimal
+    native_amount: Decimal
+    difference: Decimal = Field(description="Verified native amount minus the saved manual amount.")
+
+
+type BookSupplementStatus = Literal[
+    "applied", "partially_superseded", "superseded", "needs_review"
+]
+
+
+class BookAmount(BaseModel):
+    native_amount: Decimal | None
+    supplemental_amount: Decimal | None
+    amount: Decimal | None
+    status: BookAmountStatus
+    explanation_key: str
+    evidence: list[BookEvidence]
+    supplement: BookSupplement | None
+    supplement_origin: Literal["local", "inherited"] | None = None
+    supplement_status: BookSupplementStatus | None = None
+    bank_accounts: list[BookBankAccountCoverage] = Field(default_factory=list)
+    bank_discrepancies: list[BookBankAllocationDiscrepancy] = Field(default_factory=list)
+    can_edit: bool
+    can_mark_not_applicable: bool = Field(
+        description="Whether the cutoff permits an evidenced not-applicable decision."
+    )
+
+
+class BookBalanceRow(BaseModel):
+    id: BookRowId
+    section: Literal["assets", "liabilities", "equity", "owner_movements"]
+    explanation_key: str
+    opening: BookAmount | None
+    closing: BookAmount | None
+    period: BookAmount | None
+
+
+class BookOpeningBasis(BaseModel):
+    kind: Literal["undocumented", "documented", "prior_close", "provisional_carry"]
+    explanation_key: str
+    previous_book_year: BookYearIdentity | None
+    close_version_id: uuid.UUID | None
+    close_version: int | None
+    provisional: bool
+
+
+class BookBalanceTotals(BaseModel):
+    assets: Decimal | None
+    equity: Decimal | None
+    liabilities: Decimal | None
+    liabilities_and_equity: Decimal | None
+    difference: Decimal | None
+
+
+class BookEquityCheck(BaseModel):
+    opening_equity: Decimal | None
+    closing_equity: Decimal | None
+    owner_contributions: Decimal | None
+    owner_drawings: Decimal | None
+    equity_result: Decimal | None
+    native_profit: Decimal | None
+    supplemental_profit_delta: Decimal | None
+    book_profit: Decimal | None
+    difference: Decimal | None
+    provisional: bool
+
+
+class BookBalanceSheet(BaseModel):
+    book_year: BookYearIdentity
+    currency: str
+    opening_on: date
+    closing_on: date
+    opening_basis: BookOpeningBasis
+    basis_version: str
+    supplement_version: int
+    rows: list[BookBalanceRow]
+    opening_totals: BookBalanceTotals
+    closing_totals: BookBalanceTotals
+    equity_check: BookEquityCheck
+
+
+class AnnualIncomeTaxWorksheet(IncomeTaxWorksheet):
+    balance_sheet: BookBalanceSheet
+
+
+class BookSupplementEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    row_id: BookRowId
+    position: BookPosition
+    decision: BookSupplementInput | None = Field(description="Null removes a local decision.")
+
+
+class BookSupplementCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: Annotated[int, Field(strict=True, ge=0)]
+    expected_basis: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    reason: IncomeTaxReferenceText
+    edits: Annotated[list[BookSupplementEdit], Field(min_length=1, max_length=50)]
+
+
+type BookSupplementIssueCode = Literal[
+    "invalid_position", "duplicate_edit", "duplicate_evidence", "no_change", "negative_amount",
+    "native_evidence_conflict", "prior_close_locked", "bank_allocation_required",
+    "invalid_bank_allocation"
+]
+
+
+class BookSupplementIssue(BaseModel):
+    code: BookSupplementIssueCode
+    row_id: BookRowId
+    position: BookPosition
+
+
+class BookSupplementErrorDetail(BaseModel):
+    code: Literal["invalid_supplement", "version_conflict", "basis_conflict", "revision_not_found"]
+    current_version: int | None
+    current_basis: str | None
+    issues: list[BookSupplementIssue]
+
+
+class BookSupplementError(BaseModel):
+    detail: BookSupplementErrorDetail
+
+
+class BookSupplementRevisionReference(BaseModel):
+    book_year: BookYearIdentity
+    version: int
+    position: BookPosition
+
+
+class BookSupplementChange(BaseModel):
+    row_id: BookRowId
+    position: BookPosition
+    previous_decision: BookSupplement | None
+    previous_amount: Decimal | None = None
+    previous_supplement_revision: BookSupplementRevisionReference | None = None
+    decision: BookSupplement | None
+    effective_amount: Decimal | None = None
+    effective_supplement_revision: BookSupplementRevisionReference | None = None
+
+
+class BookSupplementRevision(BaseModel):
+    book_year: BookYearIdentity
+    version: int
+    previous_version: int
+    basis_version: str
+    reason: str
+    actor_id: uuid.UUID
+    saved_at: datetime
+    changes: list[BookSupplementChange]
+
+
 class IncomeTaxAllocationEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -39,8 +39,14 @@ function reply(path: string, method: string, data: object, status = 200) {
   })
 }
 
-function savedOpening(source: Source, version: number, balance: string, date = '2026-01-01'): Source {
-  return { ...source, opening: { version, balance, opening_date: date, confirmed_at: '2026-11-29T12:00:00Z' } }
+function savedOpening(source: Source, version: number, balance: string, date = '2026-01-01', accountOpenedOn?: string | null): Source {
+  return {
+    ...source,
+    opening: {
+      version, balance, opening_date: date, confirmed_at: '2026-11-29T12:00:00Z',
+      ...(accountOpenedOn === undefined ? {} : { account_opened_on: accountOpenedOn }),
+    },
+  }
 }
 
 function ledgerSnapshot(sources: Source[]): Bank['BankLedgerRead'] {
@@ -63,9 +69,10 @@ function reads(sources: Source[]) {
   reply(entriesPath, 'GET', ledgerSnapshot(sources))
 }
 
-function setup(locale = 'en') {
+function setup(locale = 'en', linkedAccountId?: string) {
   wrapper = mount(BankLedger, {
     attachTo: document.body,
+    props: { linkedAccountId },
     global: {
       plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
       stubs: { RouterLink: RouterLinkStub, BankOwnerMovements: true },
@@ -101,6 +108,13 @@ afterEach(() => {
 })
 
 describe('Bank ledger account setup', () => {
+  it('focuses the specific account linked from book evidence after loading', async () => {
+    reads([first, second])
+    const view = setup('en', second.id)
+    await flushPromises()
+    expect(document.activeElement).toBe(view.get(`[data-source-id="${second.id}"]`).element)
+  })
+
   it('registers the first account and distinguishes missing opening from empty entries', async () => {
     reads([])
     const view = setup()
@@ -326,37 +340,101 @@ describe('Bank ledger opening confirmation', () => {
     expect(view.text()).toContain('EUR -12.30')
   })
 
+  it('confirms a separately evidenced account opening date, preserves it on omission, and explicitly clears it', async () => {
+    reads([first])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    const baseline = view.get<HTMLInputElement>('#bank-opening-date')
+    const opened = view.get<HTMLInputElement>('#bank-account-opened-on')
+    expect(view.text()).toContain('Opening balance date')
+    expect(view.text()).toContain('Date the bank account was opened (optional)')
+    expect(view.text()).toContain('Leave it blank if the date is unknown.')
+    await baseline.setValue('2026-03-01')
+    expect(opened.attributes('max')).toBe('2026-03-01')
+    await view.get('#bank-opening-balance').setValue('25.00')
+    await opened.setValue('2026-03-02')
+    expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
+    expect(view.text()).toContain('on or before the opening balance date')
+    await opened.setValue('2026-02-20')
+
+    const confirmation = {
+      expected_version: 0, opening_date: '2026-03-01', balance: '25.00', account_opened_on: '2026-02-20',
+    } satisfies Bank['BankOpeningConfirm']
+    const confirmed = savedOpening(first, 1, '25.00', '2026-03-01', '2026-02-20')
+    reply(confirmPath, 'POST', confirmed)
+    reads([confirmed])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(postedBodies(confirmPath)).toEqual([confirmation])
+    expect(view.get('time[datetime="2026-03-01"]').text()).toBe('2026-03-01')
+    expect(view.get('time[datetime="2026-02-20"]').text()).toBe('2026-02-20')
+
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    expect(view.get<HTMLInputElement>('#bank-account-opened-on').element.value).toBe('2026-02-20')
+    expect(view.text()).toContain('keep the saved date, or erase the date to clear it')
+    await view.get('#bank-opening-balance').setValue('30.00')
+    await view.get('#bank-opening-reason').setValue('Correct the baseline amount.')
+    const revision = {
+      expected_version: 1, opening_date: '2026-03-01', balance: '30.00', reason: 'Correct the baseline amount.',
+    } satisfies Bank['BankOpeningConfirm']
+    const revised = savedOpening(first, 2, '30.00', '2026-03-01', '2026-02-20')
+    reply(confirmPath, 'POST', revised)
+    reads([revised])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(postedBodies(confirmPath)).toEqual([confirmation, revision])
+
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    await view.get('#bank-account-opened-on').setValue('')
+    await view.get('#bank-opening-reason').setValue('Remove an unsupported date.')
+    const clearing = {
+      ...revision, expected_version: 2, account_opened_on: null, reason: 'Remove an unsupported date.',
+    } satisfies Bank['BankOpeningConfirm']
+    const cleared = savedOpening(first, 3, '30.00', '2026-03-01', null)
+    reply(confirmPath, 'POST', cleared)
+    reads([cleared])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(postedBodies(confirmPath)).toEqual([confirmation, revision, clearing])
+    expect(view.get('time[datetime="2026-03-01"]').text()).toBe('2026-03-01')
+    expect(view.find('time[datetime="2026-02-20"]').exists()).toBe(false)
+  })
+
   it('preserves a stale first opening, refreshes persisted values and requires a revision reason before retry', async () => {
     reads([first])
     const view = setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await view.get('#bank-opening-date').setValue('2026-01-02')
+    await view.get('#bank-account-opened-on').setValue('2025-12-26')
     await view.get('#bank-opening-balance').setValue('10.50')
 
     const conflict: Bank['BankOpeningConflictResponse'] = {
       detail: { code: 'BANK_OPENING_VERSION_CONFLICT', current_version: 1 },
     }
     reply(confirmPath, 'POST', conflict, 409)
-    reads([savedOpening(first, 1, '5.00')])
+    reads([savedOpening(first, 1, '5.00', '2026-01-01', '2025-12-20')])
     await view.get('form').trigger('submit')
     await flushPromises()
 
     expect(view.text()).toContain('The saved opening changed')
     expect(view.text()).toContain('The saved opening is EUR 5.00 as of 2026-01-01')
     expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-02')
+    expect(view.get<HTMLInputElement>('#bank-account-opened-on').element.value).toBe('2025-12-26')
     expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('10.50')
     expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(true)
     await view.get('#bank-opening-reason').setValue('Corrected the opening date')
-    const corrected = savedOpening(first, 2, '10.50', '2026-01-02')
+    const corrected = savedOpening(first, 2, '10.50', '2026-01-02', '2025-12-26')
     reply(confirmPath, 'POST', corrected)
     reads([corrected])
     await view.get('form').trigger('submit')
     await flushPromises()
 
     expect(postedBodies(confirmPath)).toEqual([
-      { expected_version: 0, opening_date: '2026-01-02', balance: '10.50' },
-      { expected_version: 1, opening_date: '2026-01-02', balance: '10.50', reason: 'Corrected the opening date' },
+      { expected_version: 0, opening_date: '2026-01-02', balance: '10.50', account_opened_on: '2025-12-26' },
+      { expected_version: 1, opening_date: '2026-01-02', balance: '10.50', account_opened_on: '2025-12-26',
+        reason: 'Corrected the opening date' },
     ])
     expect(view.text()).toContain('EUR 10.50')
     expect(view.get('time').attributes('datetime')).toBe('2026-01-02')
@@ -383,7 +461,7 @@ describe('Bank ledger opening confirmation', () => {
     await view.get('form').trigger('submit')
     expect(postedBodies(confirmPath)).toHaveLength(1)
 
-    reads([savedOpening(first, 2, '6.00')])
+    reads([savedOpening(first, 2, '6.00', '2026-01-01', '2025-12-20')])
     const retry = view.findAll('button').find(button => button.text() === 'Retry')
     expect(retry).toBeDefined()
     await retry!.trigger('click')
@@ -391,6 +469,7 @@ describe('Bank ledger opening confirmation', () => {
 
     expect(view.text()).toContain('The saved opening is EUR 6.00 as of 2026-01-01')
     expect(view.get<HTMLInputElement>('#bank-opening-date').element.value).toBe('2026-01-02')
+    expect(view.get<HTMLInputElement>('#bank-account-opened-on').element.value).toBe('2025-12-20')
     expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('10.50')
     expect(view.get<HTMLTextAreaElement>('#bank-opening-reason').element.value).toBe('Found the original statement')
     expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)

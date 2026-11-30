@@ -98,6 +98,11 @@ from jai.services.money import quantize_to_minor_unit
 _ZERO = Decimal("0")
 
 
+def fixed_asset_recognition_cutoff(report_end: date) -> date:
+    """Use only month ends reached by the reporting date and report boundary."""
+    return min(report_end, date.today())
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -377,7 +382,7 @@ async def read_profit_loss_contributions(
         build_monthly_fixed_asset_schedule,
     )
 
-    today = date.today()
+    cutoff = fixed_asset_recognition_cutoff(date_to)
     for asset in fixed_assets:
         if asset.in_service_date is None:
             continue
@@ -393,7 +398,7 @@ async def read_profit_loss_contributions(
             schedule, Decimal(str(asset.business_percentage)), annuals, asset.use_type
         )
         for row in schedule:
-            if date_from <= row.period_end <= min(date_to, today):
+            if date_from <= row.period_end <= cutoff:
                 contributions.append(ProfitLossContribution(
                     "fixed_asset_depreciation", asset.id, row.period_end, row.business_amount,
                     currency=asset_currencies.get(asset.acquisition_expense_id),

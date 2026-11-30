@@ -49,6 +49,7 @@ from jai.schemas.payment import (
     RefundCollectionRead,
 )
 from jai.services.document_chain import (
+    PaymentSettlementFact,
     append_document_chain_event,
     direct_document_component_ids,
     lock_quote_mode,
@@ -61,6 +62,18 @@ _INCOMING_PAYMENT_KINDS = {
     InvoiceDocumentKind.ADVANCE,
     InvoiceDocumentKind.FINAL,
 }
+
+
+def _payment_change_metadata(
+    payment: Payment, before: PaymentSettlementFact, *, deleted: bool = False
+) -> dict[str, object]:
+    after = None if deleted else PaymentSettlementFact.from_payment(payment)
+    return {
+        "payment_id": payment.id,
+        "amount": (after or before).amount,
+        "before": before,
+        "after": after,
+    }
 
 
 class SettlementConflictError(ValueError):
@@ -1494,8 +1507,8 @@ async def _mutate_refund(
     refund = next((p for p in context.payments if p.id == payment_id), None)
     if refund is None:
         raise LookupError("Payment not found.")
+    before = PaymentSettlementFact.from_payment(refund)
     if deleted:
-        amount = Decimal(str(refund.amount))
         refund.deleted_at = datetime.now(UTC)
         context.payments.remove(refund)
         event_type = DocumentChainEventType.REFUND_DELETED
@@ -1534,7 +1547,7 @@ async def _mutate_refund(
         session, company_id=company_id,
         quote_id=context.quote.id if context.quote else None, invoice_id=credit.id,
         actor_user_id=actor_user_id, event_type=event_type,
-        metadata={"payment_id": str(payment_id), "amount": amount},
+        metadata=_payment_change_metadata(refund, before, deleted=deleted),
     )
     if not deleted:
         await session.refresh(refund, attribute_names=["updated_at"])
@@ -1633,7 +1646,7 @@ async def _mutate_chain_incoming(
     payment = next((item for item in context.payments if item.id == payment_id), None)
     if payment is None:
         raise LookupError("Payment not found.")
-    prior_amount = Decimal(str(payment.amount))
+    before = PaymentSettlementFact.from_payment(payment)
     prior_source_incoming = sum(
         (
             Decimal(str(item.amount))
@@ -1653,7 +1666,6 @@ async def _mutate_chain_incoming(
         Decimal("0"),
     )
     if deleted:
-        amount = prior_amount
         await session.delete(payment)
         context.payments.remove(payment)
     else:
@@ -1733,7 +1745,7 @@ async def _mutate_chain_incoming(
         session, company_id=company_id,
         quote_id=context.quote.id if context.quote else None, invoice_id=source.id,
         actor_user_id=actor_user_id, event_type=event_type,
-        metadata={"payment_id": str(payment_id), "amount": amount},
+        metadata=_payment_change_metadata(payment, before, deleted=deleted),
     )
     if not deleted:
         await session.refresh(payment, attribute_names=["updated_at"])
@@ -2008,7 +2020,7 @@ async def update_payment(
     if credit_safe is not None:
         return credit_safe
     payment, quote, invoice = await _lock_payment_context(session, payment_id, company_id)
-    previous_amount = Decimal(str(payment.amount))
+    before = PaymentSettlementFact.from_payment(payment)
     amount = (
         quantize_to_minor_unit(body.amount) if quote is not None else quantize_money(body.amount)
     )
@@ -2041,7 +2053,7 @@ async def update_payment(
             quote_id=quote.id,
             actor_user_id=actor_user_id,
             event_type=DocumentChainEventType.QUOTE_PAYMENT_UPDATED,
-            metadata={"payment_id": str(payment.id), "amount": Decimal(str(payment.amount))},
+            metadata=_payment_change_metadata(payment, before),
         )
 
     invoice_payments: list[Payment] | None = None
@@ -2060,7 +2072,7 @@ async def update_payment(
         # REFUND_DUE.  Metadata edits, reductions and deletion of that
         # historical cash remain legal; only a new net increase must fit the
         # normal outstanding-capacity guard.
-        previous_paid_total = invoice_state.paid_total - amount + previous_amount
+        previous_paid_total = invoice_state.paid_total - amount + before.amount
         allowed_paid_total = max(_remaining_payment_charge(invoice), previous_paid_total)
         if invoice_state.paid_total > allowed_paid_total:
             raise ValueError(
@@ -2077,7 +2089,7 @@ async def update_payment(
             invoice_id=invoice.id,
             actor_user_id=actor_user_id,
             event_type=DocumentChainEventType.INVOICE_PAYMENT_UPDATED,
-            metadata={"payment_id": str(payment.id), "amount": Decimal(str(payment.amount))},
+            metadata=_payment_change_metadata(payment, before),
         )
     await session.refresh(payment, attribute_names=["updated_at"])
     response = PaymentMutationResponse(
@@ -2128,6 +2140,9 @@ async def delete_payment(
     ):
         await session.rollback()
         raise ValueError("Incoming payments are supported only for charge invoices.")
+    metadata = _payment_change_metadata(
+        payment, PaymentSettlementFact.from_payment(payment), deleted=True
+    )
     if quote is not None:
         await append_document_chain_event(
             session,
@@ -2135,7 +2150,7 @@ async def delete_payment(
             quote_id=quote.id,
             actor_user_id=actor_user_id,
             event_type=DocumentChainEventType.QUOTE_PAYMENT_DELETED,
-            metadata={"payment_id": str(payment.id), "amount": Decimal(str(payment.amount))},
+            metadata=metadata,
         )
     await session.delete(payment)
     await session.flush()
@@ -2161,7 +2176,7 @@ async def delete_payment(
             invoice_id=invoice.id,
             actor_user_id=actor_user_id,
             event_type=DocumentChainEventType.INVOICE_PAYMENT_DELETED,
-            metadata={"payment_id": str(payment.id), "amount": Decimal(str(payment.amount))},
+            metadata=metadata,
         )
     response = PaymentMutationResponse(
         payment_id=payment_id,

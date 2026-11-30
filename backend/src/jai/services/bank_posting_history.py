@@ -166,6 +166,9 @@ async def read_accounts(
             opening=quantize_to_minor_unit(group.opening_balance),
             closing=quantize_to_minor_unit(group.closing_balance),
             rows={key: candidate.observation for key, candidate in rows.items()},
+            import_id=group.import_id,
+            file_id=file.id,
+            filename=file.filename,
         )
         accounts[group.source_id].add(period, rows)
 

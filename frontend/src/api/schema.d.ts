@@ -4151,6 +4151,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/income-tax/{year}/book-supplements/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Book Supplements
+         * @description Preview evidenced book changes without saving them.
+         */
+        post: operations["preview_book_supplements_api_v1_reports_income_tax__year__book_supplements_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/book-supplements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Book Supplements
+         * @description Save a reasoned revision on the expected book basis.
+         */
+        put: operations["save_book_supplements_api_v1_reports_income_tax__year__book_supplements_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/book-supplements/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Book Supplement Revision
+         * @description Read an immutable book supplement revision.
+         */
+        get: operations["get_book_supplement_revision_api_v1_reports_income_tax__year__book_supplements__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reports/income-tax/{year}/allocations/preview": {
         parameters: {
             query?: never;
@@ -4757,6 +4817,39 @@ export interface components {
             api_protocol?: "responses" | "chat_completions";
             /** Detail */
             detail: string;
+        };
+        /** AnnualIncomeTaxWorksheet */
+        AnnualIncomeTaxWorksheet: {
+            /** Country Code */
+            country_code: string | null;
+            /** Year */
+            year: number;
+            availability: components["schemas"]["IncomeTaxAvailability"];
+            /** Availability Key */
+            availability_key: string;
+            /** Available Years */
+            available_years: number[];
+            edition: components["schemas"]["IncomeTaxEdition"] | null;
+            accounting_basis: components["schemas"]["IncomeTaxAccountingBasis"];
+            /** Currency */
+            currency: string | null;
+            /**
+             * Basis Status
+             * @enum {string}
+             */
+            basis_status: "provisional" | "finalized";
+            /** Basis Version */
+            basis_version: string | null;
+            /** Allocation Version */
+            allocation_version: number | null;
+            profit_loss: components["schemas"]["IncomeTaxProfitLoss"] | null;
+            /** Rows */
+            rows: components["schemas"]["IncomeTaxRow"][];
+            /** Sources */
+            sources: components["schemas"]["IncomeTaxSource"][];
+            /** Unassigned Source Ids */
+            unassigned_source_ids: string[];
+            balance_sheet: components["schemas"]["BookBalanceSheet"];
         };
         /** BankBusinessLinkAllocation */
         BankBusinessLinkAllocation: {
@@ -5824,6 +5917,11 @@ export interface components {
              * Format: date
              */
             opening_date: string;
+            /**
+             * Account Opened On
+             * @description Evidenced date the bank account was first opened. On correction, omit to preserve the previous date or send null to clear it.
+             */
+            account_opened_on?: string | null;
             /** @description EUR balance as a decimal string with up to 15 whole digits and two decimal places. */
             balance: string;
             /** @description Required for corrections. */
@@ -5852,6 +5950,8 @@ export interface components {
              * Format: date
              */
             opening_date: string;
+            /** Account Opened On */
+            account_opened_on?: string | null;
             /** Balance */
             balance: string;
             /**
@@ -6261,7 +6361,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "NO_GROUPS" | "NOT_REVIEWABLE" | "REVIEW_INCOMPLETE" | "SOURCE_REQUIRED" | "OPENING_REQUIRED" | "CURRENCY_MISMATCH" | "BALANCE_MISMATCH" | "BALANCE_CHAIN_CONFLICT" | "COVERAGE_GAP" | "SUMMARY_ONLY" | "BANK_IDENTITY_CONFLICT" | "UNRESOLVED_DATE" | "OVERLAP_REVIEW_REQUIRED" | "INVALID_OVERLAP_DECISION";
+            code: "NO_GROUPS" | "NOT_REVIEWABLE" | "REVIEW_INCOMPLETE" | "SOURCE_REQUIRED" | "OPENING_REQUIRED" | "CURRENCY_MISMATCH" | "BALANCE_MISMATCH" | "BALANCE_CHAIN_CONFLICT" | "ACCOUNT_OPENING_DATE_CONFLICT" | "COVERAGE_GAP" | "SUMMARY_ONLY" | "BANK_IDENTITY_CONFLICT" | "UNRESOLVED_DATE" | "OVERLAP_REVIEW_REQUIRED" | "INVALID_OVERLAP_DECISION";
             /** Message */
             message: string;
             /** Candidate Id */
@@ -6270,6 +6370,8 @@ export interface components {
             expected_balance?: string | null;
             /** Reported Balance */
             reported_balance?: string | null;
+            /** Account Opened On */
+            account_opened_on?: string | null;
         };
         /** BankPostingKeepBoth */
         BankPostingKeepBoth: {
@@ -7121,6 +7223,396 @@ export interface components {
              * @description One to five original receipt files.
              */
             files: string[];
+        };
+        /** BookAmount */
+        BookAmount: {
+            /** Native Amount */
+            native_amount: string | null;
+            /** Supplemental Amount */
+            supplemental_amount: string | null;
+            /** Amount */
+            amount: string | null;
+            status: components["schemas"]["BookAmountStatus"];
+            /** Explanation Key */
+            explanation_key: string;
+            /** Evidence */
+            evidence: components["schemas"]["BookEvidence"][];
+            supplement: components["schemas"]["BookSupplement"] | null;
+            /** Supplement Origin */
+            supplement_origin?: ("local" | "inherited") | null;
+            supplement_status?: components["schemas"]["BookSupplementStatus"] | null;
+            /** Bank Accounts */
+            bank_accounts?: components["schemas"]["BookBankAccountCoverage"][];
+            /** Bank Discrepancies */
+            bank_discrepancies?: components["schemas"]["BookBankAllocationDiscrepancy"][];
+            /** Can Edit */
+            can_edit: boolean;
+            /**
+             * Can Mark Not Applicable
+             * @description Whether the cutoff permits an evidenced not-applicable decision.
+             */
+            can_mark_not_applicable: boolean;
+        };
+        /** @enum {string} */
+        BookAmountStatus: "calculated" | "unknown" | "confirmed_zero" | "not_applicable";
+        /** BookAmountSupplement */
+        "BookAmountSupplement-Input": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "additional" | "documented_balance";
+            basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            /**
+             * Bank Allocations
+             * @description For bank coverage gaps, the amount assigned to each bank source.
+             */
+            bank_allocations?: components["schemas"]["BookBankAllocation-Input"][];
+        };
+        /** BookAmountSupplement */
+        "BookAmountSupplement-Output": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "additional" | "documented_balance";
+            basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            /**
+             * Bank Allocations
+             * @description For bank coverage gaps, the amount assigned to each bank source.
+             */
+            bank_allocations?: components["schemas"]["BookBankAllocation-Output"][];
+        };
+        /** BookBalanceRow */
+        BookBalanceRow: {
+            id: components["schemas"]["BookRowId"];
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "assets" | "liabilities" | "equity" | "owner_movements";
+            /** Explanation Key */
+            explanation_key: string;
+            opening: components["schemas"]["BookAmount"] | null;
+            closing: components["schemas"]["BookAmount"] | null;
+            period: components["schemas"]["BookAmount"] | null;
+        };
+        /** BookBalanceSheet */
+        BookBalanceSheet: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            /** Currency */
+            currency: string;
+            /**
+             * Opening On
+             * Format: date
+             */
+            opening_on: string;
+            /**
+             * Closing On
+             * Format: date
+             */
+            closing_on: string;
+            opening_basis: components["schemas"]["BookOpeningBasis"];
+            /** Basis Version */
+            basis_version: string;
+            /** Supplement Version */
+            supplement_version: number;
+            /** Rows */
+            rows: components["schemas"]["BookBalanceRow"][];
+            opening_totals: components["schemas"]["BookBalanceTotals"];
+            closing_totals: components["schemas"]["BookBalanceTotals"];
+            equity_check: components["schemas"]["BookEquityCheck"];
+        };
+        /** BookBalanceTotals */
+        BookBalanceTotals: {
+            /** Assets */
+            assets: string | null;
+            /** Equity */
+            equity: string | null;
+            /** Liabilities */
+            liabilities: string | null;
+            /** Liabilities And Equity */
+            liabilities_and_equity: string | null;
+            /** Difference */
+            difference: string | null;
+        };
+        /** BookBankAccountCoverage */
+        BookBankAccountCoverage: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Label */
+            label: string;
+            /**
+             * Iban
+             * @description Canonical registered account IBAN.
+             */
+            iban?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "missing";
+            /** Native Amount */
+            native_amount: string | null;
+        };
+        /** BookBankAllocation */
+        "BookBankAllocation-Input": {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+        };
+        /** BookBankAllocation */
+        "BookBankAllocation-Output": {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+        };
+        /** BookBankAllocationDiscrepancy */
+        BookBankAllocationDiscrepancy: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Manual Amount */
+            manual_amount: string;
+            /** Native Amount */
+            native_amount: string;
+            /**
+             * Difference
+             * @description Verified native amount minus the saved manual amount.
+             */
+            difference: string;
+        };
+        /** BookBankAmountInput */
+        BookBankAmountInput: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "bank_amount";
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "additional" | "documented_balance";
+            basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            /** Bank Allocations */
+            bank_allocations: components["schemas"]["BookBankAllocation-Input"][];
+        };
+        /** BookEquityCheck */
+        BookEquityCheck: {
+            /** Opening Equity */
+            opening_equity: string | null;
+            /** Closing Equity */
+            closing_equity: string | null;
+            /** Owner Contributions */
+            owner_contributions: string | null;
+            /** Owner Drawings */
+            owner_drawings: string | null;
+            /** Equity Result */
+            equity_result: string | null;
+            /** Native Profit */
+            native_profit: string | null;
+            /** Supplemental Profit Delta */
+            supplemental_profit_delta: string | null;
+            /** Book Profit */
+            book_profit: string | null;
+            /** Difference */
+            difference: string | null;
+            /** Provisional */
+            provisional: boolean;
+        };
+        /** BookEvidence */
+        BookEvidence: {
+            kind: components["schemas"]["BookEvidenceKind"];
+            /** Source Id */
+            source_id: string;
+            /** Reference */
+            reference: string | null;
+            /** Explanation Key */
+            explanation_key: string;
+            /** Effective On */
+            effective_on: string | null;
+            /** Period Start */
+            period_start?: string | null;
+            /** Period End */
+            period_end?: string | null;
+            /** Amount */
+            amount: string | null;
+            /** Related Invoice Id */
+            related_invoice_id?: string | null;
+            /** Related Quote Id */
+            related_quote_id?: string | null;
+            /** Bank Import Id */
+            bank_import_id?: string | null;
+            /** Bank Entry Id */
+            bank_entry_id?: string | null;
+            /** Bank Source Id */
+            bank_source_id?: string | null;
+        };
+        /** @enum {string} */
+        BookEvidenceKind: "bank_account" | "bank_account_not_yet_open" | "bank_coverage" | "fixed_asset" | "invoice_issuance" | "invoice_credit" | "payment" | "application" | "refund" | "owner_movement" | "history_unavailable" | "book_supplement" | "prior_close" | "provisional_carry";
+        /** BookNotApplicableSupplement */
+        BookNotApplicableSupplement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "not_applicable";
+            basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** BookOpeningBasis */
+        BookOpeningBasis: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "undocumented" | "documented" | "prior_close" | "provisional_carry";
+            /** Explanation Key */
+            explanation_key: string;
+            previous_book_year: components["schemas"]["BookYearIdentity"] | null;
+            /** Close Version Id */
+            close_version_id: string | null;
+            /** Close Version */
+            close_version: number | null;
+            /** Provisional */
+            provisional: boolean;
+        };
+        /** @enum {string} */
+        BookPosition: "opening" | "closing" | "period";
+        /** @enum {string} */
+        BookRowId: "intangibles" | "equipment" | "financial_assets" | "inventory" | "work_in_progress" | "trade_debtors" | "vat_receivable" | "other_receivables" | "securities" | "bank" | "cash" | "psp_in_transit" | "capital" | "reserves" | "provisions" | "long_term_debt" | "trade_creditors" | "vat_payable" | "other_current_debt" | "owner_contributions" | "owner_drawings";
+        BookSupplement: components["schemas"]["BookAmountSupplement-Output"] | components["schemas"]["BookNotApplicableSupplement"];
+        /** BookSupplementChange */
+        BookSupplementChange: {
+            row_id: components["schemas"]["BookRowId"];
+            position: components["schemas"]["BookPosition"];
+            previous_decision: components["schemas"]["BookSupplement"] | null;
+            /** Previous Amount */
+            previous_amount?: string | null;
+            previous_supplement_revision?: components["schemas"]["BookSupplementRevisionReference"] | null;
+            decision: components["schemas"]["BookSupplement"] | null;
+            /** Effective Amount */
+            effective_amount?: string | null;
+            effective_supplement_revision?: components["schemas"]["BookSupplementRevisionReference"] | null;
+        };
+        /** BookSupplementCommand */
+        BookSupplementCommand: {
+            /** Expected Version */
+            expected_version: number;
+            /** Expected Basis */
+            expected_basis: string;
+            reason: components["schemas"]["IncomeTaxReferenceText"];
+            /** Edits */
+            edits: components["schemas"]["BookSupplementEdit"][];
+        };
+        /** BookSupplementEdit */
+        BookSupplementEdit: {
+            row_id: components["schemas"]["BookRowId"];
+            position: components["schemas"]["BookPosition"];
+            /** @description Null removes a local decision. */
+            decision: components["schemas"]["BookSupplementInput"] | null;
+        };
+        /** BookSupplementError */
+        BookSupplementError: {
+            detail: components["schemas"]["BookSupplementErrorDetail"];
+        };
+        /** BookSupplementErrorDetail */
+        BookSupplementErrorDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "invalid_supplement" | "version_conflict" | "basis_conflict" | "revision_not_found";
+            /** Current Version */
+            current_version: number | null;
+            /** Current Basis */
+            current_basis: string | null;
+            /** Issues */
+            issues: components["schemas"]["BookSupplementIssue"][];
+        };
+        BookSupplementInput: components["schemas"]["BookAmountSupplement-Input"] | components["schemas"]["BookNotApplicableSupplement"] | components["schemas"]["BookBankAmountInput"];
+        /** BookSupplementIssue */
+        BookSupplementIssue: {
+            code: components["schemas"]["BookSupplementIssueCode"];
+            row_id: components["schemas"]["BookRowId"];
+            position: components["schemas"]["BookPosition"];
+        };
+        /** @enum {string} */
+        BookSupplementIssueCode: "invalid_position" | "duplicate_edit" | "duplicate_evidence" | "no_change" | "negative_amount" | "native_evidence_conflict" | "prior_close_locked" | "bank_allocation_required" | "invalid_bank_allocation";
+        /** BookSupplementRevision */
+        BookSupplementRevision: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number;
+            /** Basis Version */
+            basis_version: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Changes */
+            changes: components["schemas"]["BookSupplementChange"][];
+        };
+        /** BookSupplementRevisionReference */
+        BookSupplementRevisionReference: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            /** Version */
+            version: number;
+            position: components["schemas"]["BookPosition"];
+        };
+        /** @enum {string} */
+        BookSupplementStatus: "applied" | "partially_superseded" | "superseded" | "needs_review";
+        /** BookYearIdentity */
+        BookYearIdentity: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Year */
+            year: number;
         };
         /**
          * BootstrapResponse
@@ -25908,7 +26400,154 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IncomeTaxWorksheet"];
+                    "application/json": components["schemas"]["AnnualIncomeTaxWorksheet"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_book_supplements_api_v1_reports_income_tax__year__book_supplements_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookSupplementCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookBalanceSheet"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_book_supplements_api_v1_reports_income_tax__year__book_supplements_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookSupplementCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookBalanceSheet"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_supplement_revision_api_v1_reports_income_tax__year__book_supplements__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementRevision"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookSupplementError"];
                 };
             };
             /** @description Validation Error */

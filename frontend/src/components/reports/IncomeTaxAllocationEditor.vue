@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton } from 'naive-ui'
-import type { IncomeTaxAllocationCommand, IncomeTaxSource, IncomeTaxWorksheet } from '../../api/incomeTax'
+import type { AnnualIncomeTaxWorksheet, IncomeTaxAllocationCommand, IncomeTaxSource, IncomeTaxWorksheet } from '../../api/incomeTax'
 import { useIncomeTaxWorksheetEdit, worksheetDecimalPattern } from '../../composables/useIncomeTaxWorksheetEdit'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 
@@ -11,7 +11,7 @@ const props = defineProps<{
   source: IncomeTaxSource
 }>()
 const emit = defineEmits<{
-  refreshed: [worksheet: IncomeTaxWorksheet]
+  refreshed: [worksheet: AnnualIncomeTaxWorksheet]
   saved: [worksheet: IncomeTaxWorksheet]
   cancel: []
 }>()

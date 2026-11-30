@@ -322,6 +322,12 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
             <ul v-if="group.issues.length" class="posting-issues">
               <li v-for="(issue, issueIndex) in group.issues" :key="issueIndex">
                 {{ t(`bankImport.posting.issue.${issue.code}`) }}
+                <dl v-if="issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' && issue.account_opened_on" class="import-facts">
+                  <div>
+                    <dt>{{ t('bankLedger.accountOpenedOnRead') }}</dt>
+                    <dd><time :datetime="issue.account_opened_on">{{ issue.account_opened_on }}</time></dd>
+                  </div>
+                </dl>
                 <dl v-if="issue.expected_balance != null || issue.reported_balance != null" class="import-facts">
                   <div>
                     <dt>{{ t('bankImport.posting.expectedBalance') }}</dt>
@@ -332,7 +338,13 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
                     <dd>{{ money(issue.reported_balance, group.currency) }}</dd>
                   </div>
                 </dl>
-                <RouterLink v-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" :to="{ name: 'bank-ledger' }">
+                <RouterLink
+                  v-if="issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' && group.source_id"
+                  :to="{ name: 'bank-ledger', query: { account: group.source_id } }"
+                >
+                  {{ t('bankImport.posting.reviewAccountOpening') }}
+                </RouterLink>
+                <RouterLink v-else-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" :to="{ name: 'bank-ledger' }">
                   {{ t('bankImport.posting.viewLedger') }}
                 </RouterLink>
                 <n-button

@@ -156,9 +156,10 @@ function initialLedger(entries: LedgerEntry[], list: Bank['BankOwnerMovementList
   respond(ownerPath, 'GET', list)
 }
 
-function setup(locale = 'en') {
+function setup(locale = 'en', props: { linkedEntryId?: string; linkedMovementId?: string } = {}) {
   wrapper = mount(BankLedger, {
     attachTo: document.body,
+    props,
     global: {
       plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
       stubs: { RouterLink: RouterLinkStub },
@@ -228,6 +229,23 @@ afterEach(() => {
 })
 
 describe('bank ledger owner decisions', () => {
+  it('opens the actual bank entry or manual movement from a book evidence link', async () => {
+    initialLedger([bankEntry])
+    respond(classificationPath, 'GET', review())
+    const view = setup('en', { linkedEntryId: bankEntry.id })
+    await flushPromises()
+    expect(bankPanel(view).text()).toContain(firstObservation.filename)
+    expect(document.activeElement?.id).toBe('bank-entry-review-heading')
+
+    view.unmount()
+    initialLedger([bankEntry], ownerList({ items: [manual] }))
+    respond(ownerDetailPath, 'GET', { current: manual, history: [createdManual] } satisfies Bank['BankOwnerMovementDetail'])
+    const movementView = setup('en', { linkedMovementId: manual.id })
+    await flushPromises()
+    expect(ownerPanel(movementView).text()).toContain(manual.evidence)
+    expect(document.activeElement?.id).toBe('bank-owner-detail')
+  })
+
   it('shows an empty annual result and saves a dated manual drawing with raw EUR input and evidence', async () => {
     initialLedger([])
     const view = setup()

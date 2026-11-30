@@ -3,13 +3,27 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard } from 'naive-ui'
-import { fetchIncomeTaxWorksheet, type IncomeTaxRow, type IncomeTaxSource, type IncomeTaxWorksheet } from '../../api/incomeTax'
+import {
+  fetchIncomeTaxWorksheet, type AnnualIncomeTaxWorksheet, type BookBalanceRow, type BookPosition,
+  type IncomeTaxRow, type IncomeTaxSource,
+} from '../../api/incomeTax'
 import IncomeTaxAllocationEditor from '../../components/reports/IncomeTaxAllocationEditor.vue'
 import IncomeTaxAmount from '../../components/reports/IncomeTaxAmount.vue'
+import IncomeTaxBalanceSheet from '../../components/reports/IncomeTaxBalanceSheet.vue'
+import IncomeTaxBookSupplementEditor from '../../components/reports/IncomeTaxBookSupplementEditor.vue'
 import IncomeTaxSources from '../../components/reports/IncomeTaxSources.vue'
 import IncomeTaxSupplementEditor from '../../components/reports/IncomeTaxSupplementEditor.vue'
 
-type WorksheetEdit = { kind: 'allocation'; source: IncomeTaxSource } | { kind: 'supplement'; row: IncomeTaxRow }
+type WorksheetEdit =
+  | { kind: 'allocation'; source: IncomeTaxSource }
+  | { kind: 'supplement'; row: IncomeTaxRow }
+  | { kind: 'book'; row: BookBalanceRow; position: BookPosition }
+
+const savedMessages: Record<WorksheetEdit['kind'], string> = {
+  allocation: 'incomeTax.saved',
+  supplement: 'incomeTax.supplement.saved',
+  book: 'incomeTax.balance.editor.saved',
+}
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -22,7 +36,7 @@ const currentYear = Number(new Intl.DateTimeFormat('en-GB', {
 }).format(new Date()))
 const year = ref<number | ''>(readYear(route.query.year) ?? currentYear)
 const yearInput = ref<HTMLInputElement | null>(null)
-const worksheet = ref<IncomeTaxWorksheet | null>(null)
+const worksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
 const busy = ref(false)
 const failed = ref(false)
 const editing = ref<WorksheetEdit | null>(null)
@@ -39,13 +53,17 @@ const accountingBasisUnavailable = computed(() => {
 })
 const sections = computed(() => {
   const groups = new Map<IncomeTaxRow['section'], IncomeTaxRow[]>()
+  const bookRows = new Set<string>(worksheet.value?.balance_sheet.rows.map(row => row.id))
+  bookRows.add('equity_result').add('book_profit')
   for (const row of worksheet.value?.rows ?? []) {
+    if (bookRows.has(row.id)) continue
     const group = groups.get(row.section)
     if (group) group.push(row)
     else groups.set(row.section, [row])
   }
   return groups
 })
+const filingRows = computed(() => new Map(worksheet.value?.rows.map(row => [row.id, row])))
 const labels = computed(() => new Map(worksheet.value?.rows.map(row => [row.id, row.label])))
 const parentLabels = computed(() => {
   const result = new Map<string, string>()
@@ -92,15 +110,15 @@ function findSources(ids: string[]) {
   })
 }
 
-async function load(selectedYear: number) {
+async function load(selectedYear: number, savedKind: WorksheetEdit['kind'] | null = null) {
   const generation = ++loadGeneration
   busy.value = true
   failed.value = false
-  saved.value = null
+  saved.value = savedKind
   worksheet.value = null
   editing.value = null
   editingTrigger = null
-  expandedRowId.value = null
+  if (!savedKind) expandedRowId.value = null
   try {
     const result = await fetchIncomeTaxWorksheet(selectedYear)
     if (generation === loadGeneration) worksheet.value = result
@@ -133,17 +151,15 @@ async function cancelEdit() {
   else yearInput.value?.focus()
 }
 
-async function finishEdit(result: IncomeTaxWorksheet) {
-  if (!editing.value || result.year !== worksheet.value?.year) return
-  applyRefreshed(result)
-  saved.value = editing.value.kind
-  editing.value = null
+async function finishEdit(resultYear: number) {
+  if (!editing.value || resultYear !== worksheet.value?.year || resultYear !== readYear(route.query.year)) return
+  void load(resultYear, editing.value.kind)
   await nextTick()
   savedNotice.value?.focus()
 }
 
-function applyRefreshed(result: IncomeTaxWorksheet) {
-  if (editing.value && result.year === worksheet.value?.year) worksheet.value = result
+function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
+  if (editing.value && result.year === worksheet.value?.year && result.year === readYear(route.query.year)) worksheet.value = result
 }
 </script>
 
@@ -163,7 +179,10 @@ function applyRefreshed(result: IncomeTaxWorksheet) {
         </form>
       </header>
 
-      <NAlert v-if="failed" type="error" role="alert">{{ t('incomeTax.loadFailed') }}</NAlert>
+      <p v-if="saved" ref="savedNotice" tabindex="-1" role="status">{{ t(savedMessages[saved]) }}</p>
+      <NAlert v-if="failed" type="error" role="alert">
+        {{ t(saved ? 'incomeTax.refreshAfterSaveFailed' : 'incomeTax.loadFailed') }}
+      </NAlert>
       <p v-if="busy" role="status">{{ t('incomeTax.loading') }}</p>
 
       <template v-if="worksheet">
@@ -264,16 +283,12 @@ function applyRefreshed(result: IncomeTaxWorksheet) {
           </dl>
         </section>
 
-        <p v-if="saved" ref="savedNotice" tabindex="-1" role="status">
-          {{ t(saved === 'allocation' ? 'incomeTax.saved' : 'incomeTax.supplement.saved') }}
-        </p>
-
         <IncomeTaxAllocationEditor
           v-if="editing?.kind === 'allocation'"
           :source="editing.source"
           :worksheet="worksheet"
           @refreshed="applyRefreshed"
-          @saved="finishEdit"
+          @saved="finishEdit($event.year)"
           @cancel="cancelEdit"
         />
         <IncomeTaxSupplementEditor
@@ -281,8 +296,26 @@ function applyRefreshed(result: IncomeTaxWorksheet) {
           :row="editing.row"
           :worksheet="worksheet"
           @refreshed="applyRefreshed"
-          @saved="finishEdit"
+          @saved="finishEdit($event.year)"
           @cancel="cancelEdit"
+        />
+        <IncomeTaxBookSupplementEditor
+          v-else-if="editing?.kind === 'book'"
+          :sheet="worksheet.balance_sheet"
+          :row="editing.row"
+          :position="editing.position"
+          :label="filingRows.get(editing.row.id)?.label ?? t(`incomeTax.balance.rows.${editing.row.id}`)"
+          :other-current-debt-label="filingRows.get('other_current_debt')?.label"
+          @refreshed="applyRefreshed"
+          @saved="finishEdit($event.book_year.year)"
+          @cancel="cancelEdit"
+        />
+
+        <IncomeTaxBalanceSheet
+          :sheet="worksheet.balance_sheet"
+          :filing-rows="filingRows"
+          :disabled="!!editing"
+          @edit="(row, position) => startEditing({ kind: 'book', row, position })"
         />
 
         <template v-if="worksheet.edition && worksheet.availability === 'supported' && !accountingBasisUnavailable && worksheet.profit_loss">

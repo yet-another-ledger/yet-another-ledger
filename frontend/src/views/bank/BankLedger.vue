@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTable, NTag } from 'naive-ui'
 import {
@@ -26,10 +26,13 @@ interface OpeningDraft {
   sourceId: string
   expected_version: number
   opening_date: string
+  account_opened_on: string
+  accountOpenedOnEdited: boolean
   balance: string
   reason: string
 }
 
+const props = defineProps<{ linkedAccountId?: string; linkedEntryId?: string; linkedMovementId?: string }>()
 const { t } = useI18n()
 const { theme } = useTheme()
 const ledger = ref<BankLedger | null>(null)
@@ -62,6 +65,10 @@ const replacementOptions = computed(() => sources.value.map(source => ({
 const editingSource = computed(() =>
   draft.value?.kind === 'opening' ? sourcesById.value.get(draft.value.sourceId) : undefined,
 )
+const accountOpenedAfterBaseline = computed(() => {
+  const input = draft.value
+  return input?.kind === 'opening' && !!input.opening_date && input.account_opened_on > input.opening_date
+})
 const canStart = computed(() => !draft.value && !!ledger.value && !loading.value && !saving.value && !loadFailed.value)
 const canSave = computed(() => {
   if (!draft.value || loading.value || saving.value || loadFailed.value) return false
@@ -70,6 +77,7 @@ const canSave = computed(() => {
   }
   return !!editingSource.value &&
     !!draft.value.opening_date &&
+    !accountOpenedAfterBaseline.value &&
     !!draft.value.balance.trim() &&
     (draft.value.expected_version === 0 || !!draft.value.reason.trim())
 })
@@ -81,14 +89,17 @@ async function load() {
   try {
     const nextLedger = await readBankLedger()
     const input = draft.value
-    if (input?.kind === 'opening' && conflict.value?.code === 'BANK_OPENING_VERSION_CONFLICT') {
+    if (input?.kind === 'opening') {
       const source = nextLedger.sources.find(item => item.id === input.sourceId)
-      const version = source?.opening?.version ?? 0
-      if (!source || version < conflict.value.current_version) {
-        loadFailed.value = true
-        return
+      if (conflict.value?.code === 'BANK_OPENING_VERSION_CONFLICT') {
+        const version = source?.opening?.version ?? 0
+        if (!source || version < conflict.value.current_version) {
+          loadFailed.value = true
+          return
+        }
+        input.expected_version = version
       }
-      input.expected_version = version
+      if (!input.accountOpenedOnEdited) input.account_opened_on = source?.opening?.account_opened_on ?? ''
     }
     ledger.value = nextLedger
   } catch {
@@ -148,6 +159,8 @@ function startOpening(source: BankSource) {
     sourceId: source.id,
     expected_version: source.opening?.version ?? 0,
     opening_date: source.opening?.opening_date ?? '',
+    account_opened_on: source.opening?.account_opened_on ?? '',
+    accountOpenedOnEdited: false,
     balance: source.opening?.balance ?? '',
     reason: '',
   }
@@ -181,6 +194,9 @@ async function save() {
         expected_version: input.expected_version,
         opening_date: input.opening_date,
         balance: input.balance,
+        ...(input.accountOpenedOnEdited && (input.account_opened_on || input.expected_version > 0)
+          ? { account_opened_on: input.account_opened_on || null }
+          : {}),
         ...(input.expected_version > 0 ? { reason: input.reason } : {}),
       })
       saveNotice.value = { key: 'openingSaved', account: source.label }
@@ -200,6 +216,15 @@ async function save() {
 }
 
 onMounted(load)
+watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId], ([loaded, account, entry]) => {
+  if (!loaded) return
+  if (entry) {
+    entryReviewTrigger.value = null
+    reviewingEntryId.value = entry
+  } else if (account) {
+    focusField(`bank-account-${account}`)
+  }
+})
 </script>
 
 <template>
@@ -271,6 +296,9 @@ onMounted(load)
               date: editingSource.opening.opening_date,
             }) }}
           </p>
+          <p v-if="editingSource?.opening?.account_opened_on">
+            {{ t('bankLedger.currentAccountOpenedOn', { date: editingSource.opening.account_opened_on }) }}
+          </p>
           <n-form-item
             :label="t('bankLedger.openingDate')"
             :label-props="{ for: 'bank-opening-date' }"
@@ -281,10 +309,38 @@ onMounted(load)
               v-model="draft.opening_date"
               class="bank-date-input"
               type="date"
+              aria-describedby="bank-opening-date-hint"
               :style="{ colorScheme: theme ? 'dark' : 'light' }"
               :disabled="saving"
               required
             />
+            <template #feedback>
+              <span id="bank-opening-date-hint">{{ t('bankLedger.openingDateHint') }}</span>
+            </template>
+          </n-form-item>
+          <n-form-item
+            :label="t('bankLedger.accountOpenedOn')"
+            :label-props="{ for: 'bank-account-opened-on' }"
+            :validation-status="accountOpenedAfterBaseline ? 'error' : undefined"
+          >
+            <input
+              id="bank-account-opened-on"
+              v-model="draft.account_opened_on"
+              class="bank-date-input"
+              type="date"
+              aria-describedby="bank-account-opened-on-hint"
+              :aria-invalid="accountOpenedAfterBaseline"
+              :max="draft.opening_date || undefined"
+              :style="{ colorScheme: theme ? 'dark' : 'light' }"
+              :disabled="saving"
+              @input="draft.accountOpenedOnEdited = true"
+            />
+            <template #feedback>
+              <span id="bank-account-opened-on-hint">
+                {{ t(draft.expected_version > 0 ? 'bankLedger.reviseAccountOpenedOnHint' : 'bankLedger.accountOpenedOnHint') }}
+                <span v-if="accountOpenedAfterBaseline" role="status">{{ t('bankLedger.accountOpenedOnAfterBaseline') }}</span>
+              </span>
+            </template>
           </n-form-item>
           <n-form-item
             :label="t('bankLedger.openingBalance')"
@@ -327,6 +383,8 @@ onMounted(load)
       <n-card
         v-for="{ source, balance, coverageGaps } in accounts"
         :key="source.id"
+        :id="`bank-account-${source.id}`"
+        tabindex="-1"
         size="small"
         class="bank-account"
         :title="source.label"
@@ -349,6 +407,10 @@ onMounted(load)
               <time v-if="balance.balance_as_of" :datetime="balance.balance_as_of">{{ balance.balance_as_of }}</time>
               <span v-else>—</span>
             </dd>
+          </div>
+          <div v-if="source.opening?.account_opened_on">
+            <dt>{{ t('bankLedger.accountOpenedOnRead') }}</dt>
+            <dd><time :datetime="source.opening.account_opened_on">{{ source.opening.account_opened_on }}</time></dd>
           </div>
           <div>
             <dt>{{ t('bankLedger.verification') }}</dt>
@@ -387,6 +449,7 @@ onMounted(load)
       v-if="ledger"
       :refresh-version="ownerRefreshVersion"
       :reviewing-entry-id="reviewingEntryId"
+      :linked-movement-id="linkedMovementId"
       @review-entry="reviewEntry"
       @changed="entryRefreshVersion++"
     />

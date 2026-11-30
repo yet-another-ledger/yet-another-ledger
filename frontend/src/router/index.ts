@@ -170,6 +170,11 @@ const routes: RouteRecordRaw[] = [
         path: 'bank-ledger',
         name: 'bank-ledger',
         component: () => import('../views/bank/BankLedger.vue'),
+        props: ({ query }) => ({
+          linkedAccountId: typeof query.account === 'string' ? query.account : undefined,
+          linkedEntryId: typeof query.entry === 'string' ? query.entry : undefined,
+          linkedMovementId: typeof query.movement === 'string' ? query.movement : undefined,
+        }),
         meta: { requiresAuth: true },
       },
       {

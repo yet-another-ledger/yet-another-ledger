@@ -67,6 +67,11 @@ class BankOpeningConfirm(BaseModel):
 
     expected_version: int = Field(ge=0, strict=True, description="Use 0 for the first opening.")
     opening_date: date
+    account_opened_on: date | None = Field(
+        default=None,
+        description="Evidenced date the bank account was first opened. On correction, omit to "
+        "preserve the previous date or send null to clear it.",
+    )
     balance: BankAmountInput = Field(
         description="EUR balance as a decimal string with up to 15 whole digits "
         "and two decimal places."
@@ -80,6 +85,11 @@ class BankOpeningConfirm(BaseModel):
             raise ValueError("Enter the opening date as YYYY-MM-DD.")
         return value
 
+    @field_validator("account_opened_on", mode="before")
+    @classmethod
+    def require_account_date_string(cls, value: object) -> str | None:
+        return None if value is None else cls.require_date_string(value)
+
     @field_validator("balance", mode="before", json_schema_input_type=str)
     @classmethod
     def require_balance_string(cls, value: object) -> str:
@@ -91,12 +101,15 @@ class BankOpeningConfirm(BaseModel):
     def require_revision_reason(self) -> Self:
         if self.expected_version > 0 and self.reason is None:
             raise ValueError("A reason is required to correct a confirmed opening.")
+        if self.account_opened_on is not None and self.account_opened_on > self.opening_date:
+            raise ValueError("The account opening date cannot follow the book baseline.")
         return self
 
 
 class BankOpeningRead(BaseModel):
     version: int
     opening_date: date
+    account_opened_on: date | None = None
     balance: Decimal
     confirmed_at: datetime
 

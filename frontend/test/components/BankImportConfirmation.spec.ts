@@ -40,6 +40,13 @@ const groupB: S['BankPostingGroup'] = {
   coverage_start: '2026-02-01', coverage_end: '2026-02-28', opening_balance: '-15.00', closing_balance: '-15.00',
   booked_movement: '0.00', entry_count: 0, new_entries: 0,
 }
+const openingDateConflict: S['BankPostingIssue'] = {
+  code: 'ACCOUNT_OPENING_DATE_CONFLICT',
+  message: 'Server detail for the opening date conflict',
+  account_opened_on: '2026-02-13',
+  expected_balance: null,
+  reported_balance: null,
+}
 const observed: S['BankPostingObservation'] = {
   import_id: importId, review_version: 2, statement_id: statementId, candidate_id: rowId,
   filename: 'invented.xml', format: 'CAMT', location: { kind: 'XML', xml_path: '/Stmt/Ntry[1]' },
@@ -251,8 +258,11 @@ describe('Whole-file bank confirmation', () => {
     const groups = view.findAll('.posting-group')
     expect(groups[0]!.text()).toContain('Balance and coverage verified')
     expect(groups[1]!.text()).toContain('Blocked')
+    expect(groups[1]!.text()).toContain('The balances disagree with the verified account history.')
     expect(groups[1]!.text()).toContain('Expected balance-15.00 EUR')
     expect(groups[1]!.text()).toContain('Reported balance-14.00 EUR')
+    expect(groups[1]!.find('.posting-issues time').exists()).toBe(false)
+    expect(groups[1]!.findComponent(RouterLinkStub).exists()).toBe(false)
     expect(confirm(view).element.disabled).toBe(true)
     await confirm(view).trigger('click')
     expect(postedBodies()).toHaveLength(0)
@@ -278,6 +288,61 @@ describe('Whole-file bank confirmation', () => {
     expect(view.findAll('.posting-group h4').map(group => group.text())).toEqual([
       'Test account A · ' + accountA.iban, 'Test account B · ' + accountB.iban,
     ])
+  })
+
+  it.each([
+    {
+      locale: 'en', explanation: 'The statement period starts before the confirmed account opening date.',
+      dateLabel: 'Bank account opened', accountLink: 'Review account opening', reviseLabel: 'Revise statement details',
+      refreshLabel: 'Refresh confirmation checks',
+    },
+    {
+      locale: 'zh', explanation: '对账单期间的起始日早于已确认的开户日期。',
+      dateLabel: '银行账户开户日期', accountLink: '复核账户开户信息', reviseLabel: '修订对账单信息',
+      refreshLabel: '刷新确认核对结果',
+    },
+  ])('explains an account opening date conflict from both confirmation responses ($locale)', async ({
+    locale, explanation, dateLabel, accountLink, reviseLabel, refreshLabel,
+  }) => {
+    checks = plan([groupA, groupB])
+    const view = await open(locale)
+    const blocked: S['BankPostingGroup'] = { ...groupB, state: 'BLOCKED', issues: [openingDateConflict] }
+    submit = () => conflict('BANK_IMPORT_POSTING_BLOCKED', plan([groupA, blocked], 'BLOCKED'))
+    await confirm(view).trigger('click')
+    await flushPromises()
+    expect(postedBodies()).toEqual([{ expected_review_version: 2, decisions: [] }])
+    expect(confirm(view).element.disabled).toBe(true)
+
+    const issue = () => view.findAll('.posting-group')[1]!.get('.posting-issues li')
+    expect(issue().text()).toContain(explanation)
+    expect(issue().text()).toContain(dateLabel)
+    expect(issue().text()).not.toContain(openingDateConflict.message)
+    expect(issue().get('time[datetime="2026-02-13"]').text()).toBe('2026-02-13')
+    expect(view.findAllComponents(RouterLinkStub).find(link => link.text() === accountLink)?.props('to'))
+      .toEqual({ name: 'bank-ledger', query: { account: quietSourceId } })
+    expect(button(view, reviseLabel).element.disabled).toBe(false)
+
+    await button(view, refreshLabel).trigger('click')
+    await flushPromises()
+    expect(fetchMock.mock.calls.filter(([url]) => url === `${path}/confirmation-plan`)).toHaveLength(2)
+    expect(issue().get('time').text()).toBe('2026-02-13')
+    expect(confirm(view).element.disabled).toBe(true)
+    await confirm(view).trigger('click')
+    expect(postedBodies()).toHaveLength(1)
+  })
+
+  it('keeps the opening conflict actionable when the optional issue date is null', async () => {
+    checks = plan([groupA, {
+      ...groupB, state: 'BLOCKED', issues: [{ ...openingDateConflict, account_opened_on: null }],
+    }], 'BLOCKED')
+    const view = await open()
+    const issue = view.get('.posting-issues li')
+    expect(issue.text()).toContain('The statement period starts before the confirmed account opening date.')
+    expect(issue.find('time').exists()).toBe(false)
+    expect(issue.text()).not.toContain(openingDateConflict.message)
+    expect(view.findAllComponents(RouterLinkStub).find(link => link.text() === 'Review account opening')?.props('to'))
+      .toEqual({ name: 'bank-ledger', query: { account: quietSourceId } })
+    expect(confirm(view).element.disabled).toBe(true)
   })
 
   it('shows XML, CSV and PDF evidence locations and submits two typed choices for equal amounts', async () => {

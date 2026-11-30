@@ -23,6 +23,7 @@ from jai.schemas.bank import (
     BankSourceRead,
 )
 from jai.services.bank_posting_chain import (
+    account_opened_on_issue,
     booking_spans,
     coverage_from_opening,
     coverage_gaps,
@@ -59,6 +60,7 @@ def _opening_read(
     return BankOpeningRead(
         version=revision.version if revision is not None else 1,
         opening_date=opening.opening_date,
+        account_opened_on=opening.account_opened_on,
         balance=quantize_to_minor_unit(opening.balance),
         confirmed_at=opening.confirmed_at,
     )
@@ -186,9 +188,16 @@ async def confirm_opening(
     balance = quantize_to_minor_unit(body.balance)
     if balance.is_zero():
         balance = abs(balance)
-    if current_version:
+    account_opened_on = body.account_opened_on
+    if source.opening is not None and "account_opened_on" not in body.model_fields_set:
+        account_opened_on = source.opening.account_opened_on
+    if account_opened_on is not None and account_opened_on > body.opening_date:
+        raise BankOpeningEvidenceConflict(current_version)
+    if current_version or account_opened_on is not None:
         history = (await read_accounts(session, {source_id}))[source_id].periods
-        if opening_issues(history, body.opening_date, balance, booking_spans(history)):
+        if opening_issues(history, body.opening_date, balance, booking_spans(history)) or any(
+            account_opened_on_issue(account_opened_on, period.coverage_start) for period in history
+        ):
             raise BankOpeningEvidenceConflict(current_version)
     confirmed_at = datetime.now(UTC)
     if current_version == 0:
@@ -197,6 +206,7 @@ async def confirm_opening(
                 company_id=company_id,
                 source_id=source_id,
                 opening_date=body.opening_date,
+                account_opened_on=account_opened_on,
                 balance=balance,
                 reason=body.reason,
                 confirmed_by=actor_id,
@@ -210,6 +220,7 @@ async def confirm_opening(
                 source_id=source_id,
                 version=new_version,
                 opening_date=body.opening_date,
+                account_opened_on=account_opened_on,
                 balance=balance,
                 reason=body.reason,
                 confirmed_by=actor_id,
@@ -221,6 +232,7 @@ async def confirm_opening(
     source.opening = BankOpeningRead(
         version=new_version,
         opening_date=body.opening_date,
+        account_opened_on=account_opened_on,
         balance=balance,
         confirmed_at=confirmed_at,
     )

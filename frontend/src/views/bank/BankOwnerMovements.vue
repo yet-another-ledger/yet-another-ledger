@@ -25,7 +25,7 @@ type Draft =
   | { kind: 'revise'; fields: BankOwnerMovementInput; reason: string }
   | { kind: 'void'; reason: string }
 
-const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null }>()
+const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null; linkedMovementId?: string }>()
 const emit = defineEmits<{ reviewEntry: [id: string, event: MouseEvent]; changed: [] }>()
 const { t } = useI18n()
 const { theme } = useTheme()
@@ -112,9 +112,13 @@ function openMovement(movement: BankOwnerMovement, event: MouseEvent) {
     if (movement.bank_entry_id) emit('reviewEntry', movement.bank_entry_id, event)
     return
   }
-  openingButton.value = event.currentTarget as HTMLElement
+  openManualMovement(movement.id, event.currentTarget as HTMLElement)
+}
+
+function openManualMovement(id: string, origin: HTMLElement | null) {
+  openingButton.value = origin
   decision.clearFeedback()
-  selectedId.value = movement.id
+  selectedId.value = id
   detail.value = null
   notice.value = null
   focusField('bank-owner-detail')
@@ -229,7 +233,15 @@ async function saveMovement() {
   focusField('bank-owner-detail')
 }
 
-onMounted(loadList)
+function openLinkedMovement(id: string | undefined) {
+  if (id && canOpen.value) openManualMovement(id, null)
+}
+
+onMounted(() => {
+  void loadList()
+  openLinkedMovement(props.linkedMovementId)
+})
+watch(() => props.linkedMovementId, openLinkedMovement)
 watch(() => props.refreshVersion, () => {
   clearBankCandidateReview()
   void loadList()

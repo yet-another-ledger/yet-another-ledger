@@ -36,6 +36,11 @@ from jai.models.battery import (  # noqa: F401
     BatteryAssetRevision,
 )
 from jai.models.binary_asset import BinaryAsset  # noqa: F401
+from jai.models.book_year import (  # noqa: F401
+    BookSupplementDecisionRecord,
+    BookSupplementRevisionRecord,
+    BookYear,
+)
 from jai.models.company import Company  # noqa: F401
 from jai.models.content import (  # noqa: F401
     ContentBlock,

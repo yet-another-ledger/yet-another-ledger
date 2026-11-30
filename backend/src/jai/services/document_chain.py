@@ -9,10 +9,10 @@ the API and Vue layer from performing settlement arithmetic.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -162,6 +162,32 @@ class _PaymentMetadata(_EventMetadata):
         return value
 
 
+class PaymentSettlementFact(_EventMetadata):
+    """Effective cash facts retained for the book even when the row disappears."""
+
+    payment_date: date
+    amount: Decimal = Field(gt=0, allow_inf_nan=False)
+    base_amount: Decimal = Field(gt=0, allow_inf_nan=False)
+
+    @classmethod
+    def from_payment(cls, payment: Payment) -> PaymentSettlementFact:
+        return cls(
+            payment_date=payment.payment_date,
+            amount=Decimal(str(payment.amount)),
+            base_amount=Decimal(str(payment.base_amount)),
+        )
+
+
+class _PaymentUpdateMetadata(_PaymentMetadata):
+    before: PaymentSettlementFact
+    after: PaymentSettlementFact
+
+
+class _PaymentDeleteMetadata(_PaymentMetadata):
+    before: PaymentSettlementFact
+    after: None
+
+
 class _CreditRelationMetadata(_EventMetadata):
     credit_note_id: uuid.UUID
 
@@ -182,19 +208,40 @@ _EVENT_METADATA_MODELS: dict[DocumentChainEventType, type[_EventMetadata]] = {
     DocumentChainEventType.INVOICE_STATUS_CHANGED: _InvoiceStatusMetadata,
     DocumentChainEventType.INVOICE_DELETED: _InvoiceKindMetadata,
     DocumentChainEventType.QUOTE_PAYMENT_CREATED: _PaymentMetadata,
-    DocumentChainEventType.QUOTE_PAYMENT_UPDATED: _PaymentMetadata,
-    DocumentChainEventType.QUOTE_PAYMENT_DELETED: _PaymentMetadata,
+    DocumentChainEventType.QUOTE_PAYMENT_UPDATED: _PaymentUpdateMetadata,
+    DocumentChainEventType.QUOTE_PAYMENT_DELETED: _PaymentDeleteMetadata,
     DocumentChainEventType.INVOICE_PAYMENT_CREATED: _PaymentMetadata,
-    DocumentChainEventType.INVOICE_PAYMENT_UPDATED: _PaymentMetadata,
-    DocumentChainEventType.INVOICE_PAYMENT_DELETED: _PaymentMetadata,
+    DocumentChainEventType.INVOICE_PAYMENT_UPDATED: _PaymentUpdateMetadata,
+    DocumentChainEventType.INVOICE_PAYMENT_DELETED: _PaymentDeleteMetadata,
     DocumentChainEventType.REFUND_CREATED: _PaymentMetadata,
-    DocumentChainEventType.REFUND_UPDATED: _PaymentMetadata,
-    DocumentChainEventType.REFUND_DELETED: _PaymentMetadata,
+    DocumentChainEventType.REFUND_UPDATED: _PaymentUpdateMetadata,
+    DocumentChainEventType.REFUND_DELETED: _PaymentDeleteMetadata,
     DocumentChainEventType.REPLACEMENT_CREATED: _CreditRelationMetadata,
     DocumentChainEventType.COMPENSATING_INVOICE_CREATED: _CreditRelationMetadata,
     DocumentChainEventType.PROJECT_CANCELLATION_CREDIT_CREATED: _CancellationCreditMetadata,
     DocumentChainEventType.INVOICE_REVISED: _InvoiceRevisionMetadata,
 }
+
+PAYMENT_SETTLEMENT_CHANGE_TYPES = frozenset(
+    event_type for event_type, model in _EVENT_METADATA_MODELS.items()
+    if model in {_PaymentUpdateMetadata, _PaymentDeleteMetadata}
+)
+
+
+def has_dated_payment_change(event: DocumentChainEvent) -> bool:
+    if event.event_type not in PAYMENT_SETTLEMENT_CHANGE_TYPES:
+        return False
+    try:
+        _EVENT_METADATA_MODELS[event.event_type].model_validate(event.metadata_json)
+    except ValidationError:
+        return False
+    return True
+
+
+def _event_metadata_for_read(event: DocumentChainEvent) -> dict[str, object]:
+    if event.event_type not in PAYMENT_SETTLEMENT_CHANGE_TYPES:
+        return event.metadata_json
+    return {key: value for key, value in event.metadata_json.items() if key in {"payment_id", "amount"}}
 
 
 class ModeConflictError(ValueError):
@@ -785,7 +832,7 @@ async def get_document_chain(
             quote_id=event.quote_id,
             invoice_id=event.invoice_id,
             actor_user_id=event.actor_user_id,
-            metadata=event.metadata_json,
+            metadata=_event_metadata_for_read(event),
         )
         for event in events
     ]
@@ -996,7 +1043,7 @@ async def get_invoice_document_chain(
                 id=event.id, event_type=event.event_type, occurred_at=event.occurred_at,
                 event_order=event.event_order,
                 quote_id=event.quote_id, invoice_id=event.invoice_id,
-                actor_user_id=event.actor_user_id, metadata=event.metadata_json,
+                actor_user_id=event.actor_user_id, metadata=_event_metadata_for_read(event),
             )
             for event in events
         ]

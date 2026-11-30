@@ -23,6 +23,9 @@ class Period:
     opening: Decimal
     closing: Decimal
     rows: dict[UUID, BankPostingObservation]
+    import_id: UUID | None = None
+    file_id: UUID | None = None
+    filename: str | None = None
 
     @property
     def span(self) -> DaySpan:
@@ -93,6 +96,19 @@ def balance_at(period: Period, day: int, days: dict[UUID, list[DaySpan]]) -> Dec
         elif options[0][0] < day:
             return None
     return balance
+
+
+def account_opened_on_issue(
+    account_opened_on: date | None, coverage_start: date,
+) -> BankPostingIssue | None:
+    if account_opened_on is None or coverage_start >= account_opened_on:
+        return None
+    return BankPostingIssue(
+        code="ACCOUNT_OPENING_DATE_CONFLICT",
+        message=f"The statement claims coverage before the confirmed account opening date "
+        f"({account_opened_on.isoformat()}).",
+        account_opened_on=account_opened_on,
+    )
 
 
 def opening_issues(

@@ -61,6 +61,7 @@ class BankOpening(Base):
     company_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     source_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     opening_date: Mapped[date]
+    account_opened_on: Mapped[date | None]
     balance: Mapped[Decimal] = mapped_column(Numeric(18, 3))
     reason: Mapped[str | None] = mapped_column(Text)
     confirmed_by: Mapped[uuid.UUID]
@@ -84,6 +85,7 @@ class BankOpeningRevision(Base):
     source_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     version: Mapped[int] = mapped_column(primary_key=True)
     opening_date: Mapped[date]
+    account_opened_on: Mapped[date | None]
     balance: Mapped[Decimal] = mapped_column(Numeric(18, 3))
     reason: Mapped[str] = mapped_column(Text)
     confirmed_by: Mapped[uuid.UUID]

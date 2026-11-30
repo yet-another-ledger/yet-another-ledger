@@ -53,6 +53,10 @@ def _read(response: Response, code: int = 200) -> dict:
     return response.json()
 
 
+def _filing(worksheet: dict) -> dict:
+    return {key: value for key, value in worksheet.items() if key != "balance_sheet"}
+
+
 def _rows(worksheet: dict) -> dict:
     return {item["id"]: item for item in worksheet["rows"]}
 
@@ -213,7 +217,7 @@ async def test_common_accruals_and_versioned_splits(
 
     saved = _read(await db_client.put(_ALLOCATIONS, json=valid))
     assert saved == {**preview, "allocation_version": 1}
-    assert _read(await db_client.get(_WORKSHEET)) == saved
+    assert _filing(_read(await db_client.get(_WORKSHEET))) == saved
     assert _read(await db_client.get(_M10)) == report
     audit = _read(await db_client.get(f"{_ALLOCATIONS}/1"))
     change, = audit["changes"]
@@ -443,7 +447,7 @@ async def test_concurrent_save_basis_refresh_and_runtime_isolation(
     assert _sources(reset_preview)[bill["id"]]["can_restore_automatic"] is False
     reset_saved = _read(await db_client.put(_ALLOCATIONS, json=reset))
     assert reset_saved == {**reset_preview, "allocation_version": 2}
-    assert _read(await db_client.get(_WORKSHEET)) == reset_saved
+    assert _filing(_read(await db_client.get(_WORKSHEET))) == reset_saved
     reset_change, = _read(await db_client.get(f"{_ALLOCATIONS}/2"))["changes"]
     assert reset_change["previous_mode"] == "unassigned"
     assert reset_change["previous_can_restore_automatic"] is True
@@ -530,7 +534,7 @@ async def test_supplements_preview_and_save_with_source_allocations(
     assert _read(await db_client.get(_WORKSHEET)) == initial
     saved = _read(await db_client.put(_ALLOCATIONS, json=command))
     assert saved == {**preview, "allocation_version": 1}
-    assert _read(await db_client.get(_WORKSHEET)) == saved
+    assert _filing(_read(await db_client.get(_WORKSHEET))) == saved
     assert _read(await db_client.get(_M10)) == native
     first_audit = _read(await db_client.get(f"{_ALLOCATIONS}/1"))
     decisions = {item["row_id"]: item for item in first_audit["supplement_changes"]}
@@ -610,7 +614,7 @@ async def test_same_edition_version_keeps_country_specific_history(
     _read(await db_client.put("/api/v1/company", json={
         "name": "Shared edition token", "base_currency": "EUR", "country_code": "NL",
     }))
-    assert _read(await db_client.get(_WORKSHEET)) == saved_nl
+    assert _filing(_read(await db_client.get(_WORKSHEET))) == saved_nl
 
 
 async def test_currency_basis_tracks_recognized_document_snapshots(db_client: AsyncClient) -> None:

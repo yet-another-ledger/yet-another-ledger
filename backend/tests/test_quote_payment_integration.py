@@ -1339,7 +1339,9 @@ class TestQuotePaymentConversion:
         assert positions == sorted(positions)
 
     async def test_payment_racing_conversion_is_never_left_unattached(
-        self, db_client: AsyncClient
+        self,
+        db_client: AsyncClient,
+        db_session_maker: async_sessionmaker[AsyncSession],
     ) -> None:
         await _full_auth(db_client)
         seeds = await _setup_company(db_client)
@@ -1356,11 +1358,37 @@ class TestQuotePaymentConversion:
             db_client.post(f"/api/v1/quotes/{quote['id']}/convert"),
         )
         assert convert_request.status_code == 201, convert_request.text
-        assert payment_request.status_code in (201, 422), payment_request.text
-        aggregate = await db_client.get(f"/api/v1/quotes/{quote['id']}/payments")
-        assert aggregate.status_code == 200
-        for payment in aggregate.json()["items"]:
-            assert payment["invoice_id"] == convert_request.json()["id"]
+        assert payment_request.status_code in (201, 409, 422), payment_request.text
+        invoice_id = convert_request.json()["id"]
+
+        # Conversion can acquire the quote lock before the receipt is recorded.
+        expected_payment_ids: list[str] = []
+        if payment_request.status_code == 201:
+            (receipt,) = payment_request.json()["items"]
+            expected_payment_ids.append(receipt["id"])
+        elif payment_request.status_code == 409:
+            assert payment_request.json()["detail"]["code"] == "MODE_CONFLICT", payment_request.text
+
+        quote_payments = await db_client.get(f"/api/v1/quotes/{quote['id']}/payments")
+        invoice_payments = await db_client.get(f"/api/v1/invoices/{invoice_id}/payments")
+        assert quote_payments.status_code == 200, quote_payments.text
+        assert invoice_payments.status_code == 200, invoice_payments.text
+        quote_aggregate = quote_payments.json()
+        invoice_items = invoice_payments.json()["items"]
+        assert quote_aggregate["converted_invoice_id"] == invoice_id
+        assert [payment["id"] for payment in quote_aggregate["items"]] == expected_payment_ids
+        assert [payment["id"] for payment in invoice_items] == expected_payment_ids
+        for payment in quote_aggregate["items"]:
+            assert payment["invoice_id"] == invoice_id
+
+        async with db_session_maker() as session:
+            persisted_payments = await session.execute(
+                select(Payment.id, Payment.quote_id, Payment.invoice_id)
+            )
+            assert persisted_payments.all() == [
+                (uuid.UUID(payment_id), uuid.UUID(quote["id"]), uuid.UUID(invoice_id))
+                for payment_id in expected_payment_ids
+            ]
 
     async def test_partial_deposit_transfers_and_draft_delete_restores_quote(
         self, db_client: AsyncClient

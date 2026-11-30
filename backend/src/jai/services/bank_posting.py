@@ -37,7 +37,12 @@ from jai.schemas.bank_posting import (
     BankPostingResult,
 )
 from jai.services import bank, bank_camt, bank_import
-from jai.services.bank_posting_chain import Period, chain_issues, coverage_from_opening
+from jai.services.bank_posting_chain import (
+    Period,
+    account_opened_on_issue,
+    chain_issues,
+    coverage_from_opening,
+)
 from jai.services.bank_posting_evidence import (
     Candidate,
     Identity,
@@ -236,18 +241,22 @@ def _plan_group(
                 message="The original statement identifies a different source account.",
             )
         )
-    if source is not None and source.opening is None:
+    opening = source.opening if source is not None else None
+    if source is not None and opening is None:
         issues.append(
             BankPostingIssue(
                 code="OPENING_REQUIRED",
                 message="Confirm this source's opening balance and date.",
             )
         )
+    if opening is not None and group.coverage_start is not None:
+        if issue := account_opened_on_issue(opening.account_opened_on, group.coverage_start):
+            issues.append(issue)
     display = _group_display(group, movement, issues)
     if issues:
         return display, None
 
-    assert source is not None and source.opening is not None and account is not None
+    assert source is not None and opening is not None and account is not None
     assert group.coverage_start is not None and group.coverage_end is not None
     assert display.opening_balance is not None and display.closing_balance is not None
     span = group.coverage_start.toordinal(), group.coverage_end.toordinal() + 1
@@ -275,7 +284,7 @@ def _plan_group(
         closing=display.closing_balance,
         rows={entry_id: row.observation for entry_id, row in by_entry.items()},
     )
-    display.issues.extend(chain_issues(period, account.periods, source.opening))
+    display.issues.extend(chain_issues(period, account.periods, opening))
     if display.issues:
         display.state = "BLOCKED"
         return display, None

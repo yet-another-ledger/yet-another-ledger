@@ -489,6 +489,13 @@ async def read_worksheet(
     session: AsyncSession, company_id: uuid.UUID, year: int,
 ) -> IncomeTaxWorksheet:
     await _begin(session, company_id)
+    return await project_worksheet_on_snapshot(session, company_id, year)
+
+
+async def project_worksheet_on_snapshot(
+    session: AsyncSession, company_id: uuid.UUID, year: int,
+) -> IncomeTaxWorksheet:
+    """Build the worksheet in a snapshot already scoped to the company."""
     return _project(await _load_projection(session, company_id, year))
 
 
