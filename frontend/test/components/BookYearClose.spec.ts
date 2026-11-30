@@ -48,6 +48,7 @@ async function open(path: string) {
     history: createMemoryHistory(),
     routes: [
       { name: 'report-income-tax', path: report, component: IncomeTaxWorksheet },
+      { name: 'report-income-tax-filing', path: `${report}/:year/filing`, component: placeholder },
       { name: 'report-book-year-preview', path: `${report}/:year/pre-close`, component: BookYearClose },
       { name: 'report-book-year-versions', path: `${report}/:year/book-versions`, component: BookYearClose },
       { name: 'report-book-year-version', path: `${report}/:year/book-versions/:version`, component: BookYearClose },

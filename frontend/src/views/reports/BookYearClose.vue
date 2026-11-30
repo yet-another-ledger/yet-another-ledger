@@ -8,7 +8,7 @@ import {
   type BookCloseVersionDetail, type BookCloseVersionHistory, type BookYearPreview,
 } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
-import { annualWorksheetLink } from '../../components/reports/bookYearNavigation'
+import { annualWorksheetLink, filingWorksheetLink } from '../../components/reports/bookYearNavigation'
 import BookYearCoverage from '../../components/reports/BookYearCoverage.vue'
 import BookYearEvidence from '../../components/reports/BookYearEvidence.vue'
 import BookYearReadiness from '../../components/reports/BookYearReadiness.vue'
@@ -84,6 +84,7 @@ async function load(page: Screen, selectedYear: number, selectedVersion: number 
           <RouterLink :to="year ? annualWorksheetLink(year) : { name: 'report-income-tax' }">
             {{ t('bookYear.backToWorksheet') }}
           </RouterLink>
+          <RouterLink v-if="year" :to="filingWorksheetLink(year)">{{ t('incomeTax.filing.title') }}</RouterLink>
           <RouterLink v-if="year && screen !== 'preview'" :to="{ name: 'report-book-year-preview', params: { year } }">
             {{ t('bookYear.preview') }}
           </RouterLink>

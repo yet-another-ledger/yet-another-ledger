@@ -293,6 +293,24 @@ const routes: RouteRecordRaw[] = [
         meta: { requiresAuth: true },
       },
       {
+        path: 'reports/income-tax/:year/filing',
+        name: 'report-income-tax-filing',
+        component: () => import('../views/reports/IncomeTaxFiling.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: 'reports/income-tax/:year/filing/revisions',
+        name: 'report-income-tax-filing-history',
+        component: () => import('../views/reports/IncomeTaxFiling.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: 'reports/income-tax/:year/filing/revisions/:version',
+        name: 'report-income-tax-filing-revision',
+        component: () => import('../views/reports/IncomeTaxFiling.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
         path: 'reports/income-tax/:year/pre-close',
         name: 'report-book-year-preview',
         component: () => import('../views/reports/BookYearClose.vue'),

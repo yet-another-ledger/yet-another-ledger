@@ -75,6 +75,7 @@ from jai.models.external_sales import (  # noqa: F401
     ExternalSalesSource,
     ExternalSaleTax,
 )
+from jai.models.filing import FilingRevisionRecord  # noqa: F401
 from jai.models.fixed_asset import (  # noqa: F401
     FixedAsset,
     FixedAssetAnnualRevision,

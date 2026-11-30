@@ -8,7 +8,6 @@ from typing import Literal, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +15,6 @@ from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord
 from jai.models.fixed_asset import FixedAsset, FixedAssetAnnualUse
 from jai.schemas.book_year import (
     BookCloseAccrualSource,
-    BookCloseBankCoverage,
     BookCloseEvidence,
     BookCloseFixedAssetEvidence,
     BookCloseIssue,
@@ -38,30 +36,29 @@ from jai.schemas.income_tax import (
     BookPosition,
     BookRowId,
     BookYearIdentity,
-    IncomeTaxAvailability,
-    IncomeTaxEdition,
 )
-from jai.services.reporting import book_balance, income_tax
+from jai.services.reporting import book_balance, filing, income_tax
 from jai.services.reporting.book_balance_sources import ZERO
 from jai.services.reporting.book_close_bank import BookBankReview, evaluate_bank
+from jai.services.reporting.book_close_snapshot import (
+    BookCloseNotFound as BookCloseNotFound,
+)
+from jai.services.reporting.book_close_snapshot import (
+    FrozenBooks,
+    read_version_record,
+    version_summary,
+)
+from jai.services.reporting.book_close_snapshot import (
+    read_frozen_worksheet_on_snapshot as read_frozen_worksheet_on_snapshot,
+)
 
 CLOSE_TIMEZONE = ZoneInfo("Europe/Amsterdam")
-
-
-class BookCloseNotFound(LookupError):
-    """No close version exists for the selected company and year."""
 
 
 class BookCloseNotReady(ValueError):
     def __init__(self, preview: BookYearPreview) -> None:
         super().__init__("The books are not ready to close.")
         self.preview = preview
-
-
-class _FrozenBooks(BaseModel):
-    worksheet: AnnualIncomeTaxWorksheet
-    coverage: list[BookCloseBankCoverage]
-    at_close_evidence: BookCloseEvidence
 
 
 @dataclass(slots=True)
@@ -86,33 +83,6 @@ async def _year_record(session: AsyncSession, identity: BookYearIdentity) -> Boo
     return (await session.scalars(select(BookYear).where(BookYear.id == identity.id))).one_or_none()
 
 
-async def _version(
-    session: AsyncSession, identity: BookYearIdentity, version: int,
-) -> BookCloseVersionRecord:
-    record = await session.scalar(select(BookCloseVersionRecord).where(
-        BookCloseVersionRecord.book_year_id == identity.id,
-        BookCloseVersionRecord.version == version,
-    ))
-    if record is None:
-        raise BookCloseNotFound
-    return record
-
-
-def _summary(year: int, record: BookCloseVersionRecord) -> BookCloseVersionSummary:
-    edition = None
-    if record.edition_version is not None:
-        assert record.country_code is not None
-        edition = IncomeTaxEdition(
-            country_code=record.country_code, year=year, version=record.edition_version,
-        )
-    return BookCloseVersionSummary(
-        id=record.id, version=record.version, actor_id=record.actor_id, closed_at=record.closed_at,
-        basis_version=record.basis_version, country_code=record.country_code,
-        availability=cast(IncomeTaxAvailability, record.availability),
-        availability_key=record.availability_key, edition=edition,
-    )
-
-
 async def read_prior_close_basis(
     session: AsyncSession, predecessor: BookYearIdentity,
 ) -> book_balance.PriorCloseBasis | None:
@@ -120,8 +90,8 @@ async def read_prior_close_basis(
     year = await _year_record(session, predecessor)
     if year is None or year.active_close_version is None:
         return None
-    record = await _version(session, predecessor, year.active_close_version)
-    snapshot = _FrozenBooks.model_validate(record.payload)
+    record = await read_version_record(session, predecessor, year.active_close_version)
+    snapshot = FrozenBooks.model_validate(record.payload)
     balance = snapshot.worksheet.balance_sheet
     return book_balance.PriorCloseBasis(
         book_year=predecessor, currency=balance.currency,
@@ -144,7 +114,7 @@ async def read_version_history(
     )
     return BookCloseVersionHistory(
         book_year=identity, state="closed" if active_version is not None else "open",
-        active_version=active_version, versions=[_summary(year, row) for row in rows],
+        active_version=active_version, versions=[version_summary(year, row) for row in rows],
     )
 
 
@@ -153,8 +123,8 @@ async def read_version_detail(
 ) -> BookCloseVersionDetail:
     await book_balance._begin(session, company_id)
     identity = book_balance.identify_book_year(company_id, year)
-    record = await _version(session, identity, version)
-    snapshot = _FrozenBooks.model_validate(record.payload)
+    record = await read_version_record(session, identity, version)
+    snapshot = FrozenBooks.model_validate(record.payload)
     later_evidence = await session.scalars(
         select(BookCloseEvidenceRecord)
         .where(
@@ -164,7 +134,7 @@ async def read_version_detail(
         .order_by(BookCloseEvidenceRecord.added_at, BookCloseEvidenceRecord.id)
     )
     return BookCloseVersionDetail(
-        book_year=identity, metadata=_summary(year, record), **snapshot.model_dump(),
+        book_year=identity, metadata=version_summary(year, record), **snapshot.model_dump(),
         subsequent_evidence=[
             BookCloseSubsequentEvidence.model_validate(row, from_attributes=True)
             for row in later_evidence
@@ -250,34 +220,36 @@ def _balance_issues(worksheet: AnnualIncomeTaxWorksheet) -> Iterator[BookCloseIs
             )
 
 
-def _filing_issues(worksheet: AnnualIncomeTaxWorksheet) -> Iterator[BookCloseIssue]:
+async def _filing_issues(
+    session: AsyncSession, worksheet: AnnualIncomeTaxWorksheet,
+) -> list[BookCloseIssue]:
+    issues: list[BookCloseIssue] = []
     identity = worksheet.balance_sheet.book_year
     if worksheet.accounting_basis in {"mixed_currency", "unknown_currency"} or (
         worksheet.accounting_basis != "empty"
         and worksheet.currency != worksheet.balance_sheet.currency
     ):
-        yield _issue(identity, "accounting_basis_unavailable")
+        issues.append(_issue(identity, "accounting_basis_unavailable"))
     if worksheet.availability != "supported":
-        yield _issue(
+        issues.append(_issue(
             identity, "filing_edition_unavailable", severity="notice",
             kind="filing", target="filing", reference=worksheet.country_code,
-        )
+        ))
     elif (
         worksheet.unassigned_source_ids
         or worksheet.accounting_basis == "unsupported_currency"
-        or any(
-            row.section == "fiscal" and row.input_status == "needs_input" for row in worksheet.rows
-        )
+        or await filing.has_pending_draft_inputs_on_snapshot(session, worksheet)
     ):
-        yield _issue(
+        issues.append(_issue(
             identity, "filing_inputs_pending", severity="notice", kind="filing", target="filing",
-        )
+        ))
     for row in worksheet.rows:
         if row.section == "profit_loss" and row.supplement_needs_review:
-            yield _issue(
+            issues.append(_issue(
                 identity, "profit_loss_input_needs_review",
                 kind="income_tax_row", target="income_tax_row", row_id=row.id,
-            )
+            ))
+    return issues
 
 
 async def _read_assets(
@@ -418,8 +390,8 @@ async def evaluate_book_year_on_snapshot(
     year_record = await _year_record(session, identity)
     active = year_record.active_close_version if year_record is not None else None
     if active is not None:
-        record = await _version(session, identity, active)
-        frozen = _FrozenBooks.model_validate(record.payload)
+        record = await read_version_record(session, identity, active)
+        frozen = FrozenBooks.model_validate(record.payload)
         return BookYearEvaluation(BookYearPreview(
             book_year=identity, state="closed", active_version=active,
             basis_version=record.basis_version, earliest_close_at=earliest, ready=False,
@@ -436,8 +408,9 @@ async def evaluate_book_year_on_snapshot(
     }
     bank = await evaluate_bank(session, projection.bank, worksheet.balance_sheet, owner_entry_ids)
     assets = await _read_assets(session, projection, local_time.date())
+    filing_issues = await _filing_issues(session, worksheet)
     issues = [
-        *_balance_issues(worksheet), *bank.issues, *_filing_issues(worksheet),
+        *_balance_issues(worksheet), *bank.issues, *filing_issues,
         *_asset_issues(projection, assets),
     ]
     if local_time < earliest:
@@ -544,7 +517,7 @@ async def _store_book_close(
     assert evaluation.projection is not None and evaluation.bank is not None
     identity = evaluation.preview.book_year
     worksheet = _freeze(evaluation.preview.worksheet)
-    snapshot = _FrozenBooks(
+    snapshot = FrozenBooks(
         worksheet=worksheet, coverage=evaluation.bank.coverage,
         at_close_evidence=await _capture_evidence(
             session, evaluation.projection, evaluation.bank, evaluation.fixed_assets,
@@ -568,10 +541,10 @@ async def _store_book_close(
     await session.execute(update(BookYear).where(BookYear.id == identity.id).values(
         active_close_version=record.version,
     ))
-    return _summary(identity.year, record)
+    return version_summary(identity.year, record)
 
 
-def _captured_bank_originals(snapshot: _FrozenBooks) -> Iterator[UUID | None]:
+def _captured_bank_originals(snapshot: FrozenBooks) -> Iterator[UUID | None]:
     for account in snapshot.coverage:
         yield from (period.import_id for period in account.periods)
         for boundary in (account.opening, account.closing):
@@ -602,8 +575,8 @@ async def append_close_evidence_on_snapshot(
     version: int,
     evidence: BookCloseSubsequentEvidence,
 ) -> None:
-    record = await _version(session, identity, version)
-    snapshot = _FrozenBooks.model_validate(record.payload)
+    record = await read_version_record(session, identity, version)
+    snapshot = FrozenBooks.model_validate(record.payload)
     if evidence.kind == "trace_link":
         entries = {entry.entry_id: entry for entry in snapshot.at_close_evidence.bank_entries}
         anchor = entries.get(evidence.entry_id) if evidence.entry_id is not None else None

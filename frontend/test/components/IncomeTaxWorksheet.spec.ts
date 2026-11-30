@@ -8,7 +8,7 @@ import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
 import {
-  basis, basisConflict, empty, entrepreneurDetails, expense, invalid, mileage, missingCountry, mixedBasis,
+  basis, basisConflict, empty, expense, invalid, mileage, missingCountry, mixedBasis,
   newBasis, nonEuroBasis, projection, secondEdition, supported, unavailableYear, unknownBasis, unsupportedCountry,
   validCommand, versionConflict,
 } from '../fixtures/incomeTax'
@@ -61,6 +61,7 @@ async function open(worksheet: W | Annual, path = '/reports/income-tax') {
     history: createMemoryHistory(),
     routes: [
       { name: 'report-income-tax', path: '/reports/income-tax', component: IncomeTaxWorksheet },
+      { name: 'report-income-tax-filing', path: '/reports/income-tax/:year/filing', component: placeholder },
       { name: 'report-book-year-preview', path: '/reports/income-tax/:year/pre-close', component: placeholder },
       { name: 'report-book-year-version', path: '/reports/income-tax/:year/book-versions/:version', component: placeholder },
       { name: 'invoice-edit', path: '/invoices/:id/edit', component: placeholder },
@@ -268,7 +269,7 @@ describe('annual income tax worksheet', () => {
     expect(view.text()).not.toContain('in 2027')
   })
 
-  it('distinguishes unknown, zero and not applicable book entries and keeps future fiscal fields read-only', async () => {
+  it('distinguishes unknown, zero and not applicable book entries and links the separate filing worksheet', async () => {
     const { view } = await open(withBook(empty, empty2026Book))
     expect(view.text()).toContain('No accounting sources were recognized in this tax year.')
     expect(view.get('[data-book-row="equipment"] [data-position="opening"]').text()).toContain('Unknown')
@@ -277,31 +278,9 @@ describe('annual income tax worksheet', () => {
     const inventory = view.get('[data-book-row="inventory"] [data-position="closing"]')
     expect(inventory.text()).toContain('Not applicable')
     expect(inventory.find('button[aria-label="Copy 0.00"]').exists()).toBe(false)
-    expect(view.get('[data-field-id="private_use"]').text()).toContain('Not applicable')
-    expect(view.get('[data-field-id="private_use"]').find('code').exists()).toBe(false)
+    expect(view.get('[data-filing-action="open"]').attributes('href')).toBe('/reports/income-tax/2026/filing')
+    expect(view.find('[data-field-id="private_use"]').exists()).toBe(false)
     expect(view.find('.allocation-editor').exists()).toBe(false)
-  })
-
-  it('shows fiscal deduction details with unchanged Dutch labels, localized eligibility and one parent subtotal', async () => {
-    const { view, i18n } = await open(supported)
-    expect(view.findAll('[data-field-id="entrepreneur_deductions"]')).toHaveLength(1)
-    for (const [id, label, section] of entrepreneurDetails) {
-      const row = view.get(`[data-field-id="${id}"]`)
-      expect(row.get('.filing-label').text()).toBe(label)
-      expect(row.text()).toContain('Included in Ondernemersaftrek')
-      expect(row.text()).toContain('Applicability requires review')
-      expect(row.get('a').text()).toBe(`Guidance § 8.1, ${section}`)
-      expect(row.find('button').exists()).toBe(false)
-      expect(row.find('code').exists()).toBe(false)
-    }
-    const selfEmployed = view.get('[data-field-id="self_employed_deduction"]')
-    expect(selfEmployed.get('.explanation').text()).toContain('meet the hours criterion')
-    i18n.global.locale.value = 'zh'
-    await nextTick()
-    expect(selfEmployed.get('.filing-label').text()).toBe('Zelfstandigenaftrek')
-    expect(selfEmployed.get('.explanation').text()).toContain('符合工时标准')
-    expect(selfEmployed.text()).toContain('计入 Ondernemersaftrek')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('labels a known non-filing currency while keeping its native accounting figures', async () => {

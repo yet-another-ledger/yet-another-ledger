@@ -27,6 +27,15 @@ from jai.db import get_session, set_rls_company
 from jai.models._enums import SettingLevel
 from jai.models.company import Company
 from jai.models.user import User
+from jai.schemas.filing import (
+    FilingError,
+    FilingHistory,
+    FilingPreview,
+    FilingPreviewCommand,
+    FilingRevisionDetail,
+    FilingSaveCommand,
+    FilingWorkspace,
+)
 from jai.schemas.income_tax import (
     AnnualIncomeTaxWorksheet,
     BookBalanceSheet,
@@ -46,7 +55,7 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
-from jai.services.reporting import book_balance, book_close, income_tax
+from jai.services.reporting import book_balance, book_close, filing, income_tax
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -537,4 +546,80 @@ async def get_income_tax_allocation_revision(
             session, actor[0], year, version, edition_version, country_code
         )
     except income_tax.IncomeTaxAllocationRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+_FILING_REVIEW_ERRORS: dict[int | str, dict[str, object]] = {
+    400: {"model": FilingError},
+    409: {"model": FilingError},
+}
+
+
+@router.get("/reports/income-tax/{year}/filing")
+async def get_income_tax_filing(
+    year: IncomeTaxYear,
+    prior_close_reader: BookPriorCloseReader,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> FilingWorkspace:
+    """Read the current filing basis, applicable revision, and accounting worksheet."""
+    return await filing.read_workspace(session, actor[0], year, prior_close_reader)
+
+
+@router.post(
+    "/reports/income-tax/{year}/filing/preview", responses=_FILING_REVIEW_ERRORS,
+)
+async def preview_income_tax_filing(
+    year: IncomeTaxYear,
+    body: FilingPreviewCommand,
+    prior_close_reader: BookPriorCloseReader,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> FilingPreview:
+    """Preview the complete candidate and its diff without writing either history."""
+    try:
+        return await filing.preview(session, *actor, year, prior_close_reader, body)
+    except filing.FilingRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.put("/reports/income-tax/{year}/filing", responses=_FILING_REVIEW_ERRORS)
+async def save_income_tax_filing(
+    year: IncomeTaxYear,
+    body: FilingSaveCommand,
+    prior_close_reader: BookPriorCloseReader,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> FilingRevisionDetail:
+    """Save one audited draft edit or an explicitly reasoned closed-book revision."""
+    try:
+        return await filing.save(session, *actor, year, prior_close_reader, body)
+    except filing.FilingRejected as exc:
+        raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.get("/reports/income-tax/{year}/filing/revisions")
+async def get_income_tax_filing_history(
+    year: IncomeTaxYear,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> FilingHistory:
+    """List immutable draft edits and closed-book revisions, newest first."""
+    return await filing.read_history(session, actor[0], year)
+
+
+@router.get(
+    "/reports/income-tax/{year}/filing/revisions/{version}",
+    responses={404: {"model": FilingError}},
+)
+async def get_income_tax_filing_revision(
+    year: IncomeTaxYear,
+    version: IncomeTaxVersion,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> FilingRevisionDetail:
+    """Read the edition, complete inputs, and worksheet at a saved revision."""
+    try:
+        return await filing.read_revision(session, actor[0], year, version)
+    except filing.FilingRejected as exc:
         raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc

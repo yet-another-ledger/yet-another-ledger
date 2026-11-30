@@ -6,6 +6,14 @@ export function annualWorksheetLink(year: number, anchor?: string): RouteLocatio
   return { name: 'report-income-tax', query: { year: String(year) }, hash: anchor ? `#${anchor}` : '' }
 }
 
+export function filingWorksheetLink(year: number): RouteLocationRaw {
+  return { name: 'report-income-tax-filing', params: { year } }
+}
+
+export function filingRevisionLink(year: number, version: number): RouteLocationRaw {
+  return { name: 'report-income-tax-filing-revision', params: { year, version } }
+}
+
 export function bankImportLink(id: string): RouteLocationRaw {
   return { name: 'bank-import-preview', params: { id } }
 }
@@ -33,7 +41,7 @@ export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | un
     case 'income_tax_row':
       return annualWorksheetLink(year, row ? `income-tax-row-${row}` : 'unmapped-title')
     case 'filing':
-      return annualWorksheetLink(year, code === 'filing_edition_unavailable' ? 'accounting-basis-title' : 'filing-rows-title')
+      return filingWorksheetLink(year)
     case 'worksheet':
       if (row && position) return annualWorksheetLink(year, `book-row-${row}-${position}`)
       if (code === 'equity_difference') return annualWorksheetLink(year, 'book-equity-heading')

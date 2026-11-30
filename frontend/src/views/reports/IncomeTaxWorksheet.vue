@@ -13,6 +13,7 @@ import IncomeTaxBalanceSheet from '../../components/reports/IncomeTaxBalanceShee
 import IncomeTaxBookSupplementEditor from '../../components/reports/IncomeTaxBookSupplementEditor.vue'
 import IncomeTaxSources from '../../components/reports/IncomeTaxSources.vue'
 import IncomeTaxSupplementEditor from '../../components/reports/IncomeTaxSupplementEditor.vue'
+import { filingWorksheetLink } from '../../components/reports/bookYearNavigation'
 
 type WorksheetEdit =
   | { kind: 'allocation'; source: IncomeTaxSource }
@@ -59,7 +60,7 @@ const sections = computed(() => {
   const bookRows = new Set<string>(worksheet.value?.balance_sheet.rows.map(row => row.id))
   bookRows.add('equity_result').add('book_profit')
   for (const row of worksheet.value?.rows ?? []) {
-    if (bookRows.has(row.id)) continue
+    if (bookRows.has(row.id) || row.section === 'fiscal') continue
     const group = groups.get(row.section)
     if (group) group.push(row)
     else groups.set(row.section, [row])
@@ -190,9 +191,12 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         <h2 v-if="snapshot">{{ t('bookYear.frozenWorksheet') }}</h2>
         <div v-else>
           <h1>{{ t('incomeTax.title') }}</h1>
-          <RouterLink v-if="selectedYear && !editing" :to="{ name: 'report-book-year-preview', params: { year: selectedYear } }">
-            {{ t('bookYear.preview') }}
-          </RouterLink>
+          <nav v-if="selectedYear && !editing" class="annual-navigation" :aria-label="t('bookYear.navigation')">
+            <RouterLink :to="filingWorksheetLink(selectedYear)" data-filing-action="open">{{ t('incomeTax.filing.title') }}</RouterLink>
+            <RouterLink :to="{ name: 'report-book-year-preview', params: { year: selectedYear } }">
+              {{ t('bookYear.preview') }}
+            </RouterLink>
+          </nav>
         </div>
         <form v-if="!snapshot" class="year-form" @submit.prevent="loadYear(year)">
           <label>
@@ -495,6 +499,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
 }
 .worksheet-header { justify-content: space-between; }
 .worksheet-header a { color: inherit; }
+.annual-navigation { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
 .year-form input {
   box-sizing: border-box;
   width: 6rem;

@@ -4271,6 +4271,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/income-tax/{year}/filing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Income Tax Filing
+         * @description Read the current filing basis, applicable revision, and accounting worksheet.
+         */
+        get: operations["get_income_tax_filing_api_v1_reports_income_tax__year__filing_get"];
+        /**
+         * Save Income Tax Filing
+         * @description Save one audited draft edit or an explicitly reasoned closed-book revision.
+         */
+        put: operations["save_income_tax_filing_api_v1_reports_income_tax__year__filing_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/filing/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Income Tax Filing
+         * @description Preview the complete candidate and its diff without writing either history.
+         */
+        post: operations["preview_income_tax_filing_api_v1_reports_income_tax__year__filing_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/filing/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Income Tax Filing History
+         * @description List immutable draft edits and closed-book revisions, newest first.
+         */
+        get: operations["get_income_tax_filing_history_api_v1_reports_income_tax__year__filing_revisions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/filing/revisions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Income Tax Filing Revision
+         * @description Read the edition, complete inputs, and worksheet at a saved revision.
+         */
+        get: operations["get_income_tax_filing_revision_api_v1_reports_income_tax__year__filing_revisions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/book-years/{year}/preview": {
         parameters: {
             query?: never;
@@ -11006,6 +11090,317 @@ export interface components {
             expected_version: number;
             /** Reason */
             reason: string;
+        };
+        /** FilingAmountDecision */
+        "FilingAmountDecision-Input": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            applicability_basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            applicability_source_reference?: components["schemas"]["IncomeTaxReferenceText"] | null;
+            note?: components["schemas"]["IncomeTaxReferenceText"] | null;
+        };
+        /** FilingAmountDecision */
+        "FilingAmountDecision-Output": {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "amount";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            applicability_basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            applicability_source_reference?: components["schemas"]["IncomeTaxReferenceText"] | null;
+            note?: components["schemas"]["IncomeTaxReferenceText"] | null;
+        };
+        /** FilingApplicableDecision */
+        FilingApplicableDecision: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "applicable";
+            applicability_basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            note?: components["schemas"]["IncomeTaxReferenceText"] | null;
+        };
+        /** FilingBasis */
+        FilingBasis: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            /**
+             * Work State
+             * @enum {string}
+             */
+            work_state: "open" | "closed";
+            book_version: components["schemas"]["FilingBookVersion"] | null;
+            edition: components["schemas"]["IncomeTaxEdition"] | null;
+            basis_version: components["schemas"]["FilingDigest"];
+        };
+        /** FilingBookVersion */
+        FilingBookVersion: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** FilingChange */
+        FilingChange: {
+            /** Row Id */
+            row_id: string;
+            before: components["schemas"]["FilingDecision-Output"] | null;
+            after: components["schemas"]["FilingDecision-Output"] | null;
+        };
+        /** FilingCheck */
+        FilingCheck: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "opening_balance" | "closing_balance" | "equity_reconciliation" | "fiscal_inputs";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "balanced" | "difference" | "incomplete" | "complete";
+            /** Difference */
+            difference: string | null;
+            /** Row Ids */
+            row_ids: string[];
+        };
+        "FilingDecision-Input": components["schemas"]["FilingAmountDecision-Input"] | components["schemas"]["FilingApplicableDecision"] | components["schemas"]["FilingNotApplicableDecision"];
+        "FilingDecision-Output": components["schemas"]["FilingAmountDecision-Output"] | components["schemas"]["FilingApplicableDecision"] | components["schemas"]["FilingNotApplicableDecision"];
+        FilingDigest: string;
+        /** FilingEdit */
+        FilingEdit: {
+            row_id: components["schemas"]["IncomeTaxRowId"];
+            /** @description Null clears the decision to unknown. */
+            decision: components["schemas"]["FilingDecision-Input"] | null;
+        };
+        /** FilingError */
+        FilingError: {
+            detail: components["schemas"]["FilingErrorDetail"];
+        };
+        /** @enum {string} */
+        FilingErrorCode: "invalid_filing" | "version_conflict" | "basis_conflict" | "preview_conflict" | "mode_conflict" | "edition_unavailable" | "accounting_basis_unavailable" | "revision_not_found";
+        /** FilingErrorDetail */
+        FilingErrorDetail: {
+            code: components["schemas"]["FilingErrorCode"];
+            /** Current Version */
+            current_version: number;
+            current_basis: components["schemas"]["FilingBasis"] | null;
+            /** Issues */
+            issues: components["schemas"]["FilingIssue"][];
+        };
+        /** FilingHistory */
+        FilingHistory: {
+            book_year: components["schemas"]["BookYearIdentity"];
+            /** Current Version */
+            current_version: number;
+            /** Versions */
+            versions: components["schemas"]["FilingRevisionSummary"][];
+        };
+        /** FilingInput */
+        FilingInput: {
+            row_id: components["schemas"]["IncomeTaxRowId"];
+            decision: components["schemas"]["FilingDecision-Output"];
+        };
+        /** FilingIssue */
+        FilingIssue: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "invalid_row" | "duplicate_row" | "invalid_applicability" | "invalid_sign" | "no_change";
+            /** Row Id */
+            row_id: string | null;
+        };
+        /** @enum {string} */
+        FilingMode: "draft" | "revise";
+        /** FilingNotApplicableDecision */
+        FilingNotApplicableDecision: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "not_applicable";
+            applicability_basis: components["schemas"]["IncomeTaxReferenceText"];
+            source_reference: components["schemas"]["IncomeTaxReferenceText"];
+            note?: components["schemas"]["IncomeTaxReferenceText"] | null;
+        };
+        /** FilingPreview */
+        FilingPreview: {
+            basis: components["schemas"]["FilingBasis"];
+            mode: components["schemas"]["FilingMode"];
+            /** Expected Version */
+            expected_version: number;
+            previous_basis: components["schemas"]["FilingBasis"] | null;
+            /** @description Previous closed-book filing revision when the direct predecessor is a draft. */
+            previous_closed_revision: components["schemas"]["FilingRevisionSummary"] | null;
+            /** Changes */
+            changes: components["schemas"]["FilingChange"][];
+            /** Candidate Inputs */
+            candidate_inputs: components["schemas"]["FilingInput"][];
+            projection: components["schemas"]["FilingProjection"];
+            preview_token: components["schemas"]["FilingDigest"];
+        };
+        /** FilingPreviewCommand */
+        FilingPreviewCommand: {
+            mode: components["schemas"]["FilingMode"];
+            /** Expected Version */
+            expected_version: number;
+            expected_basis: components["schemas"]["FilingDigest"];
+            /** Edits */
+            edits: components["schemas"]["FilingEdit"][];
+        };
+        /** FilingProjection */
+        FilingProjection: {
+            /** Rows */
+            rows: components["schemas"]["FilingRow"][];
+            totals: components["schemas"]["FilingTotals"];
+            /** Checks */
+            checks: components["schemas"]["FilingCheck"][];
+        };
+        /** FilingRevisionDetail */
+        FilingRevisionDetail: {
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number;
+            mode: components["schemas"]["FilingMode"];
+            basis: components["schemas"]["FilingBasis"];
+            previous_basis: components["schemas"]["FilingBasis"] | null;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Reason */
+            reason: string;
+            /** @description Previous closed-book filing revision when the direct predecessor is a draft. */
+            previous_closed_revision: components["schemas"]["FilingRevisionSummary"] | null;
+            /** Before Inputs */
+            before_inputs: components["schemas"]["FilingInput"][];
+            /** After Inputs */
+            after_inputs: components["schemas"]["FilingInput"][];
+            /** Changes */
+            changes: components["schemas"]["FilingChange"][];
+            worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
+            projection: components["schemas"]["FilingProjection"];
+        };
+        /** FilingRevisionSummary */
+        FilingRevisionSummary: {
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number;
+            mode: components["schemas"]["FilingMode"];
+            basis: components["schemas"]["FilingBasis"];
+            previous_basis: components["schemas"]["FilingBasis"] | null;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Reason */
+            reason: string;
+        };
+        /** FilingRow */
+        FilingRow: {
+            /** Id */
+            id: string;
+            section: components["schemas"]["IncomeTaxRowSection"];
+            /** Label */
+            label: string;
+            /**
+             * Label Kind
+             * @enum {string}
+             */
+            label_kind: "official" | "worksheet_detail";
+            /** Explanation Key */
+            explanation_key: string;
+            /**
+             * Applicability
+             * @enum {string}
+             */
+            applicability: "always" | "when_relevant" | "requires_assessment";
+            citation: components["schemas"]["IncomeTaxCitation"];
+            sign: components["schemas"]["IncomeTaxRowSign"];
+            input_mode: components["schemas"]["IncomeTaxInputMode"];
+            /** Parent Total */
+            parent_total: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unknown" | "confirmed_zero" | "not_applicable" | "entered" | "calculated";
+            /** Amount */
+            amount: string | null;
+            /** Known Amount */
+            known_amount: string;
+            /** Signed Effect */
+            signed_effect: string | null;
+            /** Can Edit */
+            can_edit: boolean;
+            decision: components["schemas"]["FilingDecision-Output"] | null;
+            /** Source References */
+            source_references: string[];
+        };
+        /** FilingSaveCommand */
+        FilingSaveCommand: {
+            mode: components["schemas"]["FilingMode"];
+            /** Expected Version */
+            expected_version: number;
+            expected_basis: components["schemas"]["FilingDigest"];
+            /** Edits */
+            edits: components["schemas"]["FilingEdit"][];
+            preview_token: components["schemas"]["FilingDigest"];
+            reason: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** @enum {string} */
+        FilingState: "unavailable" | "draft" | "revision_required" | "revised" | "pending_basis_review";
+        /** FilingTotals */
+        FilingTotals: {
+            /** Book Profit */
+            book_profit: string | null;
+            /** Known Adjustments */
+            known_adjustments: string;
+            /** Indicative Fiscal Profit */
+            indicative_fiscal_profit: string | null;
+            /** Complete Fiscal Profit */
+            complete_fiscal_profit: string | null;
+            /** Unknown Row Ids */
+            unknown_row_ids: string[];
+        };
+        /** FilingWorkspace */
+        FilingWorkspace: {
+            basis: components["schemas"]["FilingBasis"];
+            state: components["schemas"]["FilingState"];
+            /** Current Version */
+            current_version: number;
+            /** Applied Version */
+            applied_version: number | null;
+            reference_revision: components["schemas"]["FilingRevisionSummary"] | null;
+            /** @description Prior closed-book filing revision when the pending reference is a draft. */
+            previous_closed_revision: components["schemas"]["FilingRevisionSummary"] | null;
+            worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
+            projection: components["schemas"]["FilingProjection"];
         };
         /** FinalAdvanceApplicationRead */
         FinalAdvanceApplicationRead: {
@@ -27163,6 +27558,215 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_income_tax_filing_api_v1_reports_income_tax__year__filing_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_income_tax_filing_api_v1_reports_income_tax__year__filing_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilingSaveCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingRevisionDetail"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_income_tax_filing_api_v1_reports_income_tax__year__filing_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilingPreviewCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingPreview"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_income_tax_filing_history_api_v1_reports_income_tax__year__filing_revisions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_income_tax_filing_revision_api_v1_reports_income_tax__year__filing_revisions__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingRevisionDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilingError"];
                 };
             };
             /** @description Validation Error */

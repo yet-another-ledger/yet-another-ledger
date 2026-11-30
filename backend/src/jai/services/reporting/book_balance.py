@@ -1181,6 +1181,13 @@ def _annual_worksheet(facts: _BookFacts) -> AnnualIncomeTaxWorksheet:
     )
 
 
+async def project_annual_worksheet_on_snapshot(
+    session: AsyncSession, identity: BookYearIdentity, prior_close_reader: PriorCloseReader,
+) -> AnnualIncomeTaxWorksheet:
+    """Read the live annual worksheet without establishing a book-year record."""
+    return _annual_worksheet(await _load(session, identity, prior_close_reader))
+
+
 @dataclass(slots=True)
 class BookSnapshotProjection:
     worksheet: AnnualIncomeTaxWorksheet
