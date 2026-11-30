@@ -2196,6 +2196,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/imports/{import_id}/confirmation-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Plan Bank Import Confirmation */
+        get: operations["plan_bank_import_confirmation_api_v1_bank_imports__import_id__confirmation_plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/imports/{import_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Bank Import */
+        post: operations["confirm_bank_import_api_v1_bank_imports__import_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/sources": {
         parameters: {
             query?: never;
@@ -4627,6 +4661,11 @@ export interface components {
             currency: string | null;
             /** Direction */
             direction?: ("CRDT" | "DBIT") | null;
+            /**
+             * Reversal
+             * @description Reported CAMT reversal indicator.
+             */
+            reversal?: boolean | null;
             /** @description Original Ntry/Amt, signed using the reported entry direction. */
             reported_amount?: components["schemas"]["BankCamtReportedAmountRead"] | null;
             /**
@@ -5048,6 +5087,17 @@ export interface components {
             booking_date: string | null;
             /** Amount */
             amount: string;
+            /** Value Date */
+            value_date?: string | null;
+            /** Transaction Date */
+            transaction_date?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Evidence Count
+             * @default 0
+             */
+            evidence_count?: number;
         };
         /** BankEvidenceLocation */
         BankEvidenceLocation: {
@@ -5210,11 +5260,31 @@ export interface components {
              * Verification State
              * @enum {string}
              */
-            verification_state: "MISSING_OPENING" | "OPENING_CONFIRMED";
+            verification_state: "MISSING_OPENING" | "OPENING_CONFIRMED" | "VERIFIED";
             /** Coverage Start */
             coverage_start: string | null;
             /** Coverage End */
             coverage_end: string | null;
+            /**
+             * Coverage Gaps
+             * @description Missing intervals from the confirmed opening through later posted periods.
+             */
+            coverage_gaps?: components["schemas"]["BankLedgerCoverageGapRead"][];
+        };
+        /** BankLedgerCoverageGapRead */
+        BankLedgerCoverageGapRead: {
+            /**
+             * Start
+             * Format: date
+             * @description First missing calendar day, inclusive.
+             */
+            start: string;
+            /**
+             * End
+             * Format: date
+             * @description Last missing calendar day, inclusive.
+             */
+            end: string;
         };
         /** BankLedgerRead */
         BankLedgerRead: {
@@ -5267,9 +5337,9 @@ export interface components {
         BankOpeningConflictDetail: {
             /**
              * Code
-             * @constant
+             * @enum {string}
              */
-            code: "BANK_OPENING_VERSION_CONFLICT";
+            code: "BANK_OPENING_VERSION_CONFLICT" | "BANK_OPENING_EVIDENCE_CONFLICT";
             /** Current Version */
             current_version: number;
         };
@@ -5368,6 +5438,255 @@ export interface components {
              * @enum {string}
              */
             detail: "BANK_PDF_PAGE_NOT_FOUND" | "BANK_PDF_PAGE_NOT_RETRYABLE";
+        };
+        /** BankPostingConflictDetail */
+        BankPostingConflictDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "BANK_IMPORT_VERSION_CONFLICT" | "BANK_IMPORT_IDENTITY_CONFLICT" | "BANK_IMPORT_POSTING_BLOCKED" | "BANK_IMPORT_OVERLAP_CONFLICT" | "BANK_IMPORT_ALREADY_CONFIRMED";
+            /** Current Review Version */
+            current_review_version: number;
+            plan: components["schemas"]["BankPostingPlan"];
+        };
+        /** BankPostingConflictResponse */
+        BankPostingConflictResponse: {
+            detail: components["schemas"]["BankPostingConflictDetail"];
+        };
+        BankPostingDecision: components["schemas"]["BankPostingKeepBoth"] | components["schemas"]["BankPostingLinkExisting"];
+        /** BankPostingGroup */
+        BankPostingGroup: {
+            /**
+             * Statement Id
+             * Format: uuid
+             */
+            statement_id: string;
+            /** Source Id */
+            source_id: string | null;
+            /** Account Identifier */
+            account_identifier: string | null;
+            /** Currency */
+            currency: string | null;
+            /** Coverage Start */
+            coverage_start: string | null;
+            /** Coverage End */
+            coverage_end: string | null;
+            /** Opening Balance */
+            opening_balance: string | null;
+            /** Closing Balance */
+            closing_balance: string | null;
+            /** Booked Movement */
+            booked_movement: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "VERIFIED" | "REVIEW_REQUIRED" | "BLOCKED";
+            /** Entry Count */
+            entry_count: number;
+            /** New Entries */
+            new_entries: number;
+            /** Linked Entries */
+            linked_entries: number;
+            /** Issues */
+            issues: components["schemas"]["BankPostingIssue"][];
+            /** Overlaps */
+            overlaps: components["schemas"]["BankPostingOverlap"][];
+        };
+        /** BankPostingGroupResult */
+        BankPostingGroupResult: {
+            /**
+             * Statement Id
+             * Format: uuid
+             */
+            statement_id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * Coverage Start
+             * Format: date
+             */
+            coverage_start: string;
+            /**
+             * Coverage End
+             * Format: date
+             */
+            coverage_end: string;
+            /** Opening Balance */
+            opening_balance: string;
+            /** Closing Balance */
+            closing_balance: string;
+            /** New Entries */
+            new_entries: number;
+            /** Linked Entries */
+            linked_entries: number;
+        };
+        /** BankPostingIssue */
+        BankPostingIssue: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "NO_GROUPS" | "NOT_REVIEWABLE" | "REVIEW_INCOMPLETE" | "SOURCE_REQUIRED" | "OPENING_REQUIRED" | "CURRENCY_MISMATCH" | "BALANCE_MISMATCH" | "BALANCE_CHAIN_CONFLICT" | "COVERAGE_GAP" | "SUMMARY_ONLY" | "BANK_IDENTITY_CONFLICT" | "UNRESOLVED_DATE" | "OVERLAP_REVIEW_REQUIRED" | "INVALID_OVERLAP_DECISION";
+            /** Message */
+            message: string;
+            /** Candidate Id */
+            candidate_id?: string | null;
+            /** Expected Balance */
+            expected_balance?: string | null;
+            /** Reported Balance */
+            reported_balance?: string | null;
+        };
+        /** BankPostingKeepBoth */
+        BankPostingKeepBoth: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "KEEP_BOTH";
+            /**
+             * Candidate Id
+             * Format: uuid
+             */
+            candidate_id: string;
+            reason: components["schemas"]["NonBlankText"];
+        };
+        /** BankPostingLinkExisting */
+        BankPostingLinkExisting: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "LINK_EXISTING";
+            /**
+             * Candidate Id
+             * Format: uuid
+             */
+            candidate_id: string;
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            reason: components["schemas"]["NonBlankText"];
+        };
+        /** BankPostingMatch */
+        BankPostingMatch: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Can Link */
+            can_link: boolean;
+            /** Observations */
+            observations: components["schemas"]["BankPostingObservation"][];
+        };
+        /** BankPostingObservation */
+        BankPostingObservation: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Review Version */
+            review_version: number;
+            /**
+             * Statement Id
+             * Format: uuid
+             */
+            statement_id: string;
+            /**
+             * Candidate Id
+             * Format: uuid
+             */
+            candidate_id: string;
+            /** Filename */
+            filename: string;
+            format: components["schemas"]["BankStatementFormat"];
+            location: components["schemas"]["BankEvidenceLocation"];
+            /** Amount */
+            amount: string | null;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Value Date */
+            value_date: string | null;
+            /** Transaction Date */
+            transaction_date: string | null;
+            /** Balance Before */
+            balance_before: string | null;
+            /** Balance After */
+            balance_after: string | null;
+            /** Description */
+            description: string | null;
+            /** Reference */
+            reference: string | null;
+        };
+        /** BankPostingOverlap */
+        BankPostingOverlap: {
+            incoming: components["schemas"]["BankPostingObservation"];
+            /** Matches */
+            matches: components["schemas"]["BankPostingMatch"][];
+            /** Can Keep Both */
+            can_keep_both: boolean;
+        };
+        /** BankPostingPlan */
+        BankPostingPlan: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Review Version */
+            review_version: number;
+            status: components["schemas"]["BankImportStatus"];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "READY" | "REVIEW_REQUIRED" | "BLOCKED" | "CONFIRMED";
+            /** Groups */
+            groups: components["schemas"]["BankPostingGroup"][];
+            /** Issues */
+            issues: components["schemas"]["BankPostingIssue"][];
+            confirmation: components["schemas"]["BankPostingResult"] | null;
+        };
+        /** BankPostingRequest */
+        BankPostingRequest: {
+            /** Expected Review Version */
+            expected_review_version: number;
+            /** Decisions */
+            decisions?: components["schemas"]["BankPostingDecision"][];
+        };
+        /** BankPostingResult */
+        BankPostingResult: {
+            /**
+             * Confirmation Id
+             * Format: uuid
+             */
+            confirmation_id: string;
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Review Version */
+            review_version: number;
+            /**
+             * Confirmed At
+             * Format: date-time
+             */
+            confirmed_at: string;
+            /** New Entries */
+            new_entries: number;
+            /** Linked Entries */
+            linked_entries: number;
+            /** Groups */
+            groups: components["schemas"]["BankPostingGroupResult"][];
         };
         /** @enum {string} */
         BankReviewCompleteness: "PENDING" | "INCOMPLETE" | "COMPLETE";
@@ -19590,6 +19909,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExternalSalesConflict"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plan_bank_import_confirmation_api_v1_bank_imports__import_id__confirmation_plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPostingPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_bank_import_api_v1_bank_imports__import_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankPostingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPostingResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPostingConflictResponse"];
                 };
             };
             /** @description Validation Error */

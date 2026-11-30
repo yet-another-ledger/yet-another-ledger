@@ -114,14 +114,23 @@ class BankSourceListRead(BaseModel):
     items: list[BankSourceRead]
 
 
+class BankLedgerCoverageGapRead(BaseModel):
+    start: date = Field(description="First missing calendar day, inclusive.")
+    end: date = Field(description="Last missing calendar day, inclusive.")
+
+
 class BankLedgerBalanceRead(BaseModel):
     source_id: UUID
     currency: Literal["EUR"]
     balance: Decimal | None
     balance_as_of: date | None
-    verification_state: Literal["MISSING_OPENING", "OPENING_CONFIRMED"]
+    verification_state: Literal["MISSING_OPENING", "OPENING_CONFIRMED", "VERIFIED"]
     coverage_start: date | None
     coverage_end: date | None
+    coverage_gaps: list[BankLedgerCoverageGapRead] = Field(
+        default_factory=list,
+        description="Missing intervals from the confirmed opening through later posted periods.",
+    )
 
 
 class BankEntryRead(BaseModel):
@@ -129,6 +138,10 @@ class BankEntryRead(BaseModel):
     source_id: UUID
     booking_date: date | None
     amount: Decimal
+    value_date: date | None = None
+    transaction_date: date | None = None
+    description: str | None = None
+    evidence_count: int = Field(default=0, ge=0)
 
 
 class BankLedgerRead(BaseModel):
@@ -140,7 +153,7 @@ class BankLedgerRead(BaseModel):
 
 
 class BankOpeningConflictDetail(BaseModel):
-    code: Literal["BANK_OPENING_VERSION_CONFLICT"]
+    code: Literal["BANK_OPENING_VERSION_CONFLICT", "BANK_OPENING_EVIDENCE_CONFLICT"]
     current_version: int
 
 

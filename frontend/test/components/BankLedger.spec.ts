@@ -191,6 +191,54 @@ describe('Bank ledger account setup', () => {
 })
 
 describe('Bank ledger opening confirmation', () => {
+  it('shows missing periods on the account after posting and clears them when coverage is filled', async () => {
+    const confirmed = savedOpening(first, 1, '100.00')
+    const opening = ledgerSnapshot([confirmed, second])
+    const [firstBalance, secondBalance] = opening.balances
+    const afterPosting: Bank['BankLedgerRead'] = {
+      ...opening,
+      entries: [{
+        id: '33333333-3333-4333-8333-333333333333', source_id: first.id, amount: '20.00',
+        booking_date: '2026-02-02', value_date: null, transaction_date: null,
+        description: 'February bank movement', evidence_count: 1,
+      }],
+      balances: [{
+        ...firstBalance!, coverage_gaps: [
+          { start: '2026-01-01', end: '2026-01-31' },
+          { start: '2026-03-01', end: '2026-03-31' },
+        ],
+      }, secondBalance!],
+    }
+    reply(entriesPath, 'GET', afterPosting)
+    const view = setup()
+    await flushPromises()
+    const account = view.get(`[data-source-id="${first.id}"]`)
+    expect(account.text()).toContain('Opening confirmed')
+    const gaps = account.get('.bank-coverage-gaps')
+    expect(gaps.text()).toContain('Missing statement coverage')
+    expect(gaps.findAll('li').map(gap => gap.text())).toEqual(['2026-01-01 – 2026-01-31', '2026-03-01 – 2026-03-31'])
+    expect(gaps.findAll('time').map(date => date.attributes('datetime'))).toEqual([
+      '2026-01-01', '2026-01-31', '2026-03-01', '2026-03-31',
+    ])
+    expect(view.get(`[data-source-id="${second.id}"]`).find('.bank-coverage-gaps').exists()).toBe(false)
+    expect(view.get('tbody tr').text()).toContain('February bank movement')
+
+    view.unmount()
+    reply(entriesPath, 'GET', {
+      ...afterPosting,
+      balances: [{
+        ...firstBalance!, balance: '120.00', balance_as_of: '2026-04-30', verification_state: 'VERIFIED',
+        coverage_start: '2026-01-01', coverage_end: '2026-04-30', coverage_gaps: [],
+      }, secondBalance!],
+    } satisfies Bank['BankLedgerRead'])
+    const afterFilling = setup()
+    await flushPromises()
+    expect(afterFilling.find('.bank-coverage-gaps').exists()).toBe(false)
+    expect(afterFilling.text()).toContain('2026-01-01 – 2026-04-30')
+    expect(afterFilling.text()).toContain('EUR 120.00')
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([entriesPath, entriesPath])
+  })
+
   it('uses the same opening for the confirmed balance, revision form and submitted version', async () => {
     const staleSources: Bank['BankSourceListRead'] = { items: [first] }
     const zero = savedOpening(first, 1, '0.00')
@@ -346,5 +394,46 @@ describe('Bank ledger opening confirmation', () => {
     expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('10.50')
     expect(view.get<HTMLTextAreaElement>('#bank-opening-reason').element.value).toBe('Found the original statement')
     expect(view.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+  })
+
+  it('retains an opening revision that conflicts with confirmed evidence and displays the verified ledger', async () => {
+    const confirmedSource = savedOpening(first, 1, '100.00')
+    const ledger: Bank['BankLedgerRead'] = {
+      sources: [confirmedSource],
+      balances: [{
+        source_id: first.id, currency: 'EUR', balance: '103.75', balance_as_of: '2026-01-31',
+        verification_state: 'VERIFIED', coverage_start: '2026-01-01', coverage_end: '2026-01-31',
+      }],
+      entries: [{
+        id: '33333333-3333-4333-8333-333333333333', source_id: first.id, amount: '3.75',
+        booking_date: '2026-01-02', value_date: '2026-01-01', transaction_date: '2025-12-31',
+        description: 'Synthetic bank movement', evidence_count: 3,
+      }],
+    }
+    reply(entriesPath, 'GET', ledger)
+    const view = setup()
+    await flushPromises()
+    expect(view.text()).toContain('Statement coverage verified')
+    expect(view.text()).toContain('EUR 103.75')
+    expect(view.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual([
+      '2026-01-02', '2026-01-01', '2025-12-31', first.label + ' · ' + first.iban,
+      'Synthetic bank movement', '3.75', '3',
+    ])
+
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    await view.get('#bank-opening-balance').setValue('50.00')
+    await view.get('#bank-opening-reason').setValue('Compare the account history')
+    const evidenceConflict: Bank['BankOpeningConflictResponse'] = {
+      detail: { code: 'BANK_OPENING_EVIDENCE_CONFLICT', current_version: 1 },
+    }
+    reply(confirmPath, 'POST', evidenceConflict, 409)
+    reply(entriesPath, 'GET', ledger)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(view.text()).toContain('This opening conflicts with confirmed statement evidence.')
+    expect(view.get<HTMLInputElement>('#bank-opening-balance').element.value).toBe('50.00')
+    expect(view.get<HTMLTextAreaElement>('#bank-opening-reason').element.value).toBe('Compare the account history')
+    expect(view.text()).toContain('EUR 103.75')
   })
 })

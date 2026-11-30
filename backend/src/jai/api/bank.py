@@ -54,7 +54,13 @@ from jai.schemas.bank_import import (
     BankImportVersionRequest,
     BankPdfRetryError,
 )
-from jai.services import bank, bank_import
+from jai.schemas.bank_posting import (
+    BankPostingConflictResponse,
+    BankPostingPlan,
+    BankPostingRequest,
+    BankPostingResult,
+)
+from jai.services import bank, bank_import, bank_posting
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
 
@@ -70,6 +76,41 @@ def _owner(user: User = Depends(current_mfa_user)) -> User:
 def _company(user: User) -> UUID:
     assert user.company_id is not None  # Verified by _owner.
     return user.company_id
+
+
+@router.get("/imports/{import_id}/confirmation-plan", response_model=BankPostingPlan)
+async def plan_bank_import_confirmation(
+    import_id: UUID,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankPostingPlan:
+    try:
+        return await bank_posting.confirmation_plan(
+            session, _company(user), import_id, get_storage(),
+        )
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+
+
+@router.post(
+    "/imports/{import_id}/confirm",
+    response_model=BankPostingResult,
+    responses={409: {"model": BankPostingConflictResponse}},
+)
+async def confirm_bank_import(
+    import_id: UUID,
+    body: BankPostingRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankPostingResult:
+    try:
+        return await bank_posting.confirm(
+            session, _company(user), user.id, import_id, body, get_storage(),
+        )
+    except bank_posting.BankPostingConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump(mode="json")) from exc
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
 
 
 @router.get("/sources", response_model=BankSourceListRead)
@@ -123,13 +164,22 @@ async def confirm_bank_opening(
                 code="BANK_OPENING_VERSION_CONFLICT", current_version=exc.current_version
             ).model_dump(),
         ) from exc
+    except bank.BankOpeningEvidenceConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=BankOpeningConflictDetail(
+                code="BANK_OPENING_EVIDENCE_CONFLICT", current_version=exc.current_version,
+            ).model_dump(),
+        ) from exc
 
 
 @router.get("/entries", response_model=BankLedgerRead)
 async def list_bank_entries(
     source_id: UUID | None = None,
     user: User = Depends(_owner),
-    session: AsyncSession = Depends(get_session),
+    # Authentication has already queried its session. The ledger sets its read
+    # isolation before issuing any queries on a separate transaction.
+    session: AsyncSession = Depends(get_session, use_cache=False),
 ) -> BankLedgerRead:
     try:
         return await bank.read_ledger(session, _company(user), source_id)

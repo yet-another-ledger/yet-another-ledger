@@ -139,6 +139,10 @@ class BankImportStatementRevision(Base):
     __tablename__ = "bank_import_statement_revision"
     __table_args__ = (
         UniqueConstraint(
+            "company_id", "import_id", "version", "statement_id", "source_id",
+            name="uq_bank_import_statement_review_source",
+        ),
+        UniqueConstraint(
             "company_id", "import_id", "version", "position", name="uq_bank_import_statement_order"
         ),
         ForeignKeyConstraint(

@@ -11,6 +11,13 @@ from jai.models.bank_import import (  # noqa: F401
     BankImportStatementRevision,
     BankPdfPageAttempt,
 )
+from jai.models.bank_posting import (  # noqa: F401
+    BankEntryIdentity,
+    BankImportConfirmation,
+    BankPostedEntry,
+    BankPostedObservation,
+    BankPostedStatement,
+)
 from jai.models.battery import (  # noqa: F401
     BatteryAnnualConfirmation,
     BatteryAnnualEvidence,

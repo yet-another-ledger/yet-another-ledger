@@ -229,7 +229,7 @@ def _reported_count(raw: str | None) -> int | None:
     return int(raw) if raw is not None and re.fullmatch(r"[0-9]{1,15}", raw) else None
 
 
-def _single_transaction_detail(
+def single_transaction_detail(
     blocks: list[BankCamtEntryDetailsRead],
     external_details: BankCamtExternalDetailsRead | None,
 ) -> BankCamtTransactionDetail | None:
@@ -428,6 +428,17 @@ class _Reader:
         amount_node = self.find(node, "Amt")
         reported = _reported_amount(amount_node, f"{path}/Amt") if amount_node is not None else None
         direction = self.direction(node)
+        reversal = None
+        if (indicator := self.find(node, "RvslInd")) is not None:
+            reversal = {"true": True, "1": True, "false": False, "0": False}.get(
+                _xml_text(indicator) or ""
+            )
+            if reversal is None or len(self.all(node, "RvslInd")) != 1:
+                issues.append(_issue(
+                    "BANK_CAMT_REVERSAL_INDICATOR",
+                    "The reversal indicator is invalid or repeated.",
+                    f"{path}/RvslInd",
+                ))
         amount = _signed(reported.amount, direction) if reported else None
         if reported is not None:
             reported = reported.model_copy(update={"amount": amount})
@@ -444,7 +455,7 @@ class _Reader:
         transaction = self.dates(node, path, _TRANSACTION_DATES, "TRANSACTION")
         detail_notes: list[str] = []
         detail_refs: list[BankCamtReference] = []
-        single = _single_transaction_detail(blocks, external_details)
+        single = single_transaction_detail(blocks, external_details)
         if single is not None:
             if not transaction:
                 transaction = single.date_observations
@@ -467,6 +478,7 @@ class _Reader:
             camt=BankCamtEntryRead(
                 currency=reported.currency if reported else None,
                 direction=direction,
+                reversal=reversal,
                 reported_amount=reported,
                 amount_observations=self.amount_details(node, path),
                 references=references,
@@ -768,6 +780,8 @@ class _Reader:
         group_id = uuid4()
         _missing_fields(group_id, start, end, opening, closing, candidates, path, issues)
         counts = self.reported_counts(pages, complete, issues)
+        if complete:
+            self.reported_totals(pages, issues)
         return BankStatementGroupRead(
             id=group_id,
             source_id=None,
@@ -846,6 +860,106 @@ class _Reader:
                         )
         return counts
 
+    def reported_totals(self, pages: list[_Page], issues: list[BankReviewDiagnostic]) -> None:
+        entries = [entry for page in pages for entry in page.entries]
+        signed_amounts = [self.summary_entry_amount(entry) for entry in entries]
+        credit, debit = _summary_amounts(signed_amounts)
+        for page in pages:
+            summary_path = f"{page.path}/TxsSummry"
+            for summary in self.all(page.node, "TxsSummry"):
+                for total in self.all(summary, "TtlNtries"):
+                    self.check_summary_totals(
+                        total, f"{summary_path}/TtlNtries", credit, debit, issues, by_code=False
+                    )
+                for tag, amount in (("TtlCdtNtries", credit), ("TtlDbtNtries", debit)):
+                    for total in self.all(summary, tag):
+                        self.check_summary_sum(
+                            total, f"{summary_path}/{tag}", "Sum", amount, issues
+                        )
+                for index, code_total in enumerate(
+                    self.all(summary, "TtlNtriesPerBkTxCd"), start=1
+                ):
+                    if not any(self.find(code_total, field) is not None for field in (
+                        "Sum", "TtlNetNtry", "TtlNetNtryAmt", "CdtDbtInd",
+                        "CdtNtries/Sum", "DbtNtries/Sum",
+                    )):
+                        continue
+                    path = f"{summary_path}/TtlNtriesPerBkTxCd[{index}]"
+                    scoped = self.code_summary_amounts(code_total, path, entries, signed_amounts)
+                    self.check_summary_totals(code_total, path, *scoped, issues, by_code=True)
+
+    def summary_entry_amount(self, entry: ET.Element) -> Decimal | None:
+        amount, currency = _amount(self.find(entry, "Amt"))
+        if currency != "EUR" or len(self.all(entry, "Amt")) != 1:
+            return None
+        if len(self.all(entry, "CdtDbtInd")) != 1:
+            return None
+        return _signed(amount, self.direction(entry))
+
+    def code_summary_amounts(
+        self, summary: ET.Element, path: str, entries: list[ET.Element],
+        amounts: list[Decimal | None],
+    ) -> tuple[Decimal | None, Decimal | None]:
+        code = self.transaction_code(summary)
+        scope = self.count_scope(summary, path, code)
+        if not _supported_code_scope(code, scope):
+            return None, None
+        selected = []
+        for entry, amount in zip(entries, amounts, strict=True):
+            matches = _in_code_scope(
+                code, scope, self.transaction_code(entry), self.text(entry, self.status_selector)
+            )
+            if matches is None:
+                return None, None
+            if matches:
+                selected.append(amount)
+        return _summary_amounts(selected)
+
+    def check_summary_sum(
+        self, summary: ET.Element, path: str, selector: str, expected: Decimal | None,
+        issues: list[BankReviewDiagnostic],
+    ) -> None:
+        amounts = self.all(summary, selector)
+        if amounts and (
+            len(amounts) != 1 or expected is None or _summary_value(amounts[0]) != expected
+        ):
+            issues.append(_summary_issue(f"{path}/{selector}"))
+
+    def check_summary_totals(
+        self, summary: ET.Element, path: str, credit: Decimal | None, debit: Decimal | None,
+        issues: list[BankReviewDiagnostic], *, by_code: bool,
+    ) -> None:
+        gross, net = (
+            (credit + debit, credit - debit) if credit is not None and debit is not None
+            else (None, None)
+        )
+        self.check_summary_sum(summary, path, "Sum", gross, issues)
+        if by_code:
+            self.check_summary_sum(summary, path, "CdtNtries/Sum", credit, issues)
+            self.check_summary_sum(summary, path, "DbtNtries/Sum", debit, issues)
+
+        nested = self.all(summary, "TtlNetNtry")
+        flat_amounts = self.all(summary, "TtlNetNtryAmt")
+        flat_directions = self.all(summary, "CdtDbtInd")
+        if not (nested or flat_amounts or flat_directions):
+            return
+        if self.version == "camt.053.001.02":
+            selector = "TtlNetNtryAmt"
+            valid_shape = not nested
+            amounts, direction_parent = flat_amounts, summary
+        else:
+            selector = "TtlNetNtry"
+            valid_shape = len(nested) == 1 and not (flat_amounts or flat_directions)
+            direction_parent = nested[0] if valid_shape else summary
+            amounts = self.all(direction_parent, "Amt")
+        direction = (
+            self.direction(direction_parent)
+            if len(self.all(direction_parent, "CdtDbtInd")) == 1 else None
+        )
+        reported = _signed(_summary_value(amounts[0]), direction) if len(amounts) == 1 else None
+        if not valid_shape or net is None or reported != net:
+            issues.append(_summary_issue(f"{path}/{selector}"))
+
     def transaction_code(self, node: ET.Element) -> dict[str, str]:
         return {
             field: value
@@ -881,30 +995,75 @@ class _Reader:
         )
 
 
+def _supported_code_scope(
+    reported_code: dict[str, str], scope: BankCamtEntryCountScopeRead,
+) -> bool:
+    forecast = scope.forecast_indicator
+    has_domain = all(field in reported_code for field in _CODE_FIELDS[:3])
+    # The ISO summary date does not identify a booking cutoff, and a
+    # forecast does not map to a parent status.
+    return (
+        (has_domain or "Prtry/Cd" in reported_code)
+        and scope.summary_date_location is None
+        and (forecast is None or forecast.value in {"false", "0"})
+    )
+
+
+def _in_code_scope(
+    reported_code: dict[str, str], scope: BankCamtEntryCountScopeRead,
+    actual_code: dict[str, str], status: str | None,
+) -> bool | None:
+    if any(actual_code[field] != value
+           for field, value in reported_code.items() if field in actual_code):
+        return False
+    forecast = scope.forecast_indicator
+    if forecast is not None and status in _NON_BOOKED_STATUSES:
+        return False
+    if reported_code.keys() <= actual_code.keys() and (forecast is None or status == "BOOK"):
+        return True
+    return None
+
+
+def _summary_amounts(amounts: list[Decimal | None]) -> tuple[Decimal | None, Decimal | None]:
+    credit = debit = Decimal(0)
+    for amount in amounts:
+        if amount is None:
+            return None, None
+        if amount >= 0:
+            credit += amount
+        else:
+            debit -= amount
+    return credit, debit
+
+
+def _summary_value(node: ET.Element) -> Decimal | None:
+    raw = _xml_text(node) or ""
+    if len(node) or len(raw) > 32 or not _AMOUNT.fullmatch(raw) or node.get("Ccy", "EUR") != "EUR":
+        return None
+    return Decimal(raw)
+
+
+def _summary_issue(path: str) -> BankReviewDiagnostic:
+    return _issue(
+        "BANK_CAMT_SUMMARY_TOTAL",
+        "The reported entry total cannot be reconciled with the original entries.",
+        path,
+    )
+
+
 def _code_count_bounds(
     reported_code: dict[str, str],
     scope: BankCamtEntryCountScopeRead,
     entries: Counter[_CountEntry],
 ) -> dict[_CountKind, tuple[int, int]]:
-    forecast = scope.forecast_indicator
-    has_domain = all(field in reported_code for field in _CODE_FIELDS[:3])
-    # The ISO summary date does not identify a booking cutoff, and a
-    # forecast does not map to a parent status.
-    if (
-        not (has_domain or "Prtry/Cd" in reported_code)
-        or scope.summary_date_location is not None
-        or (forecast is not None and forecast.value not in {"false", "0"})
-    ):
+    if not _supported_code_scope(reported_code, scope):
         return {}
     minimum: Counter[_CountKind] = Counter()
     maximum: Counter[_CountKind] = Counter()
     for (fields, status, direction), count in entries.items():
-        actual = dict(fields)
-        if any(actual[field] != value for field, value in reported_code.items() if field in actual):
+        definite = _in_code_scope(reported_code, scope, dict(fields), status)
+        if definite is False:
             continue
-        if forecast is not None and status in _NON_BOOKED_STATUSES:
-            continue
-        definite = reported_code.keys() <= actual.keys() and (forecast is None or status == "BOOK")
         maximum["TOTAL"] += count
         if definite:
             minimum["TOTAL"] += count
@@ -1383,6 +1542,38 @@ def _coverage_times(camt: BankCamtStatementRead) -> tuple[_Timestamp | None, _Ti
         for observed in page.coverage_observations
     }
     return _timestamp(coverage.get("FrToDt/FrDtTm")), _timestamp(coverage.get("FrToDt/ToDtTm"))
+
+
+def _full_day_boundary(raw: str | None, *, at_start: bool) -> bool:
+    if raw is not None and _DATE.fullmatch(raw):
+        return _reported_date(raw) is not None
+    timestamp = _timestamp(raw)
+    if timestamp is None:
+        return False
+    value, precision = timestamp
+    clock = value.hour, value.minute, value.second
+    if at_start:
+        return clock == (0, 0, 0) and value.microsecond == 0 and not precision
+    return clock == (23, 59, 59)
+
+
+def covers_full_days(camt: BankCamtStatementRead, start: date | None) -> bool:
+    """Check the original period and the selected external booked balances."""
+    for page in camt.pages:
+        for boundary in page.coverage_observations:
+            if not _full_day_boundary(
+                boundary.raw_value, at_start=boundary.source_label == "FrToDt/FrDtTm"
+            ):
+                return False
+
+    opening, closing = camt.opening_boundary, camt.closing_boundary
+    if opening is not None:
+        # A prior statement's closing balance can carry into the reviewed opening.
+        day = opening.observed_date
+        prior_close = start is not None and day is not None and day < start
+        if not _full_day_boundary(opening.raw_date, at_start=not prior_close):
+            return False
+    return closing is None or _full_day_boundary(closing.raw_date, at_start=False)
 
 
 def _review_temporal_evidence(

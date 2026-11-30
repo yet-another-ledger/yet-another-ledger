@@ -732,3 +732,11 @@ def confirmation_issues(preview: BankStatementGroupRead) -> list[BankReviewDiagn
         for problem in preview.diagnostics
         if problem.severity == "BLOCKING" and problem.code not in _REVIEWABLE_CODES
     ]
+
+
+def original_candidate(
+    group_id: UUID, row: BankCandidateRead, mapping: BankCsvMapping,
+) -> BankCandidateRead:
+    assert row.csv is not None and row.source_location.row is not None
+    original, _, _ = _candidate(group_id, row.source_location.row, row.csv.fields, mapping)
+    return original

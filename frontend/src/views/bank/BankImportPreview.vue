@@ -13,11 +13,13 @@ import {
   type BankCandidate,
   type BankCsvConfirmation,
   type BankImportPreview,
+  type BankPostingResult,
   type BankStatementGroup,
 } from '../../api/bank'
 import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
 import { useTheme } from '../../composables/useTheme'
 import BankCsvMappingEditor from './BankCsvMappingEditor.vue'
+import BankImportConfirmation from './BankImportConfirmation.vue'
 import BankImportReviewResults from './BankImportReviewResults.vue'
 import BankPdfPages from './BankPdfPages.vue'
 import { bankImportErrorKey, isBankPdfPageOutstanding, statusTag, useBankImportPresentation } from './bankImportPresentation'
@@ -52,15 +54,19 @@ const csvOpen = ref(false)
 const originalPage = ref<number | null>(null)
 const retryingPdfPage = ref<number | null>(null)
 const acceptance = ref<{ page: number; version: number } | null>(null)
+const posting = ref(false)
+const postingResult = ref<BankPostingResult | null>(null)
 let queuedPdfRefreshes = 0
 
+const importStatus = computed(() => postingResult.value ? 'CONFIRMED' : preview.value?.status)
 const editable = computed(() => {
-  const status = preview.value?.status
+  const status = importStatus.value
   return status === 'PENDING_EXTRACTION' || status === 'NEEDS_REVIEW' || status === 'READY'
 })
-const editsEnabled = computed(() => editable.value && !loading.value && !action.value && !loadError.value && !conflict.value && !csvOpen.value)
+const editsEnabled = computed(() => editable.value && !loading.value && !action.value && !posting.value &&
+  !loadError.value && !conflict.value && !csvOpen.value)
 const reviewActionsEnabled = computed(() => editsEnabled.value && !draft.value && !discardOpen.value)
-const canRefreshPdf = computed(() => !loading.value && !action.value && !draft.value &&
+const canRefreshPdf = computed(() => !loading.value && !action.value && !posting.value && !draft.value &&
   !discardOpen.value && !acceptance.value && !conflict.value)
 const request = computed(() =>
   draft.value && preview.value ? revisionRequest(draft.value, preview.value.review_version) : null,
@@ -265,6 +271,12 @@ async function download() {
   }
 }
 
+function filePosted(result: BankPostingResult) {
+  postingResult.value = result
+  notice.value = ''
+  if (preview.value?.status !== 'CONFIRMED') void load()
+}
+
 onMounted(load)
 </script>
 
@@ -300,7 +312,9 @@ onMounted(load)
     <template v-if="preview">
       <n-card size="small">
         <div class="import-actions">
-          <n-tag size="small" :type="statusTag[preview.status]">{{ t(`bankImport.status.${preview.status}`) }}</n-tag>
+          <n-tag size="small" :type="statusTag[importStatus ?? preview.status]">
+            {{ t(`bankImport.status.${importStatus ?? preview.status}`) }}
+          </n-tag>
           <n-button id="bank-import-original" :loading="downloading" @click="download">
             {{ t('bankImport.downloadOriginal') }}
           </n-button>
@@ -342,7 +356,7 @@ onMounted(load)
             <dt>{{ t('bankImport.reviewVersion') }}</dt><dd>{{ preview.review_version }}</dd>
           </div>
         </dl>
-        <p v-if="preview.status !== 'CONFIRMED'">{{ t('bankImport.noBalanceEffect') }}</p>
+        <p v-if="importStatus !== 'CONFIRMED'">{{ t('bankImport.noBalanceEffect') }}</p>
       </n-card>
 
       <PdfPreviewDialog
@@ -489,6 +503,22 @@ onMounted(load)
           />
         </template>
       </BankCsvMappingEditor>
+
+      <BankImportConfirmation
+        v-if="preview.status !== 'DISCARDED'"
+        v-show="!csvOpen"
+        :key="preview.id"
+        :preview="preview"
+        :active="!csvOpen"
+        :disabled="!reviewActionsEnabled || !!acceptance"
+        :source-name="sourceName"
+        :evidence-location="evidenceLocation"
+        :show-value="showValue"
+        @busy="posting = $event"
+        @posted="filePosted"
+        @refresh-preview="load"
+        @edit="edit"
+      />
 
       <BankImportReviewResults
         v-if="!csvOpen"

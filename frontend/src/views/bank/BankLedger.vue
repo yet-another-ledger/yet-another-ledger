@@ -38,12 +38,16 @@ const loadFailed = ref(false)
 const formError = ref<string | null>(null)
 const conflict = ref<ReturnType<typeof readBankConflict>>(null)
 const saveNotice = ref<{ key: 'accountReady' | 'openingSaved'; account: string } | null>(null)
+const entryDates = ['booking_date', 'value_date', 'transaction_date'] as const
 
 const sources = computed(() => ledger.value?.sources ?? [])
 const sourcesById = computed(() => new Map(sources.value.map(source => [source.id, source])))
 const accounts = computed(() => {
   const balances = new Map(ledger.value?.balances.map(row => [row.source_id, row]))
-  return sources.value.map(source => ({ source, balance: balances.get(source.id) }))
+  return sources.value.map(source => {
+    const balance = balances.get(source.id)
+    return { source, balance, coverageGaps: balance?.coverage_gaps ?? [] }
+  })
 })
 const replacementOptions = computed(() => sources.value.map(source => ({
   label: `${source.label} · ${source.iban}`,
@@ -206,6 +210,9 @@ onMounted(load)
         <n-alert v-else-if="conflict?.code === 'BANK_OPENING_VERSION_CONFLICT'" type="warning">
           {{ t('bankLedger.openingConflict') }}
         </n-alert>
+      <n-alert v-else-if="conflict?.code === 'BANK_OPENING_EVIDENCE_CONFLICT'" type="warning">
+        {{ t('bankLedger.openingEvidenceConflict') }}
+      </n-alert>
         <n-alert v-else-if="formError" type="error">{{ formError }}</n-alert>
 
         <template v-if="draft.kind === 'source'">
@@ -293,7 +300,7 @@ onMounted(load)
       <h2 id="bank-accounts">{{ t('bankLedger.accounts') }}</h2>
       <p v-if="!sources.length">{{ t('bankLedger.noAccounts') }}</p>
       <n-card
-        v-for="{ source, balance } in accounts"
+        v-for="{ source, balance, coverageGaps } in accounts"
         :key="source.id"
         size="small"
         class="bank-account"
@@ -321,7 +328,7 @@ onMounted(load)
           <div>
             <dt>{{ t('bankLedger.verification') }}</dt>
             <dd>
-              <n-tag size="small" :type="balance.verification_state === 'OPENING_CONFIRMED' ? 'success' : 'warning'">
+              <n-tag size="small" :type="balance.verification_state === 'MISSING_OPENING' ? 'warning' : 'success'">
                 {{ t(`bankLedger.verificationState.${balance.verification_state}`) }}
               </n-tag>
             </dd>
@@ -334,6 +341,13 @@ onMounted(load)
             <dd v-else>{{ t('bankLedger.noCoverage') }}</dd>
           </div>
         </dl>
+        <n-alert v-if="coverageGaps.length" type="warning" :title="t('bankLedger.coverageGaps')" class="bank-coverage-gaps">
+          <ul>
+            <li v-for="gap in coverageGaps" :key="gap.start">
+              <time :datetime="gap.start">{{ gap.start }}</time> – <time :datetime="gap.end">{{ gap.end }}</time>
+            </li>
+          </ul>
+        </n-alert>
         <n-button
           :id="`bank-opening-${source.id}`"
           :disabled="!canStart"
@@ -347,25 +361,31 @@ onMounted(load)
     <section v-if="ledger" aria-labelledby="bank-entries">
       <h2 id="bank-entries">{{ t('bankLedger.entries') }}</h2>
       <p v-if="!ledger.entries.length">{{ t('bankLedger.noEntries') }}</p>
-      <n-table v-else>
-        <thead>
-          <tr>
-            <th scope="col">{{ t('bankLedger.bookingDate') }}</th>
-            <th scope="col">{{ t('bankLedger.account') }}</th>
-            <th scope="col">{{ t('bankLedger.entryAmount') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="entry in ledger.entries" :key="entry.id">
-            <td>
-              <time v-if="entry.booking_date" :datetime="entry.booking_date">{{ entry.booking_date }}</time>
-              <span v-else>—</span>
-            </td>
-            <td>{{ sourceName(entry.source_id) }}</td>
-            <td>{{ entry.amount }}</td>
-          </tr>
-        </tbody>
-      </n-table>
+      <div v-else class="bank-entry-table" tabindex="0" role="region" aria-labelledby="bank-entries">
+        <n-table>
+          <thead>
+            <tr>
+              <th v-for="field in entryDates" :key="field" scope="col">{{ t(`bankImport.field.${field}`) }}</th>
+              <th scope="col">{{ t('bankLedger.account') }}</th>
+              <th scope="col">{{ t('bankImport.field.description') }}</th>
+              <th scope="col">{{ t('bankLedger.entryAmount') }}</th>
+              <th scope="col">{{ t('bankLedger.evidenceCount') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="entry in ledger.entries" :key="entry.id">
+              <td v-for="field in entryDates" :key="field">
+                <time v-if="entry[field]" :datetime="entry[field]">{{ entry[field] }}</time>
+                <span v-else>{{ t('bankImport.unknown') }}</span>
+              </td>
+              <td>{{ sourceName(entry.source_id) }}</td>
+              <td>{{ entry.description || '—' }}</td>
+              <td>{{ entry.amount }}</td>
+              <td>{{ entry.evidence_count ?? 0 }}</td>
+            </tr>
+          </tbody>
+        </n-table>
+      </div>
     </section>
   </div>
 </template>
@@ -413,6 +433,19 @@ onMounted(load)
 }
 .bank-balance dd {
   margin: 0;
+}
+.bank-coverage-gaps {
+  margin-block-end: 0.75rem;
+}
+.bank-coverage-gaps ul {
+  margin-block: 0;
+  padding-inline-start: 1.25rem;
+}
+.bank-entry-table {
+  overflow-x: auto;
+}
+.bank-entry-table time {
+  white-space: nowrap;
 }
 .bank-date-input {
   min-height: 2.125rem;

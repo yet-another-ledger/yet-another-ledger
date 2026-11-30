@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.db import set_rls_company
 from jai.models.bank import BankOpening, BankOpeningRevision, BankSource
 from jai.schemas.bank import (
+    BankEntryRead,
     BankLedgerBalanceRead,
+    BankLedgerCoverageGapRead,
     BankLedgerRead,
     BankOpeningConfirm,
     BankOpeningRead,
@@ -20,6 +22,13 @@ from jai.schemas.bank import (
     BankSourceListRead,
     BankSourceRead,
 )
+from jai.services.bank_posting_chain import (
+    booking_spans,
+    coverage_from_opening,
+    coverage_gaps,
+    opening_issues,
+)
+from jai.services.bank_posting_history import entry_read, read_accounts
 from jai.services.money import quantize_to_minor_unit
 
 
@@ -32,6 +41,11 @@ class BankSourceReplacementConflict(Exception):
 
 
 class BankOpeningVersionConflict(Exception):
+    def __init__(self, current_version: int) -> None:
+        self.current_version = current_version
+
+
+class BankOpeningEvidenceConflict(Exception):
     def __init__(self, current_version: int) -> None:
         self.current_version = current_version
 
@@ -50,8 +64,8 @@ def _opening_read(
     )
 
 
-async def _read_sources(
-    session: AsyncSession, source_id: UUID | None = None
+async def read_sources(
+    session: AsyncSession, source_id: UUID | None = None, *, source_ids: set[UUID] | None = None,
 ) -> list[BankSourceRead]:
     latest_revision = (
         select(BankOpeningRevision.version)
@@ -85,6 +99,8 @@ async def _read_sources(
     )
     if source_id is not None:
         query = query.where(BankSource.id == source_id)
+    if source_ids is not None:
+        query = query.where(BankSource.id.in_(source_ids))
     rows = (await session.execute(query)).all()
     if source_id is not None and not rows:
         raise BankSourceNotFound
@@ -103,7 +119,7 @@ async def _read_sources(
 
 async def list_sources(session: AsyncSession, company_id: UUID) -> BankSourceListRead:
     await set_rls_company(session, company_id)
-    return BankSourceListRead(items=await _read_sources(session))
+    return BankSourceListRead(items=await read_sources(session))
 
 
 async def register_source(
@@ -137,7 +153,7 @@ async def register_source(
             await session.execute(select(BankSource.id).where(BankSource.iban == body.iban))
         ).scalar_one()
 
-    source = (await _read_sources(session, source_id))[0]
+    source = (await read_sources(session, source_id))[0]
     if body.replaces_source_id is not None and source.replaces_source_id != body.replaces_source_id:
         raise BankSourceReplacementConflict
 
@@ -161,7 +177,7 @@ async def confirm_opening(
 
     # Read in a separate statement after acquiring the source lock. A transaction
     # that waited for a competing confirmation then sees the winner's new version.
-    source = (await _read_sources(session, source_id))[0]
+    source = (await read_sources(session, source_id))[0]
     current_version = source.opening.version if source.opening is not None else 0
     if body.expected_version != current_version:
         raise BankOpeningVersionConflict(current_version)
@@ -170,6 +186,10 @@ async def confirm_opening(
     balance = quantize_to_minor_unit(body.balance)
     if balance.is_zero():
         balance = abs(balance)
+    if current_version:
+        history = (await read_accounts(session, {source_id}))[source_id].periods
+        if opening_issues(history, body.opening_date, balance, booking_spans(history)):
+            raise BankOpeningEvidenceConflict(current_version)
     confirmed_at = datetime.now(UTC)
     if current_version == 0:
         session.add(
@@ -210,23 +230,40 @@ async def confirm_opening(
 async def read_ledger(
     session: AsyncSession, company_id: UUID, source_id: UUID | None
 ) -> BankLedgerRead:
+    # Anchor openings, posted groups and entries to one database snapshot,
+    # including when a new source is registered while the ledger is read.
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     await set_rls_company(session, company_id)
-    sources = await _read_sources(session, source_id)
+    sources = await read_sources(session, source_id)
+    accounts = await read_accounts(session, {source.id for source in sources})
     balances = []
+    entries: list[BankEntryRead] = []
     for source in sources:
         opening = source.opening
+        account = accounts[source.id]
+        verified = coverage_from_opening(account.periods, opening) if opening is not None else None
+        opening_date = opening.opening_date if opening else None
+        entries.extend(
+            entry_read(source.id, entry_id, entry) for entry_id, entry in account.entries.items()
+        )
         balances.append(
             BankLedgerBalanceRead(
                 source_id=source.id,
                 currency=source.currency,
-                balance=opening.balance if opening is not None else None,
-                balance_as_of=opening.opening_date if opening is not None else None,
-                verification_state="OPENING_CONFIRMED"
-                if opening is not None
-                else "MISSING_OPENING",
-                coverage_start=None,
-                coverage_end=None,
+                balance=verified[1] if verified else (opening.balance if opening else None),
+                balance_as_of=verified[0] if verified else opening_date,
+                verification_state=(
+                    "VERIFIED" if verified else (
+                        "OPENING_CONFIRMED" if opening else "MISSING_OPENING"
+                    )
+                ),
+                coverage_start=opening_date if verified else None,
+                coverage_end=verified[0] if verified else None,
+                coverage_gaps=[
+                    BankLedgerCoverageGapRead(start=start, end=end)
+                    for start, end in coverage_gaps(account.periods, opening_date)
+                ],
             )
         )
-    # Statement confirmation supplies entries and coverage in a later step.
-    return BankLedgerRead(entries=[], balances=balances, sources=sources)
+    entries.sort(key=lambda entry: (entry.booking_date or date.max, entry.source_id, entry.id))
+    return BankLedgerRead(entries=entries, balances=balances, sources=sources)

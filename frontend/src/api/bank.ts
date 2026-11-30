@@ -26,6 +26,15 @@ export type BankReviewDiagnostic = BankSchemas['BankReviewDiagnostic']
 export type BankPdfCandidate = BankSchemas['BankPdfCandidateRead']
 export type BankPdfPreview = BankSchemas['BankPdfPreviewRead']
 export type BankPdfPage = BankSchemas['BankPdfPageRead']
+export type BankPostingPlan = BankSchemas['BankPostingPlan']
+export type BankPostingGroup = BankSchemas['BankPostingGroup']
+export type BankPostingIssue = BankSchemas['BankPostingIssue']
+export type BankPostingOverlap = BankSchemas['BankPostingOverlap']
+export type BankPostingObservation = BankSchemas['BankPostingObservation']
+export type BankPostingDecision = BankSchemas['BankPostingDecision']
+export type BankPostingRequest = BankSchemas['BankPostingRequest']
+export type BankPostingResult = BankSchemas['BankPostingResult']
+type BankPostingConflict = BankSchemas['BankPostingConflictDetail']
 type BankConflict = BankSchemas['BankOpeningConflictDetail'] | BankSchemas['BankSourceConflictDetail']
 type BankImportConflict = BankSchemas['BankImportConflictDetail']
 
@@ -107,11 +116,46 @@ export function readBankImport(id: string): Promise<BankImportPreview> {
 }
 
 export function downloadBankImport(item: BankImportSummary): Promise<void> {
-  return downloadBlob(bankImportOriginalPath(item.id), item.file.filename)
+  return downloadBankOriginal(item.id, item.file.filename)
+}
+
+export function downloadBankOriginal(id: string, filename: string): Promise<void> {
+  return downloadBlob(bankImportOriginalPath(id), filename)
 }
 
 export function bankImportOriginalPath(id: string): string {
   return `${importPath(id)}/original`
+}
+
+export function readBankPostingPlan(id: string): Promise<BankPostingPlan> {
+  return get(`${importPath(id)}/confirmation-plan`)
+}
+
+export function confirmBankImport(id: string, body: BankPostingRequest): Promise<BankPostingResult> {
+  return post(`${importPath(id)}/confirm`, body)
+}
+
+export function readBankPostingConflict(error: unknown, importId: string): BankPostingConflict | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const detail = responseDetail(error.detail) as Partial<BankPostingConflict> | null
+  const plan = detail?.plan
+  if (
+    !detail || !plan || plan.import_id !== importId ||
+    !Number.isSafeInteger(detail.current_review_version) ||
+    detail.current_review_version !== plan.review_version ||
+    !Array.isArray(plan.groups) || !Array.isArray(plan.issues)
+  ) return null
+
+  switch (detail.code) {
+    case 'BANK_IMPORT_VERSION_CONFLICT':
+    case 'BANK_IMPORT_IDENTITY_CONFLICT':
+    case 'BANK_IMPORT_POSTING_BLOCKED':
+    case 'BANK_IMPORT_OVERLAP_CONFLICT':
+    case 'BANK_IMPORT_ALREADY_CONFIRMED':
+      return { code: detail.code, current_review_version: plan.review_version, plan }
+    default:
+      return null
+  }
 }
 
 export function reviseBankImport(id: string, body: BankImportRevision): Promise<BankImportPreview> {
@@ -165,7 +209,7 @@ export function readBankConflict(error: unknown): BankConflict | null {
   if (!detail || typeof detail !== 'object' || !('code' in detail)) return null
   if (detail.code === 'BANK_SOURCE_REPLACEMENT_CONFLICT') return { code: detail.code }
   if (
-    detail.code === 'BANK_OPENING_VERSION_CONFLICT' &&
+    (detail.code === 'BANK_OPENING_VERSION_CONFLICT' || detail.code === 'BANK_OPENING_EVIDENCE_CONFLICT') &&
     'current_version' in detail &&
     typeof detail.current_version === 'number' &&
     Number.isSafeInteger(detail.current_version) &&

@@ -159,6 +159,7 @@ class BankCamtExternalDetailsRead(BaseModel):
 class BankCamtEntryRead(BaseModel):
     currency: str | None
     direction: Literal["CRDT", "DBIT"] | None = None
+    reversal: bool | None = Field(default=None, description="Reported CAMT reversal indicator.")
     reported_amount: BankCamtReportedAmountRead | None = Field(
         default=None, description="Original Ntry/Amt, signed using the reported entry direction."
     )

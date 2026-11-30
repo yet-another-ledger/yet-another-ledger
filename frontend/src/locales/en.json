@@ -344,6 +344,73 @@
         "RETRY": "Retry at review version {version}"
       }
     },
+    "posting": {
+      "title": "Whole-file confirmation",
+      "loading": "Checking accounts and statement coverage…",
+      "planFailed": "Could not load the confirmation checks. Refresh them before confirming.",
+      "submitFailed": "Could not verify the confirmation response. Your decisions are preserved. Check the latest results and try again if the file is still in review.",
+      "refreshPlan": "Refresh confirmation checks",
+      "refreshLedger": "Refresh ledger balances",
+      "confirm": "Confirm whole file",
+      "confirmed": "Whole file confirmed",
+      "confirmedAt": "Confirmed at",
+      "confirmationId": "Confirmation reference",
+      "resultCounts": "New entries {new} · Linked entries {linked}",
+      "ledgerBalance": "Current verified ledger balance",
+      "viewLedger": "Open bank ledger",
+      "entryCount": "Entries in this group",
+      "emptyCoverage": "Verified coverage with no booked entries.",
+      "expectedBalance": "Expected balance",
+      "reportedBalance": "Reported balance",
+      "compareAt": "Compare overlapping entries at {location}",
+      "openOriginalAt": "Open original {file} at {location}",
+      "incoming": "Uploaded evidence",
+      "existing": "Evidence already in the ledger",
+      "dateHelp": "The booking date determines the statement period. The value date is when funds take effect. The transaction date is when the activity occurred.",
+      "existingOption": "Existing entry {number}",
+      "linkExisting": "Link to this existing entry",
+      "linkOption": "Link to existing entry {number}",
+      "keepBoth": "Keep both as separate entries",
+      "reason": "Reason for the decision",
+      "choiceChanged": "The evidence or available actions changed. Your reason is preserved. Choose again after comparing the current evidence.",
+      "unavailableDrafts": "Notes for entries absent from the current review",
+      "reviewCurrent": "I've reviewed the latest checks",
+      "duplicateLinks": "An existing entry can be linked once per statement group. Choose a different entry or keep the payments separate.",
+      "state": {
+        "READY": "All groups passed. Confirm to post the whole file.",
+        "REVIEW_REQUIRED": "Resolve each overlap with a choice and a reason before confirming the whole file.",
+        "BLOCKED": "Resolve the blockers below before the whole file can be confirmed.",
+        "CONFIRMED": "Whole file confirmed"
+      },
+      "groupState": {
+        "VERIFIED": "Balance and coverage verified",
+        "REVIEW_REQUIRED": "Overlap review required",
+        "BLOCKED": "Blocked"
+      },
+      "issue": {
+        "NO_GROUPS": "Provide a statement with a complete account and coverage period.",
+        "NOT_REVIEWABLE": "This import cannot be confirmed in its current state.",
+        "REVIEW_INCOMPLETE": "Complete the statement review. Check the extracted entries, missing fields, and page results.",
+        "SOURCE_REQUIRED": "Assign the correct registered bank account to this statement.",
+        "OPENING_REQUIRED": "Confirm the account opening in the bank ledger.",
+        "CURRENCY_MISMATCH": "The statement and bank account currencies differ. Check the assigned account and the original.",
+        "BALANCE_MISMATCH": "The movements and balances do not reconcile. Compare them with the original statement.",
+        "BALANCE_CHAIN_CONFLICT": "The balances disagree with the verified account history. Compare the coverage and balances with the original.",
+        "COVERAGE_GAP": "The account has a gap in verified statement coverage. Add the missing statement, then refresh the checks.",
+        "SUMMARY_ONLY": "This summary reports balances only. Upload the detailed statement for this period.",
+        "BANK_IDENTITY_CONFLICT": "The same bank reference has contradictory evidence. Review the originals and correct the affected facts.",
+        "UNRESOLVED_DATE": "Verify the date or cutoff using the statement and supporting evidence.",
+        "OVERLAP_REVIEW_REQUIRED": "Compare the overlapping evidence and decide whether it represents the same entry.",
+        "INVALID_OVERLAP_DECISION": "Review the available overlap choices again."
+      },
+      "conflict": {
+        "BANK_IMPORT_VERSION_CONFLICT": "The review changed. Compare the latest checks for version {version} before trying again.",
+        "BANK_IMPORT_IDENTITY_CONFLICT": "Bank references conflict. Review the competing evidence below.",
+        "BANK_IMPORT_POSTING_BLOCKED": "At least one confirmation check failed. Resolve the blockers below.",
+        "BANK_IMPORT_OVERLAP_CONFLICT": "The earlier overlap choices could not be applied. Compare the evidence and choose again.",
+        "BANK_IMPORT_ALREADY_CONFIRMED": "This file already has a confirmation result."
+      }
+    },
     "camt": {
       "batchDetails": "Batch evidence",
       "batchCount": "Reported transaction count",
@@ -663,10 +730,12 @@
     "verification": "Verification",
     "verificationState": {
       "MISSING_OPENING": "Opening balance missing",
-      "OPENING_CONFIRMED": "Opening confirmed"
+      "OPENING_CONFIRMED": "Opening confirmed",
+      "VERIFIED": "Statement coverage verified"
     },
     "coverage": "Statement coverage",
     "noCoverage": "No verified coverage",
+    "coverageGaps": "Missing statement coverage",
     "confirmOpening": "Confirm opening",
     "reviseOpening": "Revise opening",
     "openingDate": "Opening date",
@@ -676,10 +745,11 @@
     "currentOpening": "The saved opening is {amount} as of {date}.",
     "openingSaved": "Opening saved for {account}.",
     "openingConflict": "The saved opening changed. Compare it with your preserved draft before saving again.",
+    "openingEvidenceConflict": "This opening conflicts with confirmed statement evidence. Compare the date and amount with the posted statement before saving again. Your draft is preserved.",
     "replacementConflict": "This IBAN is already registered with a different replacement link. Review the accounts below and update your draft.",
     "entries": "Bank entries",
     "noEntries": "No posted bank entries.",
-    "bookingDate": "Booking date",
+    "evidenceCount": "Evidence records",
     "entryAmount": "Amount (EUR)"
   },
   "health": {

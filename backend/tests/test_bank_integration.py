@@ -75,6 +75,7 @@ async def test_opening_is_a_dated_baseline_and_replacement_retains_history(
         "verification_state": "MISSING_OPENING",
         "coverage_start": None,
         "coverage_end": None,
+        "coverage_gaps": [],
     }
     assert missing.json() == {"entries": [], "balances": [missing_balance], "sources": [first]}
 

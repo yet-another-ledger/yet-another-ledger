@@ -29,6 +29,7 @@ from jai.models.bank_import import (
     BankImportStatementRevision,
     BankPdfPageAttempt,
 )
+from jai.models.bank_posting import BankImportConfirmation
 from jai.schemas.bank_import import (
     BankCandidateRead,
     BankCsvConfirmationRead,
@@ -91,7 +92,7 @@ _PDF_REVIEWED_CONTEXT = "reviewed_context_fields"
 _PDF_UPLOAD_SCANS = "upload_scanned_pages"
 _PDF_SOURCE_MISMATCH = "BANK_PDF_REPORTED_SOURCE_MISMATCH"
 
-type _Record = tuple[BankImport, BankImportFile, BankImportRevision]
+type _Record = tuple[BankImport, BankImportFile, BankImportRevision, BankImportConfirmation | None]
 type _UploadError = Literal[
     "BANK_IMPORT_EMPTY_FILE", "BANK_IMPORT_FILE_TOO_LARGE", "BANK_IMPORT_FORMAT"
 ]
@@ -211,7 +212,9 @@ async def _require_sources(session: AsyncSession, source_ids: set[UUID]) -> dict
     return sources
 
 
-def _records() -> Select[_Record]:
+def _records() -> Select[
+    tuple[BankImport, BankImportFile, BankImportRevision, BankImportConfirmation]
+]:
     earlier = aliased(BankImportRevision)
     latest_version = (
         select(earlier.version)
@@ -222,7 +225,7 @@ def _records() -> Select[_Record]:
         .scalar_subquery()
     )
     return (
-        select(BankImport, BankImportFile, BankImportRevision)
+        select(BankImport, BankImportFile, BankImportRevision, BankImportConfirmation)
         .join(
             BankImportFile,
             and_(
@@ -236,6 +239,13 @@ def _records() -> Select[_Record]:
                 BankImportRevision.company_id == BankImport.company_id,
                 BankImportRevision.import_id == BankImport.id,
                 BankImportRevision.version == latest_version,
+            ),
+        )
+        .outerjoin(
+            BankImportConfirmation,
+            and_(
+                BankImportConfirmation.company_id == BankImport.company_id,
+                BankImportConfirmation.import_id == BankImport.id,
             ),
         )
     )
@@ -268,10 +278,11 @@ async def _lock_review(session: AsyncSession, import_id: UUID, expected_version:
 
 def _require_current_review(record: _Record, expected_version: int) -> None:
     revision = record[2]
+    status = _record_status(record)
     code: Literal["BANK_IMPORT_VERSION_CONFLICT", "BANK_IMPORT_NOT_EDITABLE"]
     if revision.version != expected_version:
         code = "BANK_IMPORT_VERSION_CONFLICT"
-    elif revision.status in {"DISCARDED", "CONFIRMED"}:
+    elif status in {"DISCARDED", "CONFIRMED"}:
         code = "BANK_IMPORT_NOT_EDITABLE"
     else:
         return
@@ -279,13 +290,19 @@ def _require_current_review(record: _Record, expected_version: int) -> None:
         BankImportConflictDetail(
             code=code,
             current_review_version=revision.version,
-            status=_IMPORT_STATUS.validate_python(revision.status),
+            status=status,
         )
     )
 
 
+def _record_status(record: _Record) -> BankImportStatus:
+    if record[3] is not None:
+        return "CONFIRMED"
+    return _IMPORT_STATUS.validate_python(record[2].status)
+
+
 def _summary(record: _Record) -> BankImportSummaryRead:
-    item, file, review = record
+    item, file, review, _ = record
     return BankImportSummaryRead(
         id=item.id,
         file=BankImportFileRead.model_validate(
@@ -299,7 +316,7 @@ def _summary(record: _Record) -> BankImportSummaryRead:
             }
         ),
         source_id=item.source_id,
-        status=_IMPORT_STATUS.validate_python(review.status),
+        status=_record_status(record),
         review_version=review.version,
         completeness=_COMPLETENESS.validate_python(review.completeness),
         created_at=item.created_at,
@@ -389,7 +406,7 @@ def _review_evidence(
 async def _stored_statements(
     session: AsyncSession, record: _Record, *, original_pdf: bool = False
 ) -> list[BankStatementGroupRead]:
-    _, _, review = record
+    _, _, review, _ = record
     # The first statement snapshot retains the printed fields before any edits.
     version = (
         select(BankImportStatementRevision.version)
@@ -651,7 +668,7 @@ async def upload_statement(
         if item is None:
             # A fresh SELECT sees the winning import, file and initial review together.
             result = await session.execute(_records().where(BankImport.sha256 == digest))
-            record = result.tuples().one()
+            record: _Record = result.tuples().one()
             summary = _summary(record)
             pdf = _stored_pdf(record[2])
             if record[1].format in {"CAMT", "PDF"} and record[2].status == "PENDING_EXTRACTION":
@@ -697,7 +714,7 @@ async def upload_statement(
         review = await _append_review(
             session, item, 1, "UPLOAD", "PENDING_EXTRACTION", "PENDING", [], [], actor_id=actor_id
         )
-        record = (item, file, review)
+        record = (item, file, review, None)
         pdf = None
         if format_name == "CAMT":
             summary = await _publish_camt_upload(session, record, upload.content)
@@ -784,7 +801,7 @@ async def _write_review(
     pdf_context_edits: set[str] | None = None,
     pdf_upload_scans: frozenset[int] = frozenset(),
 ) -> BankImportPreviewRead:
-    item, file, current = record
+    item, file, current, _ = record
     reviewed_fields = _pdf_reviewed_context(current) | (pdf_context_edits or set())
     if pdf is not None:
         # When any writer advances the generation, other in-flight retries
@@ -823,7 +840,7 @@ async def _write_review(
         pdf_reviewed_context=reviewed_fields,
         pdf_upload_scans=_pdf_upload_scans(current) | pdf_upload_scans,
     )
-    return _preview((item, file, revision), active_diagnostics, reviewed_statements)
+    return _preview((item, file, revision, None), active_diagnostics, reviewed_statements)
 
 
 def _review_state(
@@ -1000,7 +1017,7 @@ async def _retry_pdf_page(
     *,
     trigger: Literal["AUTOMATIC", "RETRY"],
 ) -> BankImportPreviewRead:
-    item, _, review = record
+    item, _, review, _ = record
     company_id, import_id, expected_version = item.company_id, item.id, review.version
     pdf, page = _pdf_page(record, page_number)
     if page.status not in _PDF_RETRYABLE or (trigger == "AUTOMATIC" and page.status != "PENDING"):
@@ -1205,7 +1222,7 @@ async def process_pending_pdf(
                 record = await _record(session, import_id)
                 review = record[2]
                 pdf = _stored_pdf(review)
-                if pdf is None or review.status in {"CONFIRMED", "DISCARDED"}:
+                if pdf is None or _record_status(record) in {"CONFIRMED", "DISCARDED"}:
                     return
                 page = next((
                     page for page in pdf.pages
@@ -1338,7 +1355,7 @@ async def _keep_csv_manual_edits(
     proposed: BankStatementGroupRead,
     content: bytes,
 ) -> BankStatementGroupRead:
-    item, _, revision = record
+    item, _, revision, _ = record
     if current is None or current.csv is None or not current.csv.mapping_confirmed:
         return proposed
 

@@ -344,6 +344,73 @@
         "RETRY": "重试使用复核版本 {version}"
       }
     },
+    "posting": {
+      "title": "整份文件确认",
+      "loading": "正在核对账户和对账单覆盖情况…",
+      "planFailed": "无法加载确认核对结果。请刷新后再确认。",
+      "submitFailed": "无法核实本次确认结果。你的决议已保留。请检查最新结果，若文件仍待审核，可重试。",
+      "refreshPlan": "刷新确认核对结果",
+      "refreshLedger": "刷新台账余额",
+      "confirm": "确认整份文件",
+      "confirmed": "整份文件已确认",
+      "confirmedAt": "确认时间",
+      "confirmationId": "确认编号",
+      "resultCounts": "新增 {new} 笔 · 关联 {linked} 笔",
+      "ledgerBalance": "当前已核对台账余额",
+      "viewLedger": "打开银行台账",
+      "entryCount": "本组流水笔数",
+      "emptyCoverage": "覆盖期间已核对，期间内无入账流水。",
+      "expectedBalance": "预期余额",
+      "reportedBalance": "对账单余额",
+      "compareAt": "比对 {location} 的重叠流水",
+      "openOriginalAt": "打开原件 {file} 的 {location}",
+      "incoming": "本次上传的证据",
+      "existing": "台账已有的证据",
+      "dateHelp": "记账日决定对账单归属期间，起息日表示资金生效的日期，交易日表示交易发生的日期。",
+      "existingOption": "现有流水 {number}",
+      "linkExisting": "关联至此笔现有流水",
+      "linkOption": "关联至现有流水 {number}",
+      "keepBoth": "作为两笔独立流水保留",
+      "reason": "决议原因",
+      "choiceChanged": "证据或可用操作已有变化。已保留你的原因，请比对当前证据后重新选择。",
+      "unavailableDrafts": "当前审核中已无对应流水的备注",
+      "reviewCurrent": "我已核对最新结果",
+      "duplicateLinks": "同一笔现有流水在每个对账单组中只能关联一次。请选择另一笔流水，或将款项分别保留。",
+      "state": {
+        "READY": "所有账户组均已通过核对。确认后整份文件将入账。",
+        "REVIEW_REQUIRED": "请为每笔重叠流水选择处理方式并填写原因，再确认整份文件。",
+        "BLOCKED": "请先处理下方的阻塞项，再确认整份文件。",
+        "CONFIRMED": "整份文件已确认"
+      },
+      "groupState": {
+        "VERIFIED": "余额和覆盖期间已核对",
+        "REVIEW_REQUIRED": "重叠流水待审核",
+        "BLOCKED": "受阻"
+      },
+      "issue": {
+        "NO_GROUPS": "请提供能确认账户与完整覆盖期间的对账单。",
+        "NOT_REVIEWABLE": "此导入当前无法确认。",
+        "REVIEW_INCOMPLETE": "请完成对账单审核，检查提取的流水、缺失字段和各页结果。",
+        "SOURCE_REQUIRED": "请为此对账单指定正确的已登记银行账户。",
+        "OPENING_REQUIRED": "请在银行台账中确认该账户的期初余额。",
+        "CURRENCY_MISMATCH": "对账单与银行账户币种不一致。请核对指定账户和原件。",
+        "BALANCE_MISMATCH": "流水与余额无法对平。请比对对账单原件。",
+        "BALANCE_CHAIN_CONFLICT": "余额与已核对的账户历史不符。请根据原件核对覆盖期间和余额。",
+        "COVERAGE_GAP": "已核对的对账单覆盖期间存在缺口。请补充缺失的对账单，再刷新核对结果。",
+        "SUMMARY_ONLY": "此汇总文件只提供余额。请上传该期间的明细对账单。",
+        "BANK_IDENTITY_CONFLICT": "同一银行参考号存在相互矛盾的证据。请核对原件并更正相关信息。",
+        "UNRESOLVED_DATE": "请根据对账单和支持证据核对日期或截止归属。",
+        "OVERLAP_REVIEW_REQUIRED": "请比对重叠证据，判断是否对应同一笔流水。",
+        "INVALID_OVERLAP_DECISION": "请重新审核可用的重叠处理选项。"
+      },
+      "conflict": {
+        "BANK_IMPORT_VERSION_CONFLICT": "审核内容已变化。请核对版本 {version} 的最新结果，再重试。",
+        "BANK_IMPORT_IDENTITY_CONFLICT": "银行参考号存在冲突。请比对下方证据。",
+        "BANK_IMPORT_POSTING_BLOCKED": "至少一项核对未通过。请解决下方的阻塞项。",
+        "BANK_IMPORT_OVERLAP_CONFLICT": "上次的重叠决议无法应用。请比对证据并重新选择。",
+        "BANK_IMPORT_ALREADY_CONFIRMED": "此文件已有确认结果。"
+      }
+    },
     "camt": {
       "batchDetails": "批次凭证",
       "batchCount": "报告的交易笔数",
@@ -663,10 +730,12 @@
     "verification": "核验状态",
     "verificationState": {
       "MISSING_OPENING": "缺少期初余额",
-      "OPENING_CONFIRMED": "期初已确认"
+      "OPENING_CONFIRMED": "期初已确认",
+      "VERIFIED": "对账单覆盖期间已核对"
     },
     "coverage": "对账单覆盖范围",
     "noCoverage": "暂无已核验的覆盖范围",
+    "coverageGaps": "对账单覆盖缺口",
     "confirmOpening": "确认期初",
     "reviseOpening": "修订期初",
     "openingDate": "期初日期",
@@ -676,10 +745,11 @@
     "currentOpening": "已保存的期初为 {date} 的 {amount}。",
     "openingSaved": "已保存 {account} 的期初。",
     "openingConflict": "已保存的期初发生变化。请与保留的草稿核对后再保存。",
+    "openingEvidenceConflict": "此期初与已确认的对账单证据冲突。请与已入账对账单核对日期和金额后再保存。你的草稿已保留。",
     "replacementConflict": "此 IBAN 已按不同的替换关系登记。请核对下方账户并更新草稿。",
     "entries": "银行流水",
     "noEntries": "暂无已入账的银行流水。",
-    "bookingDate": "入账日期",
+    "evidenceCount": "证据记录数",
     "entryAmount": "金额（欧元）"
   },
   "health": {
