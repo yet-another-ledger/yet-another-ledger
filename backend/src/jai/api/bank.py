@@ -80,7 +80,9 @@ from jai.schemas.bank_posting import (
     BankPostingPlan,
     BankPostingRequest,
     BankPostingResult,
+    BankPostingReviewRequest,
 )
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.services import bank, bank_import, bank_links, bank_owner, bank_posting
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
@@ -103,7 +105,7 @@ def _company(user: User) -> UUID:
 async def plan_bank_import_confirmation(
     import_id: UUID,
     user: User = Depends(_owner),
-    session: AsyncSession = Depends(get_session),
+    session: AsyncSession = Depends(get_session, use_cache=False),
 ) -> BankPostingPlan:
     try:
         return await bank_posting.confirmation_plan(
@@ -114,9 +116,30 @@ async def plan_bank_import_confirmation(
 
 
 @router.post(
+    "/imports/{import_id}/confirmation-plan", response_model=BankPostingPlan,
+    responses={409: {"model": BankPostingConflictResponse}},
+)
+async def preview_bank_import_confirmation(
+    import_id: UUID,
+    body: BankPostingReviewRequest,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankPostingPlan:
+    """Validate proposed overlap decisions without confirming the file."""
+    try:
+        return await bank_posting.confirmation_plan(
+            session, _company(user), import_id, get_storage(), body,
+        )
+    except bank_posting.BankPostingConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump(mode="json")) from exc
+    except bank_import.BankImportNotFound as exc:
+        _raise_import_error(exc)
+
+
+@router.post(
     "/imports/{import_id}/confirm",
     response_model=BankPostingResult,
-    responses={409: {"model": BankPostingConflictResponse}},
+    responses={409: {"model": BankPostingConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def confirm_bank_import(
     import_id: UUID,
@@ -145,7 +168,7 @@ async def list_bank_sources(
 @router.post(
     "/sources",
     response_model=BankSourceRead,
-    responses={409: {"model": BankSourceConflictResponse}},
+    responses={409: {"model": BankSourceConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def register_bank_source(
     body: BankSourceCreate,
@@ -166,7 +189,7 @@ async def register_bank_source(
 @router.post(
     "/sources/{source_id}/opening/confirm",
     response_model=BankSourceRead,
-    responses={409: {"model": BankOpeningConflictResponse}},
+    responses={409: {"model": BankOpeningConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def confirm_bank_opening(
     source_id: UUID,
@@ -242,7 +265,7 @@ async def read_bank_business_links(
     response_model=BankBusinessLinksRead,
     responses={
         404: {"model": BankBusinessLinkNotFoundResponse},
-        409: {"model": BankBusinessLinkConflictResponse},
+        409: {"model": BankBusinessLinkConflictResponse | ClosedBookYearConflictResponse},
     },
 )
 async def confirm_bank_business_links(
@@ -262,7 +285,7 @@ async def confirm_bank_business_links(
     response_model=BankBusinessLinksRead,
     responses={
         404: {"model": BankBusinessLinkNotFoundResponse},
-        409: {"model": BankBusinessLinkConflictResponse},
+        409: {"model": BankBusinessLinkConflictResponse | ClosedBookYearConflictResponse},
     },
 )
 async def remove_bank_business_links(
@@ -300,7 +323,7 @@ async def list_bank_owner_movements(
     "/owner-movements",
     response_model=BankOwnerMovementDetail,
     status_code=201,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def create_bank_owner_movement(
     body: BankOwnerMovementCreate,
@@ -328,7 +351,7 @@ async def read_bank_owner_movement(
 @router.patch(
     "/owner-movements/{movement_id}",
     response_model=BankOwnerMovementDetail,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def revise_bank_owner_movement(
     movement_id: UUID,
@@ -345,7 +368,7 @@ async def revise_bank_owner_movement(
 @router.post(
     "/owner-movements/{movement_id}/void",
     response_model=BankOwnerMovementDetail,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def void_bank_owner_movement(
     movement_id: UUID,
@@ -374,7 +397,7 @@ async def read_bank_entry_classification(
 @router.put(
     "/entries/{entry_id}/classification",
     response_model=BankEntryClassificationRead,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def classify_bank_entry(
     entry_id: UUID,
@@ -391,7 +414,7 @@ async def classify_bank_entry(
 @router.post(
     "/entries/{entry_id}/owner-history/link",
     response_model=BankEntryClassificationRead,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def link_bank_owner_history(
     entry_id: UUID,
@@ -408,7 +431,7 @@ async def link_bank_owner_history(
 @router.post(
     "/entries/{entry_id}/owner-history/unlink",
     response_model=BankEntryClassificationRead,
-    responses={409: {"model": BankDecisionConflictResponse}},
+    responses={409: {"model": BankDecisionConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def unlink_bank_owner_history(
     entry_id: UUID,

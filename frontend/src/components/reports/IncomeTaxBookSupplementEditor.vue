@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { NAlert, NButton } from 'naive-ui'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
 import {
   bookSupplementError, fetchIncomeTaxWorksheet, previewBookSupplement, saveBookSupplement,
@@ -10,6 +11,7 @@ import {
   type BookSupplementCommand, type BookSupplementDecision, type BookSupplementErrorDetail,
 } from '../../api/incomeTax'
 import { worksheetDecimalPattern } from '../../composables/useIncomeTaxWorksheetEdit'
+import BookYearClosedAlert from './BookYearClosedAlert.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import IncomeTaxBookAmount from './IncomeTaxBookAmount.vue'
 import { bankAccountLink, useBookBankAccountDisplay } from './useBookBankAccountDisplay'
@@ -55,6 +57,7 @@ const stale = ref(false)
 const refreshed = ref(false)
 const error = ref<BookSupplementErrorDetail['code'] | 'previewFailed' | 'saveFailed' | 'reloadFailed' | 'invalidForm' | null>(null)
 const errorDetail = ref<BookSupplementErrorDetail | null>(null)
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const reviewed = ref<{ command: BookSupplementCommand; sheet: BookBalanceSheet } | null>(null)
 const selectedAmount = computed(() => props.sheet.rows.find(row => row.id === props.row.id)?.[props.position])
 const proposedAmount = computed(() => reviewed.value?.sheet.rows.find(row => row.id === props.row.id)?.[props.position])
@@ -147,6 +150,12 @@ watch(canMarkNotApplicable, available => {
 }, { immediate: true })
 
 function rejected(cause: unknown, action: 'previewFailed' | 'saveFailed') {
+  closedYearConflict.value = readClosedBookYearConflict(cause)
+  if (closedYearConflict.value) {
+    refreshed.value = false
+    reviewed.value = null
+    return
+  }
   errorDetail.value = bookSupplementError(cause)
   if (cause instanceof ApiError && cause.status === 409) {
     stale.value = true
@@ -167,6 +176,7 @@ async function preview() {
   const submitted = command.value
   if (!submitted || busy.value || stale.value) return
   busy.value = 'preview'
+  closedYearConflict.value = null
   clearError()
   reviewed.value = null
   try {
@@ -185,6 +195,7 @@ async function save() {
   const submitted = reviewed.value?.command
   if (!submitted || busy.value || stale.value || !canEdit.value) return
   busy.value = 'save'
+  closedYearConflict.value = null
   clearError()
   try {
     emit('saved', await saveBookSupplement(originalYear, submitted))
@@ -230,7 +241,8 @@ onMounted(() => heading.value?.focus())
       <IncomeTaxBookAmount :value="originalAmount" :year="originalYear" detailed />
     </details>
 
-    <NAlert v-if="error" type="error" role="alert" :title="t(`incomeTax.balance.editor.error.${error}`)">
+    <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
+    <NAlert v-else-if="error" type="error" role="alert" :title="t(`incomeTax.balance.editor.error.${error}`)">
       <p v-if="stale && errorDetail?.current_version != null">
         {{ t('incomeTax.balance.editor.currentVersion', { version: errorDetail.current_version }) }}
       </p>

@@ -30,6 +30,7 @@ from jai.services.bank_posting_history import read_accounts
 from jai.services.bank_posting_match import AccountEvidence
 from jai.services.fixed_asset_preview import build_monthly_fixed_asset_schedule
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.book_close_snapshot import read_active_closes
 from jai.services.reporting.pl import _persisted_basis_currency, fixed_asset_recognition_cutoff
 
 ZERO = Decimal("0.00")
@@ -309,9 +310,44 @@ class BookBankFacts:
     has_prior_bookkeeping: bool
 
 
-async def read_bank(session: AsyncSession, year: int) -> BookBankFacts:
-    sources = sorted(await read_sources(session), key=lambda item: item.id)
-    accounts = await read_accounts(session, {source.id for source in sources})
+def actual_account_opening(source: BankSourceRead, periods: list[Period]) -> date | None:
+    actual = source.opening.account_opened_on if source.opening is not None else None
+    if actual is not None and any(period.coverage_start < actual for period in periods):
+        # Preserve older accepted evidence until the dates agree.
+        return None
+    return actual
+
+
+def _belongs_to_closed_year(
+    source: BankSourceRead, account: AccountEvidence, closing: date, captured: set[UUID],
+) -> bool:
+    if source.id in captured:
+        return True
+    if source.opening is None:
+        return bool(account.periods)
+    actual = actual_account_opening(source, account.periods)
+    return actual is None or actual <= closing
+
+
+async def read_bank(
+    session: AsyncSession, year: int, *, source_override: BankSourceRead | None = None,
+) -> BookBankFacts:
+    sources_by_id = {source.id: source for source in await read_sources(session)}
+    if source_override is not None:
+        sources_by_id[source_override.id] = source_override
+    sources = sorted(sources_by_id.values(), key=lambda item: item.id)
+    accounts = await read_accounts(session, set(sources_by_id))
+    opening, closing = date(year, 1, 1), date(year, 12, 31)
+    close = (await read_active_closes(session, {year})).get(year)
+    if close is not None:
+        captured = {item.source_id for item in close.snapshot.coverage}
+        # A registration still awaiting confirmation belongs in open-year
+        # readiness. For a closed year, preserve the captured account scope.
+        sources = [
+            source for source in sources
+            if _belongs_to_closed_year(source, accounts[source.id], closing, captured)
+        ]
+        accounts = {source.id: accounts[source.id] for source in sources}
     # Confirmed ownership is independent of proof of a cutoff balance.
     owners: defaultdict[BankReferenceKey, set[UUID]] = defaultdict(set)
     imports_by_file_id: dict[str, UUID] = {}
@@ -334,7 +370,6 @@ async def read_bank(session: AsyncSession, year: int) -> BookBankFacts:
                     imports_by_file_id[str(period.file_id)] = period.import_id
                     imports_by_filename[reference_key(period.filename)].add(period.import_id)
 
-    opening, closing = date(year, 1, 1), date(year, 12, 31)
     previous_start = date(year - 1, 1, 1)
     # Actual account opening affects coverage, independently of when books begin.
     # Earlier confirmed balances and accepted statement coverage establish book history.
@@ -355,13 +390,7 @@ async def read_bank(session: AsyncSession, year: int) -> BookBankFacts:
         result = NativeAmount()
         for source in sources:
             periods = accounts[source.id].periods
-            actual_opening = source.opening.account_opened_on if source.opening else None
-            if actual_opening is not None and any(
-                period.coverage_start < actual_opening for period in periods
-            ):
-                # A later posting can preserve older evidence. Until the dates
-                # agree, keep that source in scope for the historical balance.
-                actual_opening = None
+            actual_opening = actual_account_opening(source, periods)
             if actual_opening is not None and actual_opening > effective_on:
                 result.evidence.append(
                     evidence(

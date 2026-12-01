@@ -27,6 +27,7 @@ from jai.db import get_session, set_rls_company
 from jai.models._enums import SettingLevel
 from jai.models.company import Company
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.filing import (
     FilingError,
     FilingHistory,
@@ -379,7 +380,7 @@ IncomeTaxYear = Annotated[int, Path(ge=2000, le=2100)]
 IncomeTaxVersion = Annotated[int, Path(ge=1, le=2_147_483_647)]
 _INCOME_TAX_ALLOCATION_ERRORS: dict[int | str, dict[str, object]] = {
     400: {"model": IncomeTaxAllocationError},
-    409: {"model": IncomeTaxAllocationError},
+    409: {"model": IncomeTaxAllocationError | ClosedBookYearConflictResponse},
 }
 
 
@@ -418,7 +419,7 @@ async def get_income_tax_worksheet(
 
 _BOOK_SUPPLEMENT_ERRORS: dict[int | str, dict[str, object]] = {
     400: {"model": BookSupplementError},
-    409: {"model": BookSupplementError},
+    409: {"model": BookSupplementError | ClosedBookYearConflictResponse},
 }
 
 

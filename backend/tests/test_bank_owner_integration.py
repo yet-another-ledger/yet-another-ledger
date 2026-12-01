@@ -43,6 +43,7 @@ from jai.models.bank_owner import (
 from jai.models.company import Company
 from jai.models.expense import Expense
 from jai.models.user import User
+from jai.services import book_guard
 
 pytestmark = pytest.mark.integration
 
@@ -123,10 +124,7 @@ async def test_competing_bank_and_manual_writes_check_the_winning_transaction(
 
     first, second = (classify, create) if bank_first else (create, classify)
     async with admin_session_maker() as holder:
-        await holder.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"bank-owner:{company_id}"},
-        )
+        await book_guard.begin_write(holder, company_id)
         async with asyncio.TaskGroup() as tasks:
             try:
                 first_task = tasks.create_task(first())

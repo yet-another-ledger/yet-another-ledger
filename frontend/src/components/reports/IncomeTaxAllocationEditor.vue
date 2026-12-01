@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { NAlert, NButton } from 'naive-ui'
 import type { AnnualIncomeTaxWorksheet, IncomeTaxAllocationCommand, IncomeTaxSource, IncomeTaxWorksheet } from '../../api/incomeTax'
 import { useIncomeTaxWorksheetEdit, worksheetDecimalPattern } from '../../composables/useIncomeTaxWorksheetEdit'
+import BookYearClosedAlert from './BookYearClosedAlert.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 
 const props = defineProps<{
@@ -27,7 +28,7 @@ const splits = ref(props.source.splits.map(split => ({ ...split, key: nextLineId
 if (splits.value.length === 0) addSplit()
 
 const {
-  busy, stale, refreshed, error, issues, projection, reviewedCommand,
+  busy, stale, refreshed, error, closedYearConflict, issues, projection, reviewedCommand,
   compatibleEdition, draftChanged, preview, save, reload,
 } = useIncomeTaxWorksheetEdit(() => props.worksheet, {
   refreshed: latest => emit('refreshed', latest),
@@ -110,7 +111,8 @@ function addSplit() {
       <dd v-else>{{ t('incomeTax.sourceUnavailable') }}</dd>
     </dl>
 
-    <NAlert v-if="error" :title="t(`incomeTax.error.${error}`)" type="error" role="alert">
+    <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
+    <NAlert v-else-if="error" :title="t(`incomeTax.error.${error}`)" type="error" role="alert">
       <ul v-if="issues.length" class="allocation-issues">
         <li v-for="(issue, index) in issues" :key="index">
           {{ t(te(`incomeTax.issue.${issue.code}`) ? `incomeTax.issue.${issue.code}` : 'incomeTax.error.invalid_allocation') }}

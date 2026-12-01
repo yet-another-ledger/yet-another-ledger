@@ -5,6 +5,7 @@ from datetime import date
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.expression import Exists
 
 from jai.models._enums import InvoiceStatus, VatTreatmentEffect
 from jai.models.bank_owner import BankOwnerMovementRevision
@@ -18,6 +19,12 @@ from jai.models.invoice import Invoice
 from jai.schemas.income_tax import BookYearIdentity
 from jai.services.reporting.book_balance_sources import BookCell, NativeAmount
 from jai.services.reporting.pl import fixed_asset_recognition_cutoff
+
+
+def allocation_revision_exists(year: int) -> Exists:
+    return select(IncomeTaxAllocationRevisionRecord.version).where(
+        IncomeTaxAllocationRevisionRecord.tax_year == year,
+    ).exists()
 
 
 async def has_prior_bookkeeping(
@@ -39,9 +46,6 @@ async def has_prior_bookkeeping(
             for proof in native.evidence
         ):
             return True
-    tax_revision = select(IncomeTaxAllocationRevisionRecord.version).where(
-        IncomeTaxAllocationRevisionRecord.tax_year == previous.year,
-    )
     # Issuance remains a dated fact even if its base currency prevents a balance.
     issued_invoice = select(Invoice.id).where(
         Invoice.company_id == previous.company_id,  # The legacy invoice table predates RLS.
@@ -137,7 +141,7 @@ async def has_prior_bookkeeping(
         owner_movement.exists(),
         registered_purchase.exists(),
         prior_purchase.exists(),
-        tax_revision.exists(),
+        allocation_revision_exists(previous.year),
         earlier_book_decision.exists(),
         earlier_book_profit.exists(),
     ))))

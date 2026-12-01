@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord, BookYear
 from jai.models.fixed_asset import FixedAsset, FixedAssetAnnualUse
+from jai.schemas.bank import BankSourceRead
 from jai.schemas.book_year import (
     BookCloseAccrualSource,
     BookCloseEvidence,
@@ -37,14 +38,20 @@ from jai.schemas.income_tax import (
     BookRowId,
     BookYearIdentity,
 )
+from jai.services import book_guard
 from jai.services.reporting import book_balance, filing, income_tax
 from jai.services.reporting.book_balance_sources import ZERO
-from jai.services.reporting.book_close_bank import BookBankReview, evaluate_bank
+from jai.services.reporting.book_close_bank import (
+    BookBankReview,
+    evaluate_bank,
+    project_bank_coverage,
+)
 from jai.services.reporting.book_close_snapshot import (
     BookCloseNotFound as BookCloseNotFound,
 )
 from jai.services.reporting.book_close_snapshot import (
     FrozenBooks,
+    append_close_evidence_on_snapshot,
     read_version_record,
     version_summary,
 )
@@ -178,6 +185,63 @@ def _cells(
             yield row.id, "closing", row.closing
         if row.period is not None:
             yield row.id, "period", row.period
+
+
+def _opening_impact(projection: book_balance.BookSnapshotProjection) -> tuple[object, ...]:
+    sheet = projection.worksheet.balance_sheet
+    coverage, carry_differences = project_bank_coverage(projection.bank, sheet)
+    return (
+        sheet.opening_basis.kind,
+        # A confirmed baseline is itself a dated fact even if an accepted
+        # statement can separately prove the same cutoff totals.
+        [
+            (
+                source.id, source.opening.opening_date, source.opening.balance,
+            )
+            for source in projection.bank.sources if source.opening is not None
+            and source.opening.opening_date.year == sheet.book_year.year
+        ],
+        [
+            (
+                row, position, cell.native_amount, cell.supplemental_amount, cell.amount,
+                cell.status, cell.supplement_status, cell.bank_discrepancies,
+                [(account.source_id, account.status, account.native_amount)
+                 for account in cell.bank_accounts],
+            )
+            for row, position, cell in _cells(projection.worksheet)
+        ],
+        [
+            (
+                item.source_id, item.opening.status, item.opening.signed_balance,
+                item.closing.status, item.closing.signed_balance,
+                item.account_closure.closed_on if item.account_closure is not None else None,
+                [(period.start, period.end, period.status) for period in item.periods],
+            )
+            for item in coverage
+        ],
+        carry_differences,
+    )
+
+
+async def guard_bank_opening(
+    session: AsyncSession, company_id: UUID, candidate: BankSourceRead,
+) -> None:
+    """Compare the live cutoff and close coverage before inserting an opening revision."""
+    closed = await book_guard.closed_years(session)
+    affected = set()
+    for year in closed:
+        identity = book_balance.identify_book_year(company_id, year)
+        cutoff = date(year, 12, 31)
+        before = await book_balance.project_book_on_snapshot(
+            session, identity, read_prior_close_basis, recognition_through=cutoff,
+        )
+        after = await book_balance.project_book_on_snapshot(
+            session, identity, read_prior_close_basis, recognition_through=cutoff,
+            bank_source_override=candidate,
+        )
+        if _opening_impact(before) != _opening_impact(after):
+            affected.add(year)
+    book_guard.require_open(closed, affected)
 
 
 def _balance_issues(worksheet: AnnualIncomeTaxWorksheet) -> Iterator[BookCloseIssue]:
@@ -500,8 +564,7 @@ async def capture_book_close(
 ) -> BookCloseVersionSummary:
     """Seed an isolated close through the real evaluator and immutable storage.
 
-    The caller owns commit/rollback. This helper has no public route. The formal
-    mutation will coordinate with all guarded writes before using the evaluator.
+    The caller owns commit/rollback. This helper has no public route.
     """
     await book_balance._begin(session, company_id, write=True)
     identity = book_balance.identify_book_year(company_id, year)
@@ -544,17 +607,6 @@ async def _store_book_close(
     return version_summary(identity.year, record)
 
 
-def _captured_bank_originals(snapshot: FrozenBooks) -> Iterator[UUID | None]:
-    for account in snapshot.coverage:
-        yield from (period.import_id for period in account.periods)
-        for boundary in (account.opening, account.closing):
-            yield from (proof.bank_import_id for proof in boundary.evidence)
-    for row in snapshot.at_close_evidence.book_rows:
-        yield from (proof.bank_import_id for proof in row.evidence)
-    for entry in snapshot.at_close_evidence.bank_entries:
-        yield from (observation.reviewed.import_id for observation in entry.observations)
-
-
 async def append_close_evidence(
     session: AsyncSession,
     company_id: UUID,
@@ -567,30 +619,3 @@ async def append_close_evidence(
     await append_close_evidence_on_snapshot(
         session, book_balance.identify_book_year(company_id, year), version, evidence,
     )
-
-
-async def append_close_evidence_on_snapshot(
-    session: AsyncSession,
-    identity: BookYearIdentity,
-    version: int,
-    evidence: BookCloseSubsequentEvidence,
-) -> None:
-    record = await read_version_record(session, identity, version)
-    snapshot = FrozenBooks.model_validate(record.payload)
-    if evidence.kind == "trace_link":
-        entries = {entry.entry_id: entry for entry in snapshot.at_close_evidence.bank_entries}
-        anchor = entries.get(evidence.entry_id) if evidence.entry_id is not None else None
-        if anchor is None or evidence.link_revision is None or (
-            evidence.link_revision <= (anchor.link_version or 0)
-        ):
-            raise ValueError("A supplemental link must follow an entry captured at close.")
-    elif (
-        evidence.import_id is not None
-        and evidence.import_id in _captured_bank_originals(snapshot)
-    ):
-        raise ValueError("This original was already present at close.")
-    session.add(BookCloseEvidenceRecord(
-        company_id=identity.company_id, book_year_id=identity.id, version=version,
-        **evidence.model_dump(),
-    ))
-    await session.flush()

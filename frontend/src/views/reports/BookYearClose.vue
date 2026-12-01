@@ -34,6 +34,15 @@ const screen = computed<Screen | undefined>(() => {
     case 'report-book-year-version': return 'version'
   }
 })
+const evidenceSections = [
+  { anchor: '#at-close-evidence-heading', label: 'bookYear.evidenceAtClose' },
+  { anchor: '#subsequent-evidence-heading', label: 'bookYear.subsequentEvidence' },
+] as const
+const canUploadEvidence = computed(() => {
+  const current = state.value
+  return (current.kind === 'preview' && current.data.state === 'closed') ||
+    (current.kind === 'versions' && current.data.active_version !== null)
+})
 const heading = computed(() => {
   if (screen.value === 'version' && year.value && version.value) {
     return t('bookYear.detailHeading', { year: year.value, version: version.value })
@@ -61,6 +70,12 @@ watch([screen, year, version, retry], async ([page, selectedYear, selectedVersio
     }
   }
 }, { immediate: true })
+
+watch([() => route.hash, state], ([hash, current]) => {
+  if (current.kind === 'version' && evidenceSections.some(section => section.anchor === hash)) {
+    document.getElementById(hash.slice(1))?.focus()
+  }
+}, { flush: 'post' })
 
 function readParam(value: unknown, min: number, max: number) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return null
@@ -91,6 +106,14 @@ async function load(page: Screen, selectedYear: number, selectedVersion: number 
           <RouterLink v-if="year && screen !== 'versions'" :to="{ name: 'report-book-year-versions', params: { year } }">
             {{ t('bookYear.history') }}
           </RouterLink>
+          <RouterLink v-if="canUploadEvidence" :to="{ name: 'bank-imports' }">
+            {{ t('bookYear.uploadBankEvidence') }}
+          </RouterLink>
+          <template v-if="state.kind === 'version'">
+            <RouterLink v-for="section in evidenceSections" :key="section.anchor" :to="{ hash: section.anchor }">
+              {{ t(section.label) }}
+            </RouterLink>
+          </template>
         </nav>
       </header>
 
@@ -115,6 +138,14 @@ async function load(page: Screen, selectedYear: number, selectedVersion: number 
             <BookYearTime :value="entry.closed_at" />
             <div>{{ t('incomeTax.registeredCountry') }} · {{ entry.country_code ?? t('incomeTax.countryMissing') }}</div>
             <div v-if="entry.edition">{{ t('incomeTax.publishedEdition') }} · {{ entry.edition.country_code }} · {{ entry.edition.year }} · {{ entry.edition.version }}</div>
+            <div class="history-evidence">
+              <RouterLink
+                v-for="section in evidenceSections" :key="section.anchor"
+                :to="{ name: 'report-book-year-version', params: { year: state.data.book_year.year, version: entry.version }, hash: section.anchor }"
+              >
+                {{ t(section.label) }}
+              </RouterLink>
+            </div>
           </li>
         </ul>
       </template>
@@ -162,7 +193,7 @@ async function load(page: Screen, selectedYear: number, selectedVersion: number 
 h1, .book-year :deep(h2) { margin: 0 0 0.5rem; }
 h1 { font-size: 1.5rem; }
 .book-year :deep(h2) { font-size: 1.15rem; }
-nav, .version-metadata { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
+nav, .version-metadata, .history-evidence { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
 a { color: inherit; }
 .version-list { list-style: none; margin: 0; padding: 0; }
 .version-list li { border-block-start: 1px solid var(--n-border-color, #ddd); padding: 0.65rem 0.35rem; }

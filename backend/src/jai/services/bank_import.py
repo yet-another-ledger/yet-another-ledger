@@ -62,7 +62,7 @@ from jai.schemas.bank_import import (
     BankStatementGroupRevision,
 )
 from jai.schemas.setting import SETTING_KEY_AI
-from jai.services import ai, bank_camt, bank_csv, bank_pdf
+from jai.services import ai, bank_camt, bank_csv, bank_pdf, book_guard
 from jai.services.settings import lock_global_setting
 from jai.services.storage import Storage
 
@@ -649,7 +649,7 @@ async def upload_statement(
     lock_key = f"{_NAMESPACE}:{company_id}:{digest}"
     storage_key = None
     try:
-        await set_rls_company(session, company_id)
+        await book_guard.begin_write(session, company_id)
         if source_id is not None:
             await _require_sources(session, {source_id})
         await session.execute(_DIGEST_LOCK, {"key": lock_key})
@@ -754,6 +754,7 @@ async def get_preview(
     await set_rls_company(session, company_id)
     record = await _record(session, import_id)
     if record[1].format == "PDF" and record[2].status == "PENDING_EXTRACTION":
+        await book_guard.begin_write(session, company_id)
         await _lock_parent(session, import_id)
         record = await _record(session, import_id)
         if record[2].status == "PENDING_EXTRACTION":
@@ -1011,7 +1012,7 @@ async def retry_pdf_page(
     expected_version: int,
     storage: Storage,
 ) -> BankImportPreviewRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     record = await _lock_review(session, import_id, expected_version)
     return await _retry_pdf_page(session, record, actor_id, page_number, storage, trigger="RETRY")
 
@@ -1131,7 +1132,7 @@ async def _retry_pdf_page(
 
     # The provider held no review/file lock. Record even a stale completion,
     # but never add it to a newer review.
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     await _lock_parent(session, import_id)
     record = await _record(session, import_id)
     attempt = await session.get(BankPdfPageAttempt, attempt_id)
@@ -1225,7 +1226,7 @@ async def process_pending_pdf(
         owner_superseded: set[int] = set()
         try:
             while True:
-                await set_rls_company(session, company_id)
+                await book_guard.begin_write(session, company_id)
                 await _lock_parent(session, import_id)
                 record = await _record(session, import_id)
                 review = record[2]
@@ -1258,7 +1259,7 @@ async def process_pending_pdf(
                     # A competing explicit page retry can advance the snapshot.
                     # The pending page is eligible again unless an owner edit
                     # superseded the in-flight automatic work.
-                    await set_rls_company(session, company_id)
+                    await book_guard.begin_write(session, company_id)
                     owner_edit = await session.scalar(
                         select(BankImportRevision.version).where(
                             BankImportRevision.import_id == import_id,
@@ -1493,7 +1494,7 @@ async def confirm_csv_mapping(
     storage: Storage,
 ) -> BankCsvConfirmationRead:
     try:
-        await set_rls_company(session, company_id)
+        await book_guard.begin_write(session, company_id)
         record = await _lock_review(session, import_id, body.expected_review_version)
         statement = await _prepare_csv(session, record, body, storage)
         issues = bank_csv.confirmation_issues(bank_csv.review_group(statement))
@@ -1530,7 +1531,7 @@ async def save_extraction_result(
 ) -> BankImportPreviewRead:
     """Publish the first extraction snapshot against the version read by the extractor."""
     try:
-        await set_rls_company(session, company_id)
+        await book_guard.begin_write(session, company_id)
         record = await _lock_review(session, import_id, expected_version)
         current = record[2]
         if current.status != "PENDING_EXTRACTION":
@@ -1595,7 +1596,7 @@ async def revise_import(
     import_id: UUID,
     body: BankImportRevisionRequest,
 ) -> BankImportPreviewRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     record = await _lock_review(session, import_id, body.expected_review_version)
     statements = {
         statement.id: statement for statement in await _stored_statements(session, record)
@@ -1697,7 +1698,7 @@ async def discard_import(
     import_id: UUID,
     expected_version: int,
 ) -> BankImportPreviewRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     record = await _lock_review(session, import_id, expected_version)
     preview = await _write_review(
         session,

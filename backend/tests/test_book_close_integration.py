@@ -56,6 +56,7 @@ from jai.models.bank_import import BankImport, BankImportRevision
 from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord, BookYear
 from jai.models.company import Company
 from jai.schemas.book_year import BookCloseSubsequentEvidence
+from jai.services import book_guard
 from jai.services.reporting import book_close, income_tax_catalogue
 
 pytestmark = pytest.mark.integration
@@ -71,6 +72,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
     _freeze_accounting_clock(monkeypatch)
     current = [_EARLIEST]
     monkeypatch.setitem(app.dependency_overrides, book_close_clock, lambda: current[0])
+    monkeypatch.setattr(book_guard, "current_time", lambda: current[0])
     return current
 
 
@@ -926,12 +928,15 @@ async def test_proven_account_closure_caps_coverage_and_freezes_the_certificate(
         assert [item for item in old[boundary]["evidence"]
                 if item["kind"] == "bank_account_closed"] == [proof]
 
-    cleared = _read(await db_client.post(path, json={
+    blocked = _read(await db_client.post(path, json={
         **body, "expected_version": 3, "account_closure": None,
-    }))
-    assert cleared["opening"]["account_closure"] is None
+    }), 409)
+    assert blocked["detail"] == {
+        "code": "BOOK_YEAR_CLOSED", "affected_years": [2026],
+        "resolution": {"kind": "reopen_book_year", "year": 2026},
+    }
     assert _read(await db_client.get(f"{_VERSIONS}/1")) == original
-    assert _issues(_read(await db_client.get(f"{_YEARS}/2027/preview")), "bank_coverage_gap")
+    assert _read(await db_client.get(f"{_YEARS}/2027/preview")) == successor
 
 
 @pytest.mark.parametrize(
@@ -978,9 +983,12 @@ async def test_account_closure_rejects_unproven_terminal_evidence(
 
 
 async def test_december_terminal_statement_and_conflicting_later_activity_remain_separate(
-    db_client: AsyncClient, clock: list[datetime],
+    db_client: AsyncClient,
+    runtime_session_maker: async_sessionmaker[AsyncSession],
+    clock: list[datetime],
 ) -> None:
-    await _setup(db_client)
+    company_id = UUID((await _setup(db_client))["company_id"])
+    actor = UUID(_read(await db_client.get("/api/v1/users/me"))["id"])
     source_id = await _source(db_client, ALPHA, 0)
     await _bank_statement(db_client, Statement("LAST ACTIVE YEAR", ALPHA, YEAR, 0))
     closure = {"closed_on": YEAR[1], "source_reference": "Synthetic year-end closure certificate"}
@@ -1023,6 +1031,25 @@ async def test_december_terminal_statement_and_conflicting_later_activity_remain
     ledger = _read(await db_client.get("/api/v1/bank/entries", params={"source_id": source_id}))
     assert ledger["sources"][0]["opening"]["account_closure"] == closure
     assert ledger["entries"] == [] and ledger["balances"][0]["coverage_end"] == YEAR[1]
+
+    async with runtime_session_maker() as session:
+        await book_close.capture_book_close(session, company_id, 2026, actor, now=clock[0])
+        await session.commit()
+    original = _read(await db_client.get(f"{_VERSIONS}/1"))
+    body = {"expected_version": 2, "opening_date": YEAR[0], "balance": "0.00",
+            "reason": "Review the dated terminal certificate."}
+    denied = _read(await db_client.post(_confirm_path(source_id), json={
+        **body, "account_closure": None,
+    }), 409)
+    assert denied["detail"] == {
+        "code": "BOOK_YEAR_CLOSED", "affected_years": [2026],
+        "resolution": {"kind": "reopen_book_year", "year": 2026},
+    }
+    amended = _read(await db_client.post(_confirm_path(source_id), json={
+        **body, "account_closure": {**closure, "source_reference": "Corrected certificate title"},
+    }))
+    assert amended["opening"]["version"] == 3
+    assert _read(await db_client.get(f"{_VERSIONS}/1")) == original
 
 
 async def test_racing_closure_and_post_cutoff_confirmation_cannot_both_commit(
@@ -1098,7 +1125,7 @@ async def test_migrated_account_only_requires_a_predecessor_when_earlier_books_a
     [
         pytest.param("2027-01-01", "2027-01-01", 0, "verified", id="january-1-zero"),
         pytest.param("2027-01-02", "2027-01-02", 0, "not_yet_open", id="january-2-zero"),
-        pytest.param(None, "2027-01-01", 0, "unresolved", id="unknown-account-date"),
+        pytest.param(None, "2027-01-01", 0, "unresolved", id="pending-account"),
         pytest.param("2027-01-01", "2027-01-02", 0, "unresolved", id="unknown-opening-amount"),
         pytest.param("2027-01-01", "2027-01-01", 5, "unresolved", id="nonzero-opening"),
     ],
@@ -1130,13 +1157,14 @@ async def test_new_account_opening_alongside_inherited_bank_balances(
     assert initial["ready"]
 
     new_source = (await _register_source(db_client, {"label": BRAVO, "iban": BRAVO}))["id"]
-    _read(await db_client.post(_confirm_path(new_source), json={
-        "expected_version": 0, "opening_date": opening_date, "account_opened_on": account_date,
-        "balance": f"{balance}.00",
-    }))
-    await _bank_statement(db_client, Statement(
-        "NEW EUR ACCOUNT", BRAVO, (opening_date, "2027-12-31"), balance,
-    ))
+    if account_date is not None:
+        _read(await db_client.post(_confirm_path(new_source), json={
+            "expected_version": 0, "opening_date": opening_date, "account_opened_on": account_date,
+            "balance": f"{balance}.00",
+        }))
+        await _bank_statement(db_client, Statement(
+            "NEW EUR ACCOUNT", BRAVO, (opening_date, "2027-12-31"), balance,
+        ))
     result = _read(await db_client.get(next_preview))
     old_sheet, sheet = (item["worksheet"]["balance_sheet"] for item in (initial, result))
     assert sheet["opening_basis"] == old_sheet["opening_basis"]
@@ -1147,10 +1175,13 @@ async def test_new_account_opening_alongside_inherited_bank_balances(
     assert by_source[first_source] == initial["coverage"][0]
     added = by_source[new_source]
     assert added["opening"]["status"] == status
-    assert added["closing"]["signed_balance"] == f"{balance}.00"
+    assert added["closing"]["signed_balance"] == (
+        f"{balance}.00" if account_date is not None else None
+    )
     if status == "unresolved":
         assert not result["ready"]
-        issue, = _issues(result, "bank_boundary_missing")
+        issue, = [issue for issue in _issues(result, "bank_boundary_missing")
+                  if issue["resolution"]["position"] == "opening"]
         assert issue["severity"] == "blocker"
         assert issue["source"]["bank_source_id"] == new_source
         assert issue["resolution"]["position"] == "opening"
@@ -1437,18 +1468,16 @@ async def test_cutoff_original_cannot_be_appended_to_its_frozen_close(
         assert (await session.scalars(select(BookCloseVersionRecord.payload))).one() == payload
     assert _read(await db_client.get(detail_url)) == frozen
 
+    clock[0] += timedelta(days=1)
     later_import = await _bank_statement(db_client, Statement(
         "LATER FEBRUARY ORIGINAL", ALPHA, ("2026-02-01", "2026-02-28"), 10,
     ))
     assert later_import["new_entries"] == later_import["linked_entries"] == 0
-    later = duplicate.model_copy(update={
-        "id": uuid4(), "reference": "Synthetic late February 2026 bank statement",
-        "import_id": UUID(later_import["import_id"]),
-        "import_revision": later_import["review_version"],
-    })
+    later_data, = _read(await db_client.get(detail_url))["subsequent_evidence"]
+    later = BookCloseSubsequentEvidence.model_validate(later_data)
+    assert later.import_id == UUID(later_import["import_id"])
+    assert later.import_revision == later_import["review_version"]
     async with runtime_session_maker() as session:
-        await book_close.append_close_evidence(session, company_id, 2026, sealed.version, later)
-        await session.commit()
         await set_rls_company(session, company_id)
         persisted, = (await session.scalars(select(BookCloseEvidenceRecord))).all()
         assert persisted.id == later.id
@@ -1519,6 +1548,7 @@ async def test_versions_preserve_edition_and_separate_subsequent_provenance_unde
     assert _cells(successor, "opening")["trade_debtors"]["amount"] == "120.00"
     assert _cells(successor, "closing")["trade_debtors"]["amount"] == "0.00"
 
+    clock[0] += timedelta(days=1)
     imported_path = await _new_import(
         db_client, "xml", _camt(Statement(
             "LATER-ORIGINAL", ALPHA, ("2026-02-01", "2026-02-28"), 1100,
@@ -1527,34 +1557,27 @@ async def test_versions_preserve_edition_and_separate_subsequent_provenance_unde
     )
     later_import = await _ready(db_client, imported_path)
     assert later_import["new_entries"] == 0 and later_import["linked_entries"] == 1
-    event = BookCloseSubsequentEvidence(
-        id=uuid4(), kind="original", actor_id=actor_id, added_at=_EARLIEST + timedelta(days=1),
-        reference="Synthetic additional original", reason="Retained as separate provenance",
-        import_id=UUID(later_import["import_id"]), import_revision=later_import["review_version"],
-    )
+    assert later_import["evidence_years"] == [2026]
     paid, = _read(await db_client.get(
         f"/api/v1/invoices/{common['paid']['id']}/payments",
     ))["items"]
+    clock[0] += timedelta(days=1)
     link = _read(await db_client.post(
         f"/api/v1/bank/entries/{payout['entry_id']}/links", json={
             "expected_version": 0, "reason": "Synthetic later optional trace",
             "targets": [{"kind": "PAYMENT", "id": paid["id"]}],
         },
     ))
-    trace = BookCloseSubsequentEvidence(
-        id=uuid4(), kind="trace_link", actor_id=actor_id,
-        added_at=_EARLIEST + timedelta(days=2),
-        reference="Synthetic later trace", reason="Relate existing facts after close",
-        entry_id=UUID(payout["entry_id"]), link_revision=link["version"],
-    )
-    for addition in (event, trace):
-        async with runtime_session_maker() as session:
-            await book_close.append_close_evidence(session, company_id, 2026, 1, addition)
-            await session.commit()
     after = _read(await db_client.get(detail_url))
-    assert after["subsequent_evidence"] == [
-        item.model_dump(mode="json") for item in (event, trace)
+    event, trace = [
+        BookCloseSubsequentEvidence.model_validate(item) for item in after["subsequent_evidence"]
     ]
+    assert event.kind == "original" and event.actor_id == actor_id
+    assert event.import_id == UUID(later_import["import_id"])
+    assert event.import_revision == later_import["review_version"]
+    assert trace.kind == "trace_link" and trace.actor_id == actor_id
+    assert trace.entry_id == UUID(payout["entry_id"]) and trace.link_revision == link["version"]
+    assert trace.reason == "Synthetic later optional trace"
     assert {key: value for key, value in after.items() if key != "subsequent_evidence"} == {
         key: value for key, value in original.items() if key != "subsequent_evidence"
     }

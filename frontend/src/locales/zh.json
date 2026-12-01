@@ -234,6 +234,7 @@
     "inbox": "银行对账单收件箱",
     "previewTitle": "银行对账单预览",
     "uploadTitle": "上传银行对账单",
+    "uploadEvidenceHelp": "为已关账年度补充证据时，请在此上传原件。预览会在确认前核对整份文件。",
     "file": "对账单文件（XML、CSV 或 PDF）",
     "optionalSource": "银行账户（可选）",
     "uploadSource": "上传时选择的账户",
@@ -352,6 +353,17 @@
       "refreshPlan": "刷新确认核对结果",
       "refreshLedger": "刷新台账余额",
       "confirm": "确认整份文件",
+      "confirmEvidence": "确认整份文件并追加证据",
+      "checkDecisions": "检查所选决定",
+      "checkDecisionsFailed": "未能检查所选决定。请重试。",
+      "evidenceOnlyEligible": "确认此文件只会为已关账的 {years} 年追加证据。",
+      "evidenceMixedEligible": "确认此文件会过账未关账期间，并为已关账的 {years} 年追加证据。",
+      "evidenceMatches": "与已有流水匹配的证据",
+      "matchedAutomatically": "自动匹配",
+      "matchedManually": "手工匹配",
+      "evidenceReason": "追加银行证据的原因",
+      "evidenceBlocked": "原件和复核内容已保留。关账冲突解决后才能确认整份文件。",
+      "evidenceAdded": "已向关账年度追加银行证据",
       "confirmed": "整份文件已确认",
       "confirmedAt": "确认时间",
       "confirmationId": "确认编号",
@@ -412,7 +424,8 @@
         "BANK_IMPORT_IDENTITY_CONFLICT": "银行参考号存在冲突。请比对下方证据。",
         "BANK_IMPORT_POSTING_BLOCKED": "至少一项核对未通过。请解决下方的阻塞项。",
         "BANK_IMPORT_OVERLAP_CONFLICT": "上次的重叠决议无法应用。请比对证据并重新选择。",
-        "BANK_IMPORT_ALREADY_CONFIRMED": "此文件已有确认结果。"
+        "BANK_IMPORT_ALREADY_CONFIRMED": "此文件已有确认结果。",
+        "BANK_IMPORT_EFFECT_CONFLICT": "此文件对已关账账簿的影响已改变。请检查最新结果后再确认。"
       }
     },
     "camt": {
@@ -748,6 +761,7 @@
     "accountOpenedOnRead": "银行账户开户日期",
     "accountOpenedOnHint": "请填写银行凭证上的实际开户日期。日期未知时留空。",
     "reviseAccountOpenedOnHint": "请以银行凭证上的实际开户日期为准。保留原填内容即沿用已保存的日期，擦除日期即可清除。",
+    "closedYearAccountOpenedOnHint": "如果银行凭证显示账户在受影响年度之后开立，请填写实际开户日期后再次保存。",
     "accountOpenedOnAfterBaseline": "银行账户开户日期须为期初余额日期当天或更早。",
     "accountClosure": {
       "title": "账户注销凭证（可选）",
@@ -2951,6 +2965,7 @@
     "preview": "关账预检",
     "previewHeading": "关账预检 · {year} 年",
     "history": "账簿版本历史",
+    "uploadBankEvidence": "上传银行证据",
     "historyHeading": "账簿版本历史 · {year} 年",
     "detailHeading": "账簿版本 {version} · {year} 年",
     "version": "账簿版本 {version}",
@@ -2962,6 +2977,10 @@
     "emptyHistory": "此年度尚无已保存的账簿版本。",
     "stateTitle": "账簿年度状态",
     "state": { "open": "未关账", "closed": "已关账" },
+    "closedConflict": {
+      "affected": "此变更涉及已关账的 {years} 年。",
+      "review": "在新标签页打开 {year} 年关账预检"
+    },
     "error": {
       "error": "无法加载年度账簿。",
       "missing": "找不到此账簿版本。",

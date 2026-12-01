@@ -1,13 +1,21 @@
 """Shared access to an immutable book close on the caller's accounting snapshot."""
 
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass
 from typing import cast
+from uuid import UUID
 
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from jai.models.book_year import BookCloseVersionRecord
-from jai.schemas.book_year import BookCloseBankCoverage, BookCloseEvidence, BookCloseVersionSummary
+from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord, BookYear
+from jai.schemas.book_year import (
+    BookCloseBankCoverage,
+    BookCloseEvidence,
+    BookCloseSubsequentEvidence,
+    BookCloseVersionSummary,
+)
 from jai.schemas.income_tax import (
     AnnualIncomeTaxWorksheet,
     BookYearIdentity,
@@ -60,3 +68,69 @@ async def read_frozen_worksheet_on_snapshot(
     record = await read_version_record(session, identity, version)
     snapshot = FrozenBooks.model_validate(record.payload)
     return version_summary(identity.year, record), snapshot.worksheet
+
+
+@dataclass(frozen=True)
+class ActiveBookClose:
+    identity: BookYearIdentity
+    version: int
+    snapshot: FrozenBooks
+
+
+async def read_active_closes(
+    session: AsyncSession, years: Collection[int],
+) -> dict[int, ActiveBookClose]:
+    if not years:
+        return {}
+    rows = (await session.execute(
+        select(BookYear.year, BookCloseVersionRecord)
+        .join(BookYear, (BookYear.company_id == BookCloseVersionRecord.company_id)
+              & (BookYear.id == BookCloseVersionRecord.book_year_id)
+              & (BookYear.active_close_version == BookCloseVersionRecord.version))
+        .where(BookYear.year.in_(years)),
+    )).tuples()
+    return {
+        year: ActiveBookClose(
+            BookYearIdentity(id=record.book_year_id, company_id=record.company_id, year=year),
+            record.version, FrozenBooks.model_validate(record.payload),
+        )
+        for year, record in rows
+    }
+
+
+def _captured_bank_originals(snapshot: FrozenBooks) -> Iterator[UUID | None]:
+    for account in snapshot.coverage:
+        yield from (period.import_id for period in account.periods)
+        for boundary in (account.opening, account.closing):
+            yield from (proof.bank_import_id for proof in boundary.evidence)
+    for row in snapshot.at_close_evidence.book_rows:
+        yield from (proof.bank_import_id for proof in row.evidence)
+    for entry in snapshot.at_close_evidence.bank_entries:
+        yield from (observation.reviewed.import_id for observation in entry.observations)
+
+
+async def append_close_evidence_on_snapshot(
+    session: AsyncSession,
+    identity: BookYearIdentity,
+    version: int,
+    evidence: BookCloseSubsequentEvidence,
+) -> None:
+    record = await read_version_record(session, identity, version)
+    snapshot = FrozenBooks.model_validate(record.payload)
+    if evidence.kind == "trace_link":
+        entries = {entry.entry_id: entry for entry in snapshot.at_close_evidence.bank_entries}
+        anchor = entries.get(evidence.entry_id) if evidence.entry_id is not None else None
+        if anchor is None or evidence.link_revision is None or (
+            evidence.link_revision <= (anchor.link_version or 0)
+        ):
+            raise ValueError("A supplemental link must follow an entry captured at close.")
+    elif (
+        evidence.import_id is not None
+        and evidence.import_id in _captured_bank_originals(snapshot)
+    ):
+        raise ValueError("This original was already present at close.")
+    session.add(BookCloseEvidenceRecord(
+        company_id=identity.company_id, book_year_id=identity.id, version=version,
+        **evidence.model_dump(),
+    ))
+    await session.flush()

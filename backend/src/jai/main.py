@@ -52,6 +52,7 @@ from jai.api.settings import router as settings_router
 from jai.api.vat import router as vat_router
 from jai.auth.secret import resolve_auth_secret
 from jai.db import get_engine, get_session_maker
+from jai.services.book_guard import BookYearWriteConflict
 from jai.startup import check_db_migration
 
 logger = logging.getLogger("jai")
@@ -264,6 +265,12 @@ def create_app() -> FastAPI:
         openapi_url="/api/v1/openapi.json",
         lifespan=lifespan,
     )
+
+    @app.exception_handler(BookYearWriteConflict)
+    async def book_year_write_conflict(
+        request: Request, exc: BookYearWriteConflict,
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": exc.detail.model_dump(mode="json")})
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(

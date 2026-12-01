@@ -1,9 +1,8 @@
 """Trace-only reconciliation of posted entries with existing business records."""
 
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +22,14 @@ from jai.schemas.bank_links import (
     BankBusinessLinkRevisionRead,
     BankBusinessLinksRead,
 )
+from jai.schemas.book_year import BookCloseSubsequentEvidence
+from jai.services import book_guard
 from jai.services.bank_link_candidates import list_candidates, lock_records
+from jai.services.bank_owner_history import entry_facts
+from jai.services.reporting.book_close_snapshot import (
+    append_close_evidence_on_snapshot,
+    read_active_closes,
+)
 
 _ENTRY_WRITE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 
@@ -88,7 +94,7 @@ async def read_links(
 async def _begin_write(
     session: AsyncSession, company_id: UUID, entry_id: UUID, expected_version: int,
 ) -> tuple[BankPostedEntry, list[BankBusinessLinkRevisionRead]]:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     entry = await _entry(session, entry_id)
     # Serialize revisions of this immutable entry without updating its bank facts.
     await session.execute(_ENTRY_WRITE_LOCK, {"key": f"bank-business-links:{entry_id}"})
@@ -132,7 +138,7 @@ def _append_revision(
 ) -> BankBusinessLinkRevisionRead:
     event = BankBusinessLinkRevisionRead(
         version=body.expected_version + 1, action=action, reason=body.reason,
-        actor_id=actor_id, changed_at=datetime.now(UTC), link=link,
+        actor_id=actor_id, changed_at=book_guard.current_time(), link=link,
     )
     session.add(BankBusinessLinkRevision(
         company_id=entry.company_id, entry_id=entry.id, version=event.version,
@@ -140,6 +146,30 @@ def _append_revision(
         actor_id=event.actor_id, changed_at=event.changed_at, link=link.model_dump(mode="json"),
     ))
     return event
+
+
+async def _append_closed_trace(
+    session: AsyncSession, entry: BankPostedEntry, event: BankBusinessLinkRevisionRead,
+) -> None:
+    closed = await book_guard.closed_years(session)
+    if not closed:
+        return
+    facts = (await entry_facts(session, [entry]))[entry.id]
+    closes = await read_active_closes(session, closed)
+    anchored = {
+        year for year, close in closes.items()
+        if any(fact.entry_id == entry.id for fact in close.snapshot.at_close_evidence.bank_entries)
+    }
+    book_guard.require_open(closed, facts.effective_years() - anchored)
+    for year in sorted(anchored):
+        close = closes[year]
+        await append_close_evidence_on_snapshot(
+            session, close.identity, close.version, BookCloseSubsequentEvidence(
+                id=uuid4(), kind="trace_link", actor_id=event.actor_id,
+                added_at=event.changed_at, reference=str(entry.id), reason=event.reason,
+                entry_id=entry.id, link_revision=event.version,
+            ),
+        )
 
 
 async def confirm_links(
@@ -169,6 +199,7 @@ async def confirm_links(
         payment_id=target.id if target.kind in {"PAYMENT", "REFUND"} else None,
         purchase_id=target.id if target.kind == "PURCHASE" else None,
     ) for position, target in enumerate(body.targets, start=1)])
+    await _append_closed_trace(session, entry, event)
     result = await _detail(session, company_id, entry, [*history, event])
     await session.commit()
     return result
@@ -182,6 +213,8 @@ async def remove_links(
     if not history or history[-1].action != "CONFIRM":
         raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_NOT_CONFIRMED", body.expected_version)
     event = _append_revision(session, entry, actor_id, body, "REMOVE", history[-1].link)
+    await session.flush()
+    await _append_closed_trace(session, entry, event)
     result = await _detail(session, company_id, entry, [*history, event])
     await session.commit()
     return result

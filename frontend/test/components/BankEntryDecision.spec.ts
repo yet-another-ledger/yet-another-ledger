@@ -5,6 +5,7 @@ import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import type { components } from '../../src/api/schema'
+import { closedBookConflict } from '../fixtures/closedBookConflict'
 
 type Bank = components['schemas']
 type LedgerEntry = Bank['BankEntryRead']
@@ -229,6 +230,27 @@ afterEach(() => {
 })
 
 describe('bank ledger owner decisions', () => {
+  it('preserves the new owner movement date, raw amount and explanation on a closed-year conflict', async () => {
+    initialLedger([], ownerList())
+    const view = setup()
+    await flushPromises()
+    await button(view, 'Record owner movement').trigger('click')
+    const date = view.get<HTMLInputElement>('#bank-owner-date')
+    const amount = view.get<HTMLInputElement>('#bank-owner-amount')
+    const explanation = view.get<HTMLTextAreaElement>('#bank-owner-explanation')
+    await date.setValue('2026-01-03')
+    await amount.setValue('120.00')
+    await explanation.setValue('  Initial owner funding.  ')
+    respond(ownerPath, 'POST', closedBookConflict, 409)
+    await submit(view, 'Save owner movement')
+
+    expect(ownerPanel(view).get('[data-book-year-conflict]').text()).toContain('closed book years 2025 and 2026')
+    expect([date.element.value, amount.element.value, explanation.element.value]).toEqual([
+      '2026-01-03', '120.00', '  Initial owner funding.  ',
+    ])
+    expect(requests(ownerPath, 'POST')).toHaveLength(1)
+  })
+
   it('opens the actual bank entry or manual movement from a book evidence link', async () => {
     initialLedger([bankEntry])
     respond(classificationPath, 'GET', review())

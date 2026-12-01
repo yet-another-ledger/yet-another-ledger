@@ -51,7 +51,7 @@ from jai.services.bank_posting_evidence import (
 )
 from jai.services.bank_posting_history import entry_read
 from jai.services.bank_posting_match import AccountEvidence, ExistingEntry
-from jai.services.reporting.book_balance_sources import ZERO, BookBankFacts
+from jai.services.reporting.book_balance_sources import ZERO, BookBankFacts, actual_account_opening
 
 
 @dataclass(slots=True)
@@ -151,7 +151,7 @@ def _coverage_periods(
     return timeline
 
 
-def _coverage(
+def project_bank_coverage(
     bank: BookBankFacts, sheet: BookBalanceSheet,
 ) -> tuple[list[BookCloseBankCoverage], dict[UUID, Decimal]]:
     row = next(row for row in sheet.rows if row.id == "bank")
@@ -164,11 +164,7 @@ def _coverage(
         close_proof = _boundary(row.closing, source.id, sheet.closing_on)
         opening = source.opening
         account = bank.accounts[source.id]
-        actual_opening = opening.account_opened_on if opening is not None else None
-        if actual_opening and any(
-            group.coverage_start < actual_opening for group in account.periods
-        ):
-            actual_opening = None
+        actual_opening = actual_account_opening(source, account.periods)
         current_proofs = [proof for proof in native.evidence if proof.bank_source_id == source.id]
         current_balance = next(
             (proof.amount for proof in current_proofs
@@ -741,7 +737,7 @@ async def evaluate_bank(
     annual_owner_entry_ids: set[UUID],
 ) -> BookBankReview:
     year = sheet.book_year.year
-    coverage, carry_differences = _coverage(bank, sheet)
+    coverage, carry_differences = project_bank_coverage(bank, sheet)
     entries, entry_issues = await _read_entries(session, bank, year, annual_owner_entry_ids)
     unresolved_ids = {
         issue.source.id for issue in entry_issues if issue.code == "bank_cutoff_unresolved"

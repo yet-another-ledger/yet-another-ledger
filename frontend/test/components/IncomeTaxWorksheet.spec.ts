@@ -7,6 +7,7 @@ import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
+import { closedBookConflict } from '../fixtures/closedBookConflict'
 import {
   basis, basisConflict, empty, expense, invalid, mileage, missingCountry, mixedBasis,
   newBasis, nonEuroBasis, projection, secondEdition, supported, unavailableYear, unknownBasis, unsupportedCountry,
@@ -445,6 +446,25 @@ describe('annual income tax worksheet', () => {
     await preview(view)
     expect(editor.find('[role="alert"]').exists()).toBe(false)
     expect(button(view, 'Save allocation').element.disabled).toBe(false)
+  })
+
+  it('retains the allocation splits and reason when the book closes after preview', async () => {
+    const { view } = await open(supported)
+    const { editor, splitAmounts } = await splitExpense(view)
+    await editor.get('textarea').setValue(`  ${validCommand.reason}  `)
+    respond(previewUrl, projection, 'POST')
+    await preview(view)
+    respond(saveUrl, closedBookConflict, 'PUT', 409)
+    await button(view, 'Save allocation').trigger('click')
+    await flushPromises()
+
+    const alert = editor.get('[data-book-year-conflict]')
+    expect(alert.text()).toContain('closed book years 2025 and 2026')
+    expect(alert.get('a').attributes('href')).toBe('/reports/income-tax/2027/pre-close')
+    expect(editor.find('.allocation-preview').exists()).toBe(false)
+    expect(splitAmounts().map(item => item.element.value)).toEqual(['20.00', '10.00'])
+    expect(editor.get('textarea').element.value).toBe(`  ${validCommand.reason}  `)
+    expect(posted(saveUrl)).toEqual([validCommand])
   })
 
   it.each([
@@ -1026,6 +1046,24 @@ describe('annual book balance sheet', () => {
     expect(document.activeElement?.textContent).toContain('Book supplement saved.')
     expect(bookCell(view, 'trade_creditors').get('code').text()).toBe('30.00')
     expect((await showBookEvidence(view, 'trade_creditors')).text()).toContain('SYNTH-SUPPLIER-30')
+  })
+
+  it('retains book supplement evidence, amount and reason when a previously previewed save affects closed books', async () => {
+    const { view } = await open(withBook(supported, empty2026Book))
+    const { editor, amount, reference, basis, reason } = await fillBookSupplier(view)
+    respond(bookPreviewUrl, supportingSupplier(empty2026Book, '30.00', 'SYNTH-SUPPLIER-30'), 'POST')
+    await editor.get('form').trigger('submit')
+    await flushPromises()
+    respond(bookSaveUrl, closedBookConflict, 'PUT', 409)
+    await button(view, 'Save book supplement').trigger('click')
+    await flushPromises()
+
+    expect(editor.get('[data-book-year-conflict] a').attributes('href')).toBe('/reports/income-tax/2027/pre-close')
+    expect(editor.find('.book-supplement-preview').exists()).toBe(false)
+    expect([amount.element.value, reference.element.value, basis.element.value, reason.element.value]).toEqual([
+      '30.00', '  SYNTH-SUPPLIER-30  ', '  Unpaid at cutoff.  ', '  Reconcile the December supplier.  ',
+    ])
+    expect(posted(bookSaveUrl)).toEqual([bookCommand])
   })
 
   it('keeps editable text and the previous evidence after a conflict and requires a new preview before retrying', async () => {

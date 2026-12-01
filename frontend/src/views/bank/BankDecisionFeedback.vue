@@ -2,12 +2,15 @@
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton } from 'naive-ui'
 import type { BankDecisionConflictCode } from '../../api/bank'
+import type { ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 
 defineProps<{
   loading: boolean
   loadFailed: boolean
   errorKey: string | null
   conflictCode?: BankDecisionConflictCode
+  closedYearConflict: ClosedBookYearConflict | null
   reviewChanged: boolean
   canReviewLatest: boolean
 }>()
@@ -28,5 +31,6 @@ const { t } = useI18n()
       {{ t('bankDecision.useLatest') }}
     </n-button>
   </n-alert>
+  <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
   <n-alert v-if="errorKey" role="alert" type="error">{{ t(errorKey) }}</n-alert>
 </template>

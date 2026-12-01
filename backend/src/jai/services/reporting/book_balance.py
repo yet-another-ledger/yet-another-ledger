@@ -30,6 +30,7 @@ from jai.models.book_year import (
 from jai.models.book_year import BookYear
 from jai.models.company import Company
 from jai.models.document import InvoiceRevision
+from jai.schemas.bank import BankSourceRead
 from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.income_tax import (
     AnnualIncomeTaxWorksheet,
@@ -60,6 +61,7 @@ from jai.schemas.income_tax import (
     BookYearIdentity,
     IncomeTaxWorksheet,
 )
+from jai.services import book_guard
 from jai.services.reporting import income_tax
 from jai.services.reporting.book_balance_sources import (
     ZERO,
@@ -175,9 +177,11 @@ async def ensure_book_year(
 
 
 async def _begin(session: AsyncSession, company_id: UUID, *, write: bool = False) -> None:
-    isolation = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-    await session.execute(text(isolation if write else f"{isolation}, READ ONLY"))
-    await set_rls_company(session, company_id)
+    if write:
+        await book_guard.begin_write(session, company_id)
+    else:
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        await set_rls_company(session, company_id)
 
 
 def _decision(row: DecisionRecord, *, previous: bool = False) -> BookSupplement | None:
@@ -334,6 +338,7 @@ async def _load(
     prior_close_reader: PriorCloseReader,
     *,
     recognition_through: date | None = None,
+    bank_source_override: BankSourceRead | None = None,
 ) -> _BookFacts:
     worksheet, contributions = await income_tax.project_accounting_on_snapshot(
         session, identity.company_id, identity.year, recognition_through=recognition_through,
@@ -356,7 +361,7 @@ async def _load(
     previous_decisions = (
         await _latest_decisions(session, previous_identity) if previous_version else {}
     )
-    bank_facts = await read_bank(session, identity.year)
+    bank_facts = await read_bank(session, identity.year, source_override=bank_source_override)
     bank = bank_facts.boundaries
     owner, owner_movements = await read_owner_movements(session, identity.year)
     monetary_currency = (
@@ -1203,10 +1208,12 @@ async def project_book_on_snapshot(
     prior_close_reader: PriorCloseReader,
     *,
     recognition_through: date,
+    bank_source_override: BankSourceRead | None = None,
 ) -> BookSnapshotProjection:
     """Read the existing book projection without establishing the year identity."""
     facts = await _load(
         session, identity, prior_close_reader, recognition_through=recognition_through,
+        bank_source_override=bank_source_override,
     )
     return BookSnapshotProjection(
         _annual_worksheet(facts), facts.contributions,
@@ -1478,11 +1485,21 @@ async def review_supplements(
     save: bool,
     prior_close_reader: PriorCloseReader = no_prior_close,
 ) -> BookBalanceSheet:
-    await _begin(session, company_id, write=save)
+    await book_guard.begin_write(session, company_id)
+    await book_guard.guard_years(session, year)
     identity = identify_book_year(company_id, year)
     facts = await _load(session, identity, prior_close_reader)
     current = _project(facts)
     changes, proposed = _validate(facts, command, current)
+    adds_monetary_history = any(
+        isinstance(change.decision, BookAmountSupplement)
+        and not isinstance(change.previous_decision, BookAmountSupplement)
+        for change in changes
+    )
+    await book_guard.guard_years(
+        session, new_history_year=year if adds_monetary_history else None,
+        new_predecessor_year=year if facts.version == 0 else None,
+    )
     if not save:
         # The review is still based on the saved version and its source basis.
         return proposed.model_copy(update={"basis_version": current.basis_version})

@@ -29,6 +29,7 @@ from jai.schemas.bank_owner import (
     BankTransferCandidateRead,
 )
 from jai.services.bank import read_sources
+from jai.services.bank_posting_chain import DaySpan, booking_spans
 from jai.services.bank_posting_evidence import Candidate
 from jai.services.bank_posting_history import entry_read, read_accounts
 from jai.services.bank_posting_match import ExistingEntry
@@ -51,6 +52,15 @@ class EntryFacts:
     entry: BankEntryRead
     opening: BankOpeningRead | None
     evidence: ExistingEntry
+    booking_days: list[DaySpan]
+
+    def effective_years(self) -> set[int]:
+        spans = self.booking_days or self.evidence.periods
+        return {
+            year
+            for start, stop in spans
+            for year in range(date.fromordinal(start).year, date.fromordinal(stop - 1).year + 1)
+        }
 
 
 def bank_effect(booking_date: date | None, opening: BankOpeningRead | None) -> BankEffect:
@@ -142,11 +152,13 @@ async def entry_facts(
     source_ids = {row.source_id for row in entries}
     openings = {row.id: row.opening for row in await read_sources(session, source_ids=source_ids)}
     accounts = await read_accounts(session, source_ids)
+    account_days = {key: booking_spans(account.periods) for key, account in accounts.items()}
     facts = {}
     for row in entries:
         evidence = accounts[row.source_id].entries[row.id]
         facts[row.id] = EntryFacts(
             entry_read(row.source_id, row.id, evidence), openings[row.source_id], evidence,
+            account_days[row.source_id][row.id],
         )
     return facts
 

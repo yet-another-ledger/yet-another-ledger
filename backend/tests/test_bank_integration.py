@@ -488,14 +488,16 @@ async def test_concurrent_registrations_and_openings_return_current_version(
                 async with asyncio.timeout(10), admin_session_maker() as observer:
                     while True:
                         await observer.execute(text("SELECT pg_stat_clear_snapshot()"))
-                        waiting = await observer.scalar(
+                        waiting = (await observer.execute(
                             text("""
-                            SELECT count(*) FROM pg_stat_activity
+                            SELECT
+                              count(*) FILTER (WHERE query LIKE '%FROM bank_source%FOR UPDATE%'),
+                              count(*) FILTER (WHERE query LIKE '%pg_advisory_xact_lock%')
+                            FROM pg_stat_activity
                             WHERE datname = current_database() AND wait_event_type = 'Lock'
-                              AND query LIKE '%FROM bank_source%FOR UPDATE%'
                         """)
-                        )
-                        if waiting == 2:
+                        )).one()
+                        if waiting == (1, 1):
                             break
                         await asyncio.sleep(0.01)
                 await holder.commit()

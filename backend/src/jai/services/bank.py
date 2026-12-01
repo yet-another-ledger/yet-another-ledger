@@ -24,6 +24,7 @@ from jai.schemas.bank import (
     BankSourceListRead,
     BankSourceRead,
 )
+from jai.services import book_guard
 from jai.services.bank_posting_chain import (
     account_opened_on_issue,
     booking_spans,
@@ -137,7 +138,7 @@ async def list_sources(session: AsyncSession, company_id: UUID) -> BankSourceLis
 async def register_source(
     session: AsyncSession, company_id: UUID, actor_id: UUID, body: BankSourceCreate
 ) -> BankSourceRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     if body.replaces_source_id is not None:
         predecessor_id = await session.scalar(
             select(BankSource.id).where(BankSource.id == body.replaces_source_id)
@@ -173,6 +174,13 @@ async def register_source(
     return source
 
 
+def _opening_facts(opening: BankOpeningRead) -> tuple[object, ...]:
+    return (
+        opening.opening_date, opening.balance, opening.account_opened_on,
+        opening.account_closure.closed_on if opening.account_closure is not None else None,
+    )
+
+
 async def confirm_opening(
     session: AsyncSession,
     company_id: UUID,
@@ -180,7 +188,7 @@ async def confirm_opening(
     source_id: UUID,
     body: BankOpeningConfirm,
 ) -> BankSourceRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     locked_id = await session.scalar(
         select(BankSource.id).where(BankSource.id == source_id).with_for_update()
     )
@@ -215,6 +223,12 @@ async def confirm_opening(
         balance=balance,
         confirmed_at=confirmed_at,
     )
+    if source.opening is None or _opening_facts(source.opening) != _opening_facts(opening):
+        # Reporting depends on the bank reads. Import its projection at the write boundary.
+        from jai.services.reporting.book_close import guard_bank_opening
+
+        candidate = source.model_copy(update={"opening": opening})
+        await guard_bank_opening(session, company_id, candidate)
     if current_version or account_opened_on is not None or closure is not None:
         history = (await read_accounts(session, {source_id}))[source_id].periods
         if issue := closure_evidence_issue(history, opening):

@@ -10,6 +10,8 @@ import {
   type BankLedger,
   type BankSource,
 } from '../../api/bank'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { useTheme } from '../../composables/useTheme'
 import BankEntryReview from './BankEntryReview.vue'
 import BankOwnerMovements from './BankOwnerMovements.vue'
@@ -46,6 +48,7 @@ const saving = ref(false)
 const loadFailed = ref(false)
 const formError = ref<string | null>(null)
 const conflict = ref<ReturnType<typeof readBankConflict>>(null)
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const saveNotice = ref<{ key: 'accountReady' | 'openingSaved'; account: string } | null>(null)
 const entryDates = ['booking_date', 'value_date', 'transaction_date'] as const
 const reviewingEntryId = ref<string | null>(null)
@@ -134,6 +137,7 @@ function sourceName(id: string) {
 function clearFormFeedback() {
   formError.value = null
   conflict.value = null
+  closedYearConflict.value = null
 }
 
 function focusField(id: string) {
@@ -232,6 +236,8 @@ async function save() {
     await load()
     closeForm()
   } catch (error) {
+    closedYearConflict.value = readClosedBookYearConflict(error)
+    if (closedYearConflict.value) return
     conflict.value = readBankConflict(error)
     if (conflict.value) {
       await load()
@@ -282,7 +288,8 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
         ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening')"
     >
       <form class="bank-form" @submit.prevent="save">
-        <n-alert v-if="conflict?.code === 'BANK_SOURCE_REPLACEMENT_CONFLICT'" type="warning">
+        <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
+        <n-alert v-else-if="conflict?.code === 'BANK_SOURCE_REPLACEMENT_CONFLICT'" type="warning">
           {{ t('bankLedger.replacementConflict') }}
         </n-alert>
         <n-alert v-else-if="conflict?.code === 'BANK_OPENING_VERSION_CONFLICT'" type="warning">
@@ -375,6 +382,9 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
             <template #feedback>
               <span id="bank-account-opened-on-hint">
                 {{ t(draft.expected_version > 0 ? 'bankLedger.reviseAccountOpenedOnHint' : 'bankLedger.accountOpenedOnHint') }}
+                <span v-if="closedYearConflict && (!draft.account_opened_on || draft.accountOpenedOnEdited)">
+                  {{ t('bankLedger.closedYearAccountOpenedOnHint') }}
+                </span>
                 <span v-if="accountOpenedAfterBaseline" role="status">{{ t('bankLedger.accountOpenedOnAfterBaseline') }}</span>
               </span>
             </template>

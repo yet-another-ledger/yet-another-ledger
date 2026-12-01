@@ -2,13 +2,15 @@
 
 import asyncio
 import hashlib
+from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.db import set_rls_company
@@ -29,20 +31,29 @@ from jai.schemas.bank_import import (
 from jai.schemas.bank_posting import (
     BankPostingConflictDetail,
     BankPostingDecision,
+    BankPostingEvidenceEffect,
+    BankPostingEvidenceMatch,
     BankPostingGroup,
     BankPostingGroupResult,
     BankPostingIssue,
     BankPostingPlan,
     BankPostingRequest,
     BankPostingResult,
+    BankPostingReviewRequest,
 )
-from jai.services import bank, bank_camt, bank_import
+from jai.schemas.book_year import BookCloseSubsequentEvidence
+from jai.services import bank, bank_camt, bank_import, book_guard
 from jai.services.bank_posting_chain import (
     Period,
     account_closed_on_issue,
     account_opened_on_issue,
     chain_issues,
     coverage_from_opening,
+)
+from jai.services.bank_posting_closed import (
+    ClosedPostingReview,
+    check_closed_posting,
+    verify_closed_summary,
 )
 from jai.services.bank_posting_evidence import (
     Candidate,
@@ -62,6 +73,11 @@ from jai.services.bank_posting_match import (
     with_neighbor_evidence,
 )
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.book_close_snapshot import (
+    ActiveBookClose,
+    append_close_evidence_on_snapshot,
+    read_active_closes,
+)
 from jai.services.storage import Storage
 
 type _ConflictCode = Literal[
@@ -70,6 +86,7 @@ type _ConflictCode = Literal[
     "BANK_IMPORT_POSTING_BLOCKED",
     "BANK_IMPORT_OVERLAP_CONFLICT",
     "BANK_IMPORT_ALREADY_CONFIRMED",
+    "BANK_IMPORT_EFFECT_CONFLICT",
 ]
 
 
@@ -88,7 +105,9 @@ class PreparedGroup:
     allocations: list[Allocation]
     new_identities: dict[Identity, UUID]
 
-    def result(self) -> BankPostingGroupResult:
+    def result(
+        self, evidence_years: set[int], frozen_entry_years: dict[UUID, set[int]],
+    ) -> BankPostingGroupResult:
         new = sum(allocation.creates_entry for allocation in self.allocations)
         period = self.period
         return BankPostingGroupResult(
@@ -100,6 +119,17 @@ class PreparedGroup:
             closing_balance=period.closing,
             new_entries=new,
             linked_entries=len(self.allocations) - new,
+            evidence_years=sorted(evidence_years),
+            evidence_matches=[
+                BankPostingEvidenceMatch(
+                    observation=allocation.candidate.observation, entry_id=allocation.entry_id,
+                    action=allocation.action, reason=allocation.reason,
+                    evidence_years=sorted(years),
+                )
+                for allocation in self.allocations
+                if allocation.action in ("MATCH", "LINK_EXISTING")
+                and (years := evidence_years & frozen_entry_years.get(allocation.entry_id, set()))
+            ],
         )
 
 
@@ -139,7 +169,11 @@ def _confirmed_plan(
     groups = []
     for group in preview.statements:
         stored = stored_groups[group.id]
-        display = _group_display(group, stored.closing_balance - stored.opening_balance, [])
+        movement = (
+            stored.closing_balance - stored.opening_balance
+            if preview.pdf is None or not preview.pdf.summary_only else None
+        )
+        display = _group_display(group, movement, [])
         display.new_entries, display.linked_entries = stored.new_entries, stored.linked_entries
         groups.append(display)
     return BankPostingPlan(
@@ -150,6 +184,7 @@ def _confirmed_plan(
         groups=groups,
         issues=[],
         confirmation=result,
+        evidence_years=result.evidence_years,
     )
 
 
@@ -313,11 +348,14 @@ async def _build_plan(
     record: bank_import._Record,
     storage: Storage,
     decisions: list[BankPostingDecision],
-) -> tuple[BankPostingPlan, list[PreparedGroup]]:
+) -> tuple[BankPostingPlan, list[PreparedGroup], ClosedPostingReview, dict[int, ActiveBookClose]]:
     preview = await bank_import._read_preview(session, record)
     stored = record[3]
     if stored is not None:
-        return _confirmed_plan(preview, BankPostingResult.model_validate(stored.result)), []
+        return (
+            _confirmed_plan(preview, BankPostingResult.model_validate(stored.result)),
+            [], ClosedPostingReview(), {},
+        )
 
     issues: list[BankPostingIssue] = []
     if preview.status in {"PENDING_EXTRACTION", "DISCARDED"}:
@@ -355,10 +393,16 @@ async def _build_plan(
         if source_ids
         else {}
     )
-    accounts = await read_accounts(session, source_ids)
+    closed = await book_guard.closed_years(session)
+    closes = await read_active_closes(session, closed)
+    old_accounts = await read_accounts(session, source_ids)
+    accounts = deepcopy(old_accounts) if closes else old_accounts
     choices = {decision.candidate_id: decision for decision in decisions}
     groups: dict[UUID, BankPostingGroup] = {}
     prepared = []
+    summaries: dict[int, Period] = {}
+    summary_conflicts = set()
+    booking_years = {}
     # Stage earlier periods first for a source. Return groups in original file order.
     for group in sorted(
         preview.statements,
@@ -373,7 +417,23 @@ async def _build_plan(
         source = sources.get(source_id) if source_id is not None else None
         account = accounts.get(source_id) if source_id is not None else None
         raw = raw_groups.get(group.source_location.xml_path if group.source_location else None)
+        bank_rows = raw.candidates if raw is not None else ()
+        booking_years[group.id] = {
+            entry.booking_date.year for entry in (*group.candidates, *bank_rows)
+            if entry.booking_date is not None
+        }
         display, valid = _plan_group(preview, group, source, account, raw, printed_rows, choices)
+        if (
+            source is not None and group.coverage_start is not None
+            and preview.pdf is not None and preview.pdf.summary_only
+            and (close := closes.get(group.coverage_start.year)) is not None
+        ):
+            summary, contradicts = verify_closed_summary(preview.pdf, group, source, close)
+            if summary is not None:
+                summaries[close.identity.year] = summary
+                display = _group_display(group, None, [])
+            elif contradicts:
+                summary_conflicts.add(close.identity.year)
         groups[group.id] = display
         if valid is not None:
             prepared.append(valid)
@@ -419,15 +479,34 @@ async def _build_plan(
         state = "BLOCKED"
     elif issues or any(group.state == "REVIEW_REQUIRED" for group in groups.values()):
         state = "REVIEW_REQUIRED"
+    displayed_groups = [groups[group.id] for group in preview.statements]
+    closed_review = check_closed_posting(
+        closes, displayed_groups, {group.period.statement_id: group.period for group in prepared},
+        booking_years, old_accounts, accounts,
+    )
+    for year, summary in summaries.items():
+        closed_review.evidence_by_year.setdefault(year, set()).add(summary.statement_id)
+        closed_review.evidence_only_statements.add(summary.statement_id)
+        prepared.append(PreparedGroup(summary, [], {}))
+    closed_review.conflicts.update(summary_conflicts)
+    closed_conflict = book_guard.conflict(closed, closed_review.conflicts)
+    if closed_conflict is not None:
+        state = "BLOCKED"
     return BankPostingPlan(
         import_id=preview.id,
         review_version=preview.review_version,
         status=preview.status,
         state=state,
-        groups=[groups[group.id] for group in preview.statements],
+        groups=displayed_groups,
         issues=issues,
         confirmation=None,
-    ), prepared
+        closed_year_conflict=closed_conflict,
+        evidence_years=sorted(closed_review.evidence_by_year) if state == "READY" else [],
+        evidence_only=(
+            state == "READY" and bool(closed_review.evidence_only_statements)
+            and closed_review.evidence_only_statements == groups.keys()
+        ),
+    ), prepared, closed_review, closes
 
 
 async def confirmation_plan(
@@ -435,10 +514,17 @@ async def confirmation_plan(
     company_id: UUID,
     import_id: UUID,
     storage: Storage,
+    review: BankPostingReviewRequest | None = None,
 ) -> BankPostingPlan:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     await set_rls_company(session, company_id)
     record = await bank_import._record(session, import_id)
-    plan, _ = await _build_plan(session, record, storage, [])
+    stale = review is not None and record[2].version != review.expected_review_version
+    plan, _, _, _ = await _build_plan(
+        session, record, storage, review.decisions if review is not None and not stale else [],
+    )
+    if stale:
+        raise BankPostingConflict("BANK_IMPORT_VERSION_CONFLICT", plan)
     return plan
 
 
@@ -458,10 +544,15 @@ async def _lock_sources(session: AsyncSession, record: bank_import._Record) -> N
 
 
 def _command_decisions(body: BankPostingRequest) -> list[dict[str, object]]:
-    return [
+    decisions: list[dict[str, object]] = [
         decision.model_dump(mode="json")
         for decision in sorted(body.decisions, key=lambda decision: decision.candidate_id)
     ]
+    if body.evidence_reason is not None:
+        decisions.append({"evidence_reason": body.evidence_reason})
+    if body.expected_evidence is not None:
+        decisions.append({"expected_evidence": body.expected_evidence.model_dump(mode="json")})
+    return decisions
 
 
 def _reject_plan(plan: BankPostingPlan) -> None:
@@ -547,7 +638,7 @@ async def confirm(
     storage: Storage,
 ) -> BankPostingResult:
     try:
-        await set_rls_company(session, company_id)
+        await book_guard.begin_write(session, company_id)
         # Keep the review-before-source ordering used by CSV mapping. Every
         # account shares one stable order, even when bank files list them differently.
         await bank_import._lock_parent(session, import_id)
@@ -563,26 +654,47 @@ async def confirm(
         await _lock_sources(session, record)
         record = await bank_import._record(session, import_id)
         stale = record[2].version != body.expected_review_version
-        plan, prepared = await _build_plan(
+        plan, prepared, closed_review, closes = await _build_plan(
             session, record, storage, [] if stale else body.decisions
         )
         if stale:
             raise BankPostingConflict("BANK_IMPORT_VERSION_CONFLICT", plan)
         if plan.confirmation is not None:
             raise BankPostingConflict("BANK_IMPORT_ALREADY_CONFIRMED", plan)
+        if plan.closed_year_conflict is not None:
+            raise book_guard.BookYearWriteConflict(plan.closed_year_conflict)
         _reject_plan(plan)
+        actual_effect = BankPostingEvidenceEffect(
+            years=plan.evidence_years, evidence_only=plan.evidence_only,
+        )
+        if body.expected_evidence is not None and body.expected_evidence != actual_effect:
+            raise BankPostingConflict("BANK_IMPORT_EFFECT_CONFLICT", plan)
 
         # The complete set of reviewed periods and allocations is available here
         # under the account locks, before any posting rows are written.
-        group_results = {group.period.statement_id: group.result() for group in prepared}
+        statement_years: defaultdict[UUID, set[int]] = defaultdict(set)
+        frozen_entry_years: defaultdict[UUID, set[int]] = defaultdict(set)
+        for year, statements in closed_review.evidence_by_year.items():
+            for statement_id in statements:
+                statement_years[statement_id].add(year)
+            for entry in closes[year].snapshot.at_close_evidence.bank_entries:
+                if entry.accounting_year == year:
+                    frozen_entry_years[entry.entry_id].add(year)
+        group_results = {
+            group.period.statement_id: group.result(
+                statement_years[group.period.statement_id], frozen_entry_years,
+            )
+            for group in prepared
+        }
         result = BankPostingResult(
             confirmation_id=uuid4(),
             import_id=import_id,
             review_version=body.expected_review_version,
-            confirmed_at=datetime.now(UTC),
+            confirmed_at=book_guard.current_time(),
             new_entries=sum(group.new_entries for group in group_results.values()),
             linked_entries=sum(group.linked_entries for group in group_results.values()),
             groups=[group_results[group.statement_id] for group in plan.groups],
+            evidence_years=plan.evidence_years,
         )
         session.add(
             BankImportConfirmation(
@@ -597,7 +709,31 @@ async def confirm(
             )
         )
         await session.flush()
-        await _post_groups(session, company_id, import_id, result.review_version, prepared)
+        await _post_groups(session, company_id, import_id, result.review_version, [
+            group for group in prepared
+            if group.period.statement_id not in closed_review.evidence_only_statements
+        ])
+        for year in result.evidence_years:
+            close = closes[year]
+            overlap_reasons = dict.fromkeys(
+                allocation.reason
+                for group in prepared
+                if group.period.statement_id in closed_review.evidence_by_year[year]
+                for allocation in group.allocations
+                if allocation.action == "LINK_EXISTING" and allocation.reason is not None
+            )
+            reason = (
+                body.evidence_reason or "\n".join(overlap_reasons) or record[2].reason
+                or "Original corroborates recognized bank entries and coverage."
+            )
+            await append_close_evidence_on_snapshot(
+                session, close.identity, close.version, BookCloseSubsequentEvidence(
+                    id=uuid4(), kind="original", actor_id=actor_id, added_at=result.confirmed_at,
+                    reference=record[1].filename, import_id=import_id,
+                    import_revision=result.review_version,
+                    reason=reason,
+                ),
+            )
         await session.commit()
         return result
     except BaseException:

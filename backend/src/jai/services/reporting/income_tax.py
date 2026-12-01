@@ -51,7 +51,9 @@ from jai.schemas.income_tax import (
     IncomeTaxSupplementChange,
     IncomeTaxWorksheet,
 )
+from jai.services import book_guard
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.book_predecessor import allocation_revision_exists
 from jai.services.reporting.income_tax_catalogue import (
     Edition,
     EditionResolution,
@@ -136,10 +138,8 @@ def _source_with_splits(
     })
 
 
-async def _begin(session: AsyncSession, company_id: uuid.UUID, *, write: bool = False) -> None:
-    # All projection queries and the expected-version check see one snapshot.
-    isolation = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-    await session.execute(text(isolation if write else f"{isolation}, READ ONLY"))
+async def _begin(session: AsyncSession, company_id: uuid.UUID) -> None:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     await set_rls_company(session, company_id)
 
 
@@ -734,10 +734,24 @@ async def review_allocations(
     *,
     save: bool,
 ) -> IncomeTaxWorksheet:
-    await _begin(session, company_id, write=save)
+    await book_guard.begin_write(session, company_id)
+    await book_guard.guard_years(session, year)
     projection = await _load_projection(session, company_id, year)
     current = _project(projection)
     changes, supplement_changes = _prepare_changes(projection, current, command)
+    adds_monetary_history = any(
+        change.decision is not None and change.decision.kind == "amount"
+        and (change.previous_decision is None or change.previous_decision.kind != "amount")
+        for change in supplement_changes
+    )
+    first_revision = (
+        projection.version == 0
+        and not await session.scalar(select(allocation_revision_exists(year)))
+    )
+    await book_guard.guard_years(
+        session, new_history_year=year if adds_monetary_history else None,
+        new_predecessor_year=year if first_revision else None,
+    )
     if save:
         try:
             inserted = await _record_revision(

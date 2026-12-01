@@ -14,6 +14,7 @@ from jai.schemas.bank_import import (
     BankImportVersionRequest,
     BankStatementFormat,
 )
+from jai.schemas.book_guard import ClosedBookYearConflictDetail
 
 
 class BankPostingKeepBoth(BaseModel):
@@ -38,13 +39,37 @@ type BankPostingDecision = Annotated[
 ]
 
 
-class BankPostingRequest(BankImportVersionRequest):
+class BankPostingReviewRequest(BankImportVersionRequest):
     decisions: list[BankPostingDecision] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def require_unique_candidates(self) -> Self:
         if len({decision.candidate_id for decision in self.decisions}) != len(self.decisions):
             raise ValueError("Each candidate can be resolved once per request.")
+        return self
+
+
+class BankPostingEvidenceEffect(BaseModel):
+    years: list[int]
+    evidence_only: bool
+
+
+class BankPostingRequest(BankPostingReviewRequest):
+    evidence_reason: NonBlankText | None = Field(
+        default=None, description="Why this original supplements the identified closed books.",
+    )
+    expected_evidence: BankPostingEvidenceEffect | None = Field(
+        default=None, description="The closed-book effect shown in the confirmation plan.",
+    )
+
+    @model_validator(mode="after")
+    def require_acknowledged_evidence_reason(self) -> Self:
+        if (
+            self.expected_evidence is not None
+            and self.expected_evidence.years
+            and self.evidence_reason is None
+        ):
+            raise ValueError("A reason is required to add evidence to closed books.")
         return self
 
 
@@ -123,6 +148,14 @@ class BankPostingGroup(BaseModel):
     overlaps: list[BankPostingOverlap]
 
 
+class BankPostingEvidenceMatch(BaseModel):
+    observation: BankPostingObservation
+    entry_id: UUID
+    action: Literal["MATCH", "LINK_EXISTING"]
+    reason: str | None
+    evidence_years: list[int]
+
+
 class BankPostingGroupResult(BaseModel):
     statement_id: UUID
     source_id: UUID
@@ -132,6 +165,8 @@ class BankPostingGroupResult(BaseModel):
     closing_balance: Decimal
     new_entries: int
     linked_entries: int
+    evidence_years: list[int] = Field(default_factory=list)
+    evidence_matches: list[BankPostingEvidenceMatch] = Field(default_factory=list)
 
 
 class BankPostingResult(BaseModel):
@@ -142,6 +177,7 @@ class BankPostingResult(BaseModel):
     new_entries: int
     linked_entries: int
     groups: list[BankPostingGroupResult]
+    evidence_years: list[int] = Field(default_factory=list)
 
 
 class BankPostingPlan(BaseModel):
@@ -152,6 +188,11 @@ class BankPostingPlan(BaseModel):
     groups: list[BankPostingGroup]
     issues: list[BankPostingIssue]
     confirmation: BankPostingResult | None
+    closed_year_conflict: ClosedBookYearConflictDetail | None = None
+    evidence_years: list[int] = Field(default_factory=list)
+    evidence_only: bool = Field(
+        default=False, description="Confirming the whole file only adds evidence to closed books.",
+    )
 
 
 class BankPostingConflictDetail(BaseModel):
@@ -161,6 +202,7 @@ class BankPostingConflictDetail(BaseModel):
         "BANK_IMPORT_POSTING_BLOCKED",
         "BANK_IMPORT_OVERLAP_CONFLICT",
         "BANK_IMPORT_ALREADY_CONFIRMED",
+        "BANK_IMPORT_EFFECT_CONFLICT",
     ]
     current_review_version: int
     plan: BankPostingPlan

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from jai.schemas.bank import BankOpeningRead
 from jai.schemas.bank_import import BankEvidenceLocation
-from jai.schemas.bank_posting import BankPostingObservation
+from jai.schemas.bank_posting import BankPostingObservation, BankPostingResult
 from jai.services.bank_posting_chain import Period, chain_issues, coverage_from_opening
 
 
@@ -28,6 +28,23 @@ def _observed(amount: str, booking_date: date | None) -> BankPostingObservation:
         description="Synthetic transfer",
         reference=None,
     )
+
+
+def test_historical_confirmation_has_empty_evidence_detail() -> None:
+    result = BankPostingResult.model_validate({
+        "confirmation_id": str(uuid4()), "import_id": str(uuid4()),
+        "review_version": 1, "confirmed_at": "2027-01-03T11:00:00Z",
+        "new_entries": 0, "linked_entries": 1, "evidence_years": [2026],
+        "groups": [{
+            "statement_id": str(uuid4()), "source_id": str(uuid4()),
+            "coverage_start": "2026-01-01", "coverage_end": "2026-01-31",
+            "opening_balance": "1.00", "closing_balance": "2.00",
+            "new_entries": 0, "linked_entries": 1,
+        }],
+    })
+    group, = result.groups
+    assert group.evidence_years == group.evidence_matches == []
+    assert result.evidence_years == [2026] and result.linked_entries == 1
 
 
 def test_precise_overlapping_balances_use_booking_amounts_to_the_cent() -> None:

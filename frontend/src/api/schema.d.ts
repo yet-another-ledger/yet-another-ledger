@@ -2206,7 +2206,11 @@ export interface paths {
         /** Plan Bank Import Confirmation */
         get: operations["plan_bank_import_confirmation_api_v1_bank_imports__import_id__confirmation_plan_get"];
         put?: never;
-        post?: never;
+        /**
+         * Preview Bank Import Confirmation
+         * @description Validate proposed overlap decisions without confirming the file.
+         */
+        post: operations["preview_bank_import_confirmation_api_v1_bank_imports__import_id__confirmation_plan_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6447,7 +6451,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "BANK_IMPORT_VERSION_CONFLICT" | "BANK_IMPORT_IDENTITY_CONFLICT" | "BANK_IMPORT_POSTING_BLOCKED" | "BANK_IMPORT_OVERLAP_CONFLICT" | "BANK_IMPORT_ALREADY_CONFIRMED";
+            code: "BANK_IMPORT_VERSION_CONFLICT" | "BANK_IMPORT_IDENTITY_CONFLICT" | "BANK_IMPORT_POSTING_BLOCKED" | "BANK_IMPORT_OVERLAP_CONFLICT" | "BANK_IMPORT_ALREADY_CONFIRMED" | "BANK_IMPORT_EFFECT_CONFLICT";
             /** Current Review Version */
             current_review_version: number;
             plan: components["schemas"]["BankPostingPlan"];
@@ -6457,6 +6461,31 @@ export interface components {
             detail: components["schemas"]["BankPostingConflictDetail"];
         };
         BankPostingDecision: components["schemas"]["BankPostingKeepBoth"] | components["schemas"]["BankPostingLinkExisting"];
+        /** BankPostingEvidenceEffect */
+        BankPostingEvidenceEffect: {
+            /** Years */
+            years: number[];
+            /** Evidence Only */
+            evidence_only: boolean;
+        };
+        /** BankPostingEvidenceMatch */
+        BankPostingEvidenceMatch: {
+            observation: components["schemas"]["BankPostingObservation"];
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "MATCH" | "LINK_EXISTING";
+            /** Reason */
+            reason: string | null;
+            /** Evidence Years */
+            evidence_years: number[];
+        };
         /** BankPostingGroup */
         BankPostingGroup: {
             /**
@@ -6526,6 +6555,10 @@ export interface components {
             new_entries: number;
             /** Linked Entries */
             linked_entries: number;
+            /** Evidence Years */
+            evidence_years?: number[];
+            /** Evidence Matches */
+            evidence_matches?: components["schemas"]["BankPostingEvidenceMatch"][];
         };
         /** BankPostingIssue */
         BankPostingIssue: {
@@ -6660,6 +6693,15 @@ export interface components {
             /** Issues */
             issues: components["schemas"]["BankPostingIssue"][];
             confirmation: components["schemas"]["BankPostingResult"] | null;
+            closed_year_conflict?: components["schemas"]["ClosedBookYearConflictDetail"] | null;
+            /** Evidence Years */
+            evidence_years?: number[];
+            /**
+             * Evidence Only
+             * @description Confirming the whole file only adds evidence to closed books.
+             * @default false
+             */
+            evidence_only?: boolean;
         };
         /** BankPostingRequest */
         BankPostingRequest: {
@@ -6667,6 +6709,10 @@ export interface components {
             expected_review_version: number;
             /** Decisions */
             decisions?: components["schemas"]["BankPostingDecision"][];
+            /** @description Why this original supplements the identified closed books. */
+            evidence_reason?: components["schemas"]["NonBlankText"] | null;
+            /** @description The closed-book effect shown in the confirmation plan. */
+            expected_evidence?: components["schemas"]["BankPostingEvidenceEffect"] | null;
         };
         /** BankPostingResult */
         BankPostingResult: {
@@ -6693,6 +6739,15 @@ export interface components {
             linked_entries: number;
             /** Groups */
             groups: components["schemas"]["BankPostingGroupResult"][];
+            /** Evidence Years */
+            evidence_years?: number[];
+        };
+        /** BankPostingReviewRequest */
+        BankPostingReviewRequest: {
+            /** Expected Review Version */
+            expected_review_version: number;
+            /** Decisions */
+            decisions?: components["schemas"]["BankPostingDecision"][];
         };
         /** @enum {string} */
         BankReviewCompleteness: "PENDING" | "INCOMPLETE" | "COMPLETE";
@@ -8150,6 +8205,16 @@ export interface components {
             coverage: components["schemas"]["BookCloseBankCoverage"][];
             worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
         };
+        /** BookYearReopenResolution */
+        BookYearReopenResolution: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "reopen_book_year";
+            /** Year */
+            year: number;
+        };
         /** @enum {string} */
         BookYearState: "open" | "closed";
         /**
@@ -8161,6 +8226,21 @@ export interface components {
             registration_open: boolean;
             /** Onboarding Completed */
             onboarding_completed: boolean;
+        };
+        /** ClosedBookYearConflictDetail */
+        ClosedBookYearConflictDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "BOOK_YEAR_CLOSED";
+            /** Affected Years */
+            affected_years: number[];
+            resolution: components["schemas"]["BookYearReopenResolution"];
+        };
+        /** ClosedBookYearConflictResponse */
+        ClosedBookYearConflictResponse: {
+            detail: components["schemas"]["ClosedBookYearConflictDetail"];
         };
         /**
          * CompanyLogoRead
@@ -22357,6 +22437,50 @@ export interface operations {
             };
         };
     };
+    preview_bank_import_confirmation_api_v1_bank_imports__import_id__confirmation_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankPostingReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPostingPlan"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankPostingConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     confirm_bank_import_api_v1_bank_imports__import_id__confirm_post: {
         parameters: {
             query?: never;
@@ -22387,7 +22511,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankPostingConflictResponse"];
+                    "application/json": components["schemas"]["BankPostingConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22449,7 +22573,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankSourceConflictResponse"];
+                    "application/json": components["schemas"]["BankSourceConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22493,7 +22617,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankOpeningConflictResponse"];
+                    "application/json": components["schemas"]["BankOpeningConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22620,7 +22744,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"];
+                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22673,7 +22797,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"];
+                    "application/json": components["schemas"]["BankBusinessLinkConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22748,7 +22872,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22823,7 +22947,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22867,7 +22991,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22942,7 +23066,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22986,7 +23110,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -23030,7 +23154,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BankDecisionConflictResponse"];
+                    "application/json": components["schemas"]["BankDecisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -27302,7 +27426,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BookSupplementError"];
+                    "application/json": components["schemas"]["BookSupplementError"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -27355,7 +27479,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BookSupplementError"];
+                    "application/json": components["schemas"]["BookSupplementError"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -27449,7 +27573,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -27502,7 +27626,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IncomeTaxAllocationError"];
+                    "application/json": components["schemas"]["IncomeTaxAllocationError"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */

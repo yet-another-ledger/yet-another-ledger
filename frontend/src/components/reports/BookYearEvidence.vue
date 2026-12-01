@@ -24,7 +24,7 @@ function bookLabel(id: string) {
 
 <template>
   <section class="evidence" aria-labelledby="at-close-evidence-heading">
-    <h2 id="at-close-evidence-heading">{{ t('bookYear.evidenceAtClose') }}</h2>
+    <h2 id="at-close-evidence-heading" tabindex="-1">{{ t('bookYear.evidenceAtClose') }}</h2>
     <p v-if="!hasCaptured">{{ t('bookYear.noEvidenceAtClose') }}</p>
 
     <details v-if="captured.book_rows.length" :data-captured-evidence="'book-rows'">
@@ -198,7 +198,7 @@ function bookLabel(id: string) {
   </section>
 
   <section class="evidence" aria-labelledby="subsequent-evidence-heading">
-    <h2 id="subsequent-evidence-heading">{{ t('bookYear.subsequentEvidence') }}</h2>
+    <h2 id="subsequent-evidence-heading" tabindex="-1">{{ t('bookYear.subsequentEvidence') }}</h2>
     <p v-if="!detail.subsequent_evidence.length">{{ t('bookYear.noSubsequentEvidence') }}</p>
     <ul v-else>
       <li v-for="item in detail.subsequent_evidence" :key="item.id" :data-subsequent-evidence="item.id">

@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { readBankDecisionConflict } from '../../api/bank'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
 
 type DecisionConflict = ReturnType<typeof readBankDecisionConflict>
@@ -15,6 +16,7 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
   const saving = ref(false)
   const errorKey = ref<string | null>(null)
   const conflict = shallowRef<ReturnType<typeof readBankDecisionConflict>>(null)
+  const closedYearConflict = shallowRef<ClosedBookYearConflict | null>(null)
   const busy = computed(() => loading.value || saving.value)
   const needsReview = ref(false)
   const canReviewLatest = computed(() => needsReview.value && !busy.value && !loadFailed.value)
@@ -60,6 +62,7 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
   function clearFeedback() {
     errorKey.value = null
     conflict.value = null
+    closedYearConflict.value = null
     needsReview.value = false
     conflictReadPending = false
   }
@@ -80,6 +83,8 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
       changed()
       return true
     } catch (error) {
+      closedYearConflict.value = readClosedBookYearConflict(error)
+      if (closedYearConflict.value) return false
       const currentConflict = readBankDecisionConflict(error)
       if (currentConflict && handleInlineConflict?.(currentConflict)) return false
       conflict.value = currentConflict
@@ -99,6 +104,6 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
     }
   }
 
-  return { detail, loading, loadFailed, saving, busy, errorKey, conflict, needsReview,
+  return { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview,
     canReviewLatest, reload, refresh, clearFeedback, acceptLatest, save }
 }

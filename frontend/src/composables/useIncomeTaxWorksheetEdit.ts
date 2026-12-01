@@ -1,5 +1,6 @@
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../api/bookYears'
 import { ApiError } from '../api/http'
 import {
   fetchIncomeTaxWorksheet,
@@ -29,6 +30,7 @@ export function useIncomeTaxWorksheetEdit(
   const stale = ref(false)
   const refreshed = ref(false)
   const error = ref<IncomeTaxAllocationErrorCode | 'previewFailed' | 'saveFailed' | 'reloadFailed' | 'invalidForm' | null>(null)
+  const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
   const issues = ref<IncomeTaxAllocationIssue[]>([])
   const projection = ref<IncomeTaxWorksheet | null>(null)
   const reviewedCommand = ref<IncomeTaxAllocationCommand | null>(null)
@@ -54,6 +56,12 @@ export function useIncomeTaxWorksheetEdit(
   }
 
   function rejected(cause: unknown, action: 'previewFailed' | 'saveFailed') {
+    closedYearConflict.value = readClosedBookYearConflict(cause)
+    if (closedYearConflict.value) {
+      refreshed.value = false
+      clearPreview()
+      return
+    }
     const detail = incomeTaxAllocationError(cause)
     issues.value = detail?.issues ?? []
     if (cause instanceof ApiError && (cause.status === 409 || detail?.code === 'edition_unavailable')) {
@@ -73,6 +81,7 @@ export function useIncomeTaxWorksheetEdit(
   async function preview(submitted: IncomeTaxAllocationCommand | null) {
     if (!submitted || busy.value || stale.value) return
     busy.value = 'preview'
+    closedYearConflict.value = null
     draftChanged()
     try {
       projection.value = await previewIncomeTaxAllocation(current().year, submitted)
@@ -90,6 +99,7 @@ export function useIncomeTaxWorksheetEdit(
     const submitted = reviewedCommand.value
     if (!submitted || busy.value || stale.value) return
     busy.value = 'save'
+    closedYearConflict.value = null
     error.value = null
     issues.value = []
     try {
@@ -120,7 +130,7 @@ export function useIncomeTaxWorksheetEdit(
   }
 
   return {
-    busy, stale, refreshed, error, issues, projection, reviewedCommand,
+    busy, stale, refreshed, error, closedYearConflict, issues, projection, reviewedCommand,
     compatibleEdition, draftChanged, preview, save, reload,
   }
 }

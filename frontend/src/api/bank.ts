@@ -260,6 +260,12 @@ export function readBankPostingPlan(id: string): Promise<BankPostingPlan> {
   return get(`${importPath(id)}/confirmation-plan`)
 }
 
+export function previewBankPostingPlan(
+  id: string, body: BankSchemas['BankPostingReviewRequest'],
+): Promise<BankPostingPlan> {
+  return post(`${importPath(id)}/confirmation-plan`, body)
+}
+
 export function confirmBankImport(id: string, body: BankPostingRequest): Promise<BankPostingResult> {
   return post(`${importPath(id)}/confirm`, body)
 }
@@ -281,6 +287,7 @@ export function readBankPostingConflict(error: unknown, importId: string): BankP
     case 'BANK_IMPORT_POSTING_BLOCKED':
     case 'BANK_IMPORT_OVERLAP_CONFLICT':
     case 'BANK_IMPORT_ALREADY_CONFIRMED':
+    case 'BANK_IMPORT_EFFECT_CONFLICT':
       return { code: detail.code, current_review_version: plan.review_version, plan }
     default:
       return null

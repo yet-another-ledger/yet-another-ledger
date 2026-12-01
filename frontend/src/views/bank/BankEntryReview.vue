@@ -61,7 +61,7 @@ const decision = useBankDecisionDetail<BankEntryClassification>(
       draftTargetVersion(input, previous) !== draftTargetVersion(input, next))
   },
 )
-const { detail, loading, loadFailed, saving, busy, errorKey, conflict, needsReview, canReviewLatest } = decision
+const { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview, canReviewLatest } = decision
 const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value)
 const hasPossibleDuplicate = computed(() => {
   const input = draft.value
@@ -278,6 +278,7 @@ onMounted(() => {
         :load-failed="loadFailed"
         :error-key="errorKey"
         :conflict-code="conflict?.code"
+        :closed-year-conflict="closedYearConflict"
         :review-changed="needsReview && !conflict"
         :can-review-latest="canReviewLatest"
         @retry="decision.reload"

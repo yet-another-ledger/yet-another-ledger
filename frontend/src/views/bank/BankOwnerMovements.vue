@@ -50,7 +50,7 @@ const decision = useBankDecisionDetail<BankOwnerMovementDetail>(currentConflict 
   if (!id) throw new Error('No owner movement selected')
   return readBankOwnerMovement(id)
 }, refreshLedgerDecisions, (previous, next) => !!draft.value && previous.current.version !== next.current.version)
-const { detail, loading, loadFailed, saving, busy, errorKey, conflict, needsReview, canReviewLatest } = decision
+const { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview, canReviewLatest } = decision
 
 const submissionConflict = computed(() => conflict.value?.code === 'BANK_OWNER_SUBMISSION_CONFLICT')
 const canOpen = computed(() => !busy.value && !draft.value)
@@ -294,6 +294,7 @@ watch(conflict, currentConflict => {
           :load-failed="loadFailed"
           :error-key="errorKey"
           :conflict-code="submissionConflict ? undefined : conflict?.code"
+          :closed-year-conflict="closedYearConflict"
           :review-changed="needsReview && !conflict"
           :can-review-latest="!submissionConflict && canReviewLatest"
           @retry="decision.reload"

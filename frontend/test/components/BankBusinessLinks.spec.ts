@@ -6,6 +6,7 @@ import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import { difference, empty, entryId, invoice, payment, removed, secondInvoice, stale, suggestions } from '../fixtures/bankBusinessLinks'
+import { closedBookConflict } from '../fixtures/closedBookConflict'
 
 type Bank = components['schemas']
 const entries = '/api/v1/bank/entries'
@@ -232,6 +233,25 @@ describe('business links in the bank ledger', () => {
     } satisfies Bank['BankBusinessLinkConfirm'])))
     expect(view.get('section[aria-labelledby="bank-business-confirmed"]').findAll('dd').map(item => item.text()))
       .toEqual(['EUR 118.000', 'EUR 117.500', 'EUR 0.500'])
+  })
+
+  it('keeps the business link selection, raw allocation and reason on a closed-year conflict', async () => {
+    const view = await openLedger(suggestions, 'Platform settlement')
+    const panel = view.get('section[aria-labelledby="bank-business-links-heading"]')
+    const selected = choose(view, 'suggestions', 'Invoice · INV-2026-041')
+    await selected.setValue(true)
+    const amount = panel.get<HTMLInputElement>('input[inputmode="decimal"]')
+    const reason = panel.get<HTMLTextAreaElement>('textarea')
+    await amount.setValue('117.50')
+    await reason.setValue('  Evidenced partial allocation.  ')
+    respond(links, closedBookConflict, 'POST', 409)
+    await submit(view, 'Confirm business links')
+
+    expect(panel.get('[data-book-year-conflict]').text()).toContain('closed book years 2025 and 2026')
+    expect(selected.element.checked).toBe(true)
+    expect(amount.element.value).toBe('117.50')
+    expect(reason.element.value).toBe('  Evidenced partial allocation.  ')
+    expect(requests(links)).toHaveLength(1)
   })
 
   it('retains a stale removal reason and disallows removal when the latest version already removed the link', async () => {

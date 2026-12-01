@@ -234,6 +234,7 @@
     "inbox": "Bank statement inbox",
     "previewTitle": "Bank statement preview",
     "uploadTitle": "Upload a bank statement",
+    "uploadEvidenceHelp": "To add evidence to a closed year, upload the original here. The preview checks the entire file before you confirm.",
     "file": "Statement file (XML, CSV or PDF)",
     "optionalSource": "Bank account (optional)",
     "uploadSource": "Account selected at upload",
@@ -352,6 +353,17 @@
       "refreshPlan": "Refresh confirmation checks",
       "refreshLedger": "Refresh ledger balances",
       "confirm": "Confirm whole file",
+      "confirmEvidence": "Confirm whole file and add evidence",
+      "checkDecisions": "Check selected decisions",
+      "checkDecisionsFailed": "The selected decisions could not be checked. Try checking them again.",
+      "evidenceOnlyEligible": "Confirming this file only adds evidence for the closed books for {years}.",
+      "evidenceMixedEligible": "Confirming this file posts the open periods and adds evidence for the closed books for {years}.",
+      "evidenceMatches": "Evidence matched to existing entries",
+      "matchedAutomatically": "Automatically matched",
+      "matchedManually": "Manually matched",
+      "evidenceReason": "Reason for adding bank evidence",
+      "evidenceBlocked": "The original and your review are retained. The whole file stays in review until the closed-year conflict is resolved.",
+      "evidenceAdded": "Bank evidence added to closed books",
       "confirmed": "Whole file confirmed",
       "confirmedAt": "Confirmed at",
       "confirmationId": "Confirmation reference",
@@ -412,7 +424,8 @@
         "BANK_IMPORT_IDENTITY_CONFLICT": "Bank references conflict. Review the competing evidence below.",
         "BANK_IMPORT_POSTING_BLOCKED": "At least one confirmation check failed. Resolve the blockers below.",
         "BANK_IMPORT_OVERLAP_CONFLICT": "The earlier overlap choices could not be applied. Compare the evidence and choose again.",
-        "BANK_IMPORT_ALREADY_CONFIRMED": "This file already has a confirmation result."
+        "BANK_IMPORT_ALREADY_CONFIRMED": "This file already has a confirmation result.",
+        "BANK_IMPORT_EFFECT_CONFLICT": "The file’s effect on closed books has changed. Review the current checks before confirming."
       }
     },
     "camt": {
@@ -748,6 +761,7 @@
     "accountOpenedOnRead": "Bank account opened",
     "accountOpenedOnHint": "Use the actual date shown on bank evidence. Leave it blank if the date is unknown.",
     "reviseAccountOpenedOnHint": "Use the actual date shown on bank evidence. Leave the field as it is to keep the saved date, or erase the date to clear it.",
+    "closedYearAccountOpenedOnHint": "If bank evidence shows the account opened after the affected year, enter the actual opening date and save again.",
     "accountOpenedOnAfterBaseline": "The bank account must have opened on or before the opening balance date.",
     "accountClosure": {
       "title": "Account closure evidence (optional)",
@@ -2951,6 +2965,7 @@
     "preview": "Pre-close checks",
     "previewHeading": "Pre-close checks · {year}",
     "history": "Book version history",
+    "uploadBankEvidence": "Upload bank evidence",
     "historyHeading": "Book version history · {year}",
     "detailHeading": "Book version {version} · {year}",
     "version": "Book version {version}",
@@ -2962,6 +2977,10 @@
     "emptyHistory": "No book versions have been saved for this year.",
     "stateTitle": "Book-year status",
     "state": { "open": "Open", "closed": "Closed" },
+    "closedConflict": {
+      "affected": "This change affects closed book year {years}. | This change affects closed book years {years}.",
+      "review": "Open {year} pre-close checks in a new tab"
+    },
     "error": {
       "error": "Could not load the annual books.",
       "missing": "This book version could not be found.",

@@ -6,6 +6,7 @@ import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import type { components } from '../../src/api/schema'
+import { closedBookConflict } from '../fixtures/closedBookConflict'
 
 type Bank = components['schemas']
 type Source = Bank['BankSourceRead']
@@ -205,6 +206,74 @@ describe('Bank ledger account setup', () => {
 })
 
 describe('Bank ledger opening confirmation', () => {
+  it('lets a pending account retry with a proven actual opening after a closed-year rejection', async () => {
+    reads([first])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    const openingDate = view.get<HTMLInputElement>('#bank-opening-date')
+    const actualDate = view.get<HTMLInputElement>('#bank-account-opened-on')
+    const balance = view.get<HTMLInputElement>('#bank-opening-balance')
+    await openingDate.setValue('2027-01-01')
+    await balance.setValue('5.00')
+
+    reply(confirmPath, 'POST', closedBookConflict, 409)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(view.get('#bank-account-opened-on-hint').text()).toContain(
+      'enter the actual opening date and save again',
+    )
+    expect(openingDate.element.value).toBe('2027-01-01')
+    expect(actualDate.element.value).toBe('')
+    expect(balance.element.value).toBe('5.00')
+
+    await actualDate.setValue('2027-01-01')
+    const confirmed = savedOpening(first, 1, '5.00', '2027-01-01', '2027-01-01')
+    reply(confirmPath, 'POST', confirmed)
+    reads([confirmed])
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    const initialRequest = { expected_version: 0, opening_date: '2027-01-01', balance: '5.00' }
+    expect(postedBodies(confirmPath)).toEqual([
+      initialRequest,
+      { ...initialRequest, account_opened_on: '2027-01-01' },
+    ])
+    expect(view.find('[data-book-year-conflict]').exists()).toBe(false)
+    expect(view.get(`[data-source-id="${first.id}"]`).text()).toContain('EUR 5.00')
+  })
+
+  it('keeps unsaved baseline and account termination details on a closed-year rejection', async () => {
+    const saved = savedOpening(first, 1, '0.00', '2025-01-01')
+    reads([saved])
+    const view = setup()
+    await flushPromises()
+    await view.get(`#bank-opening-${first.id}`).trigger('click')
+    const date = view.get<HTMLInputElement>('#bank-opening-date')
+    const balance = view.get<HTMLInputElement>('#bank-opening-balance')
+    const closedOn = view.get<HTMLInputElement>('#bank-account-closed-on')
+    const reference = view.get<HTMLInputElement>('#bank-account-closure-reference')
+    const reason = view.get<HTMLTextAreaElement>('#bank-opening-reason')
+    await date.setValue('2026-01-01')
+    await balance.setValue('000.00')
+    await closedOn.setValue('2026-03-31')
+    await reference.setValue('  BANK-CERTIFICATE  ')
+    await reason.setValue('  Use the documented account closure.  ')
+    reply(confirmPath, 'POST', closedBookConflict, 409)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+
+    const alert = view.get('[data-book-year-conflict]')
+    expect(alert.text()).toContain('closed book years 2025 and 2026')
+    expect(alert.getComponent(RouterLinkStub).props('to')).toEqual({
+      name: 'report-book-year-preview', params: { year: 2027 },
+    })
+    expect([date.element.value, balance.element.value, closedOn.element.value, reference.element.value, reason.element.value])
+      .toEqual(['2026-01-01', '000.00', '2026-03-31', '  BANK-CERTIFICATE  ', '  Use the documented account closure.  '])
+    expect(view.get(`[data-source-id="${first.id}"] time`).text()).toBe('2025-01-01')
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([entriesPath, confirmPath])
+  })
+
   it('shows missing periods on the account after posting and clears them when coverage is filled', async () => {
     const confirmed = savedOpening(first, 1, '100.00')
     const opening = ledgerSnapshot([confirmed, second])

@@ -66,6 +66,7 @@ onMounted(load)
 
     <n-card size="small" :title="t('bankImport.uploadTitle')">
       <form class="import-form" @submit.prevent="upload">
+        <p class="import-form-feedback">{{ t('bankImport.uploadEvidenceHelp') }}</p>
         <n-form-item :label="t('bankImport.file')" :label-props="{ for: 'bank-import-file' }" required>
           <input
             id="bank-import-file"

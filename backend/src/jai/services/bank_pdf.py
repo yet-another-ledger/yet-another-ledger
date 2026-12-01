@@ -2644,6 +2644,12 @@ def _coverage_totals(
     amounts = [row.amount for row in candidates if row.amount is not None]
     if len(amounts) != len(candidates):
         return []
+    return _reported_totals(observations, amounts)
+
+
+def _reported_totals(
+    observations: list[BankPdfObservation], amounts: list[Decimal],
+) -> list[BankReviewDiagnostic]:
     diagnostics: list[BankReviewDiagnostic] = []
     message = (
         "The extracted transaction amounts disagree with the balances or totals printed in the PDF."
@@ -2665,6 +2671,14 @@ def _coverage_totals(
             ) != expected:
                 diagnostics.append(issue("BANK_PDF_PAGE_TOTALS", message, item.source_location))
     return diagnostics
+
+
+def summary_totals_reconcile(preview: BankPdfPreviewRead, amounts: list[Decimal]) -> bool:
+    """Compare only quantities the annual summary reports with recognized movements."""
+    observations = [item for page in preview.pages for item in page.observations]
+    return all(
+        _matches_row_count(item, len(amounts)) for item in _collected(observations, _COUNT)
+    ) and not _reported_totals(observations, amounts)
 
 
 def supports_coverage_confirmation(

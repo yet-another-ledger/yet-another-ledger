@@ -12,7 +12,9 @@ import {
   type BankBusinessLinks,
   type BankBusinessLinkTarget,
 } from '../../api/bank'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
@@ -29,6 +31,7 @@ const loading = ref(false)
 const loadFailed = ref(false)
 const saving = ref(false)
 const writeError = ref<string | null>(null)
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const notice = ref<string | null>(null)
 const review = ref<{ version: number; message: string } | null>(null)
 const searchKind = ref<BankBusinessLinkKind | ''>('')
@@ -137,6 +140,7 @@ async function save(action: 'confirm' | 'remove') {
   if (!current || (action === 'confirm' ? !canConfirm.value : !canRemove.value)) return
   saving.value = true
   writeError.value = null
+  closedYearConflict.value = null
   notice.value = null
   try {
     if (action === 'confirm') {
@@ -160,6 +164,8 @@ async function save(action: 'confirm' | 'remove') {
     notice.value = action === 'confirm' ? 'bankBusinessLinks.confirmedNotice' : 'bankBusinessLinks.removedNotice'
     void nextTick(() => heading.value?.focus())
   } catch (error) {
+    closedYearConflict.value = readClosedBookYearConflict(error)
+    if (closedYearConflict.value) return
     const conflict = readBankBusinessLinkConflict(error)
     if (conflict) {
       const message = `bankBusinessLinks.conflict.${conflict.code}`
@@ -201,6 +207,7 @@ onMounted(() => {
       <p>{{ t(review.message) }} {{ t('bankBusinessLinks.reviewHint') }}</p>
       <n-button v-if="!controlsDisabled && detail" @click="review = null">{{ t('bankBusinessLinks.useLatest') }}</n-button>
     </n-alert>
+    <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
     <n-alert v-if="writeError" type="error" role="alert">{{ t(writeError) }}</n-alert>
     <p v-if="notice" role="status">{{ t(notice) }}</p>
 

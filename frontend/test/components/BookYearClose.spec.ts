@@ -342,6 +342,29 @@ describe('read-only annual book history', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('links from history to the evidence sections of the selected version and opens bank upload', async () => {
+    respond(`${api}/versions`, history)
+    const { view, router } = await open(versions)
+    expect(view.get('a[href="/bank-ledger/imports"]').text()).toBe('Upload bank evidence')
+    const previous = view.get('[data-history-version="1"]')
+    const previousPath = `${versions}/1`
+    const after = `${previousPath}#subsequent-evidence-heading`
+    const captured = `${previousPath}#at-close-evidence-heading`
+    expect(previous.get(`a[href="${captured}"]`).text()).toBe('Evidence at close')
+    respond(`${api}/versions/1`, savedVersion)
+    await previous.get(`a[href="${after}"]`).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(after)
+    expect(document.activeElement?.id).toBe('subsequent-evidence-heading')
+    expect(view.get('[aria-labelledby="subsequent-evidence-heading"]').text()).toContain('Later corroborating bank statement')
+    await view.get(`a[href="${captured}"]`).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(captured)
+    expect(document.activeElement?.id).toBe('at-close-evidence-heading')
+    expect(view.get('[aria-labelledby="at-close-evidence-heading"]').text()).not.toContain('Later corroborating bank statement')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('shows captured fixed-asset inputs and versions with links to the register year and source purchase', async () => {
     respond(`${api}/versions/1`, savedVersion)
     const { view, i18n } = await open(`${versions}/1`)
