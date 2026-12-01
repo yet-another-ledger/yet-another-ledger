@@ -1,6 +1,7 @@
 """Dated book inputs, customer settlement, and carry through the actual annual API."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -958,7 +959,10 @@ async def test_equipment_predecessor_respects_the_acquisition_and_use_cutoff(
 
 
 async def _seed_common_annual_books(
-    db_client: AsyncClient, *, use_type: str = "FULL_BUSINESS",
+    db_client: AsyncClient,
+    *,
+    use_type: str = "FULL_BUSINESS",
+    post_statement: Callable[[AsyncClient, Statement], Awaitable[tuple[str, dict]]] | None = None,
 ) -> dict:
     seeds = await _setup(db_client)
     zero = seeds["rates"]["Zero (0%)"]["id"]
@@ -994,21 +998,22 @@ async def _seed_common_annual_books(
     paid = await _issue_sale(db_client, customer, zero, "2026-02-02")
     unpaid = await _issue_sale(db_client, customer, zero, "2026-12-31")
     await _pay(db_client, paid["id"], "120", payment_date="2026-02-05")
-    bank_id = await _source(db_client, ALPHA, 1000)
-    statement = await _bank_statement(
-        db_client,
-        Statement(
-            "BOOK-2026",
-            ALPHA,
-            ("2026-01-01", "2026-12-31"),
-            1000,
-            (
-                _movement("Owner contribution", "2026-01-05", 100, 1000),
-                _movement("Processor payout", "2026-02-05", 118, 1100),
-                _movement("Owner drawing", "2026-10-01", -20, 1218),
-            ),
+    annual_statement = Statement(
+        "BOOK-2026",
+        ALPHA,
+        ("2026-01-01", "2026-12-31"),
+        1000,
+        (
+            _movement("Owner contribution", "2026-01-05", 100, 1000),
+            _movement("Processor payout", "2026-02-05", 118, 1100),
+            _movement("Owner drawing", "2026-10-01", -20, 1218),
         ),
     )
+    if post_statement is None:
+        bank_id = await _source(db_client, annual_statement.account, annual_statement.opening)
+        statement = await _bank_statement(db_client, annual_statement)
+    else:
+        bank_id, statement = await post_statement(db_client, annual_statement)
     entries = _read(await db_client.get(f"{_BANK}/entries"))["entries"]
     for entry in entries:
         decision = {
