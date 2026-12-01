@@ -7,7 +7,7 @@ import hmac
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -28,6 +28,7 @@ from jai.models.fixed_asset import (
 from jai.schemas.expense import (
     ExpenseFixedAssetInput,
     FixedAssetConfirmRequest,
+    FixedAssetMonthlyDepreciation,
     FixedAssetPreviewRequest,
     FixedAssetRead,
     FixedAssetYearDelta,
@@ -46,6 +47,7 @@ from jai.schemas.fixed_asset import (
     FixedAssetServiceDateRevisionInput,
     FixedAssetServiceDateRevisionPreview,
 )
+from jai.services.book_guard import begin_write, closed_years, guard_years, require_open
 from jai.services.expense import _load_expense
 from jai.services.fixed_asset_preview import (
     AnnualBusinessUse,
@@ -63,6 +65,104 @@ class _AnnualProjectionInput:
     year: int
     estimated_business_percentage: Decimal
     actual_business_percentage: Decimal | None
+
+
+async def _guard_new_asset(session: AsyncSession, asset: FixedAsset) -> None:
+    # Acquisition adds dated equipment to every following balance sheet,
+    # including when there is no depreciation yet or a residual value remains.
+    acquisition_year = asset.acquisition_date.year
+    closed = await closed_years(session)
+    await guard_years(session, *(year for year in closed if year >= acquisition_year))
+
+
+def fixed_asset_reschedule_years(
+    asset: FixedAsset,
+    annuals: Sequence[FixedAssetAnnualUse],
+    acquisition: date,
+    service: date,
+    cost: Decimal,
+    years: Collection[int],
+) -> set[int]:
+    """Compare P&L facts and carried book balances for a proposed register revision."""
+
+    def facts(
+        purchase_day: date, use_day: date | None, basis: Decimal, year: int,
+        schedule: Sequence[FixedAssetMonthlyDepreciation], provisional: set[int],
+    ) -> tuple[object, ...]:
+        def carrying_value(cutoff: date) -> tuple[date, Decimal] | None:
+            if purchase_day > cutoff:
+                return None
+            accumulated = sum((row.amount for row in schedule if row.period_end <= cutoff),
+                              Decimal("0"))
+            return purchase_day, basis - accumulated
+
+        opening = date(year - 1, 12, 31) if year > 1 else date.min
+        closing = date(year, 12, 31)
+        # A purchase on the prior closing day can support a documented first
+        # opening. Activation by that cutoff changes the predecessor evidence.
+        has_prior_book = purchase_day < opening or (
+            use_day is not None and purchase_day <= opening and use_day <= opening
+        )
+        return (
+            carrying_value(opening), carrying_value(closing), has_prior_book, year in provisional,
+            tuple((row.period_end, row.business_amount)
+                  for row in schedule if row.period_end.year == year),
+        )
+
+    def schedule(
+        basis: Decimal, use_day: date | None,
+    ) -> tuple[list[FixedAssetMonthlyDepreciation], set[int]]:
+        if use_day is None:
+            return [], set()
+        months = build_monthly_fixed_asset_schedule(
+            basis, asset.residual_value, asset.useful_life_years, use_day, Decimal("100"),
+        )
+        return months, apply_yearly_business_use(
+            months, asset.business_percentage, annuals, asset.use_type,
+        )
+
+    if not years:
+        return set()
+    before_months, before_provisional = schedule(asset.acquisition_cost, asset.in_service_date)
+    after_months, after_provisional = schedule(cost, service)
+    return {
+        year for year in years
+        if facts(asset.acquisition_date, asset.in_service_date, asset.acquisition_cost, year,
+                 before_months, before_provisional)
+        != facts(acquisition, service, cost, year, after_months, after_provisional)
+    }
+
+
+async def _guard_annual_use(
+    session: AsyncSession,
+    asset: FixedAsset,
+    annuals: Sequence[FixedAssetAnnualUse],
+    proposal: _AnnualProjectionInput,
+) -> None:
+    affected: set[int] = set()
+    if asset.acquisition_date.year <= proposal.year:
+        # A same-year input can itself be part of the frozen close evidence.
+        affected.add(proposal.year)
+    if asset.in_service_date is not None:
+        before = build_monthly_fixed_asset_schedule(
+            asset.acquisition_cost, asset.residual_value, asset.useful_life_years,
+            asset.in_service_date, Decimal("100"),
+        )
+        after = [item.model_copy() for item in before]
+        proposed = [item for item in annuals if item.year != proposal.year]
+        before_provisional = apply_yearly_business_use(
+            before, asset.business_percentage, annuals, asset.use_type,
+        )
+        after_provisional = apply_yearly_business_use(
+            after, asset.business_percentage, [*proposed, proposal], asset.use_type,
+        )
+        affected.update(before_provisional ^ after_provisional)
+        affected.update(
+            old.period_end.year
+            for old, new in zip(before, after, strict=True)
+            if old.business_amount != new.business_amount
+        )
+    await guard_years(session, *affected)
 
 
 async def _read(
@@ -165,7 +265,7 @@ async def convert_expense_to_fixed_asset(
     actor_id: uuid.UUID,
 ) -> FixedAssetRead:
     """Revalidate the preview while holding the source purchase row lock."""
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     expense = await _load_expense(session, expense_id, company_id, for_update=True)
     from jai.models.battery import BatteryAsset
 
@@ -173,6 +273,7 @@ async def convert_expense_to_fixed_asset(
         select(BatteryAsset)
         .where(BatteryAsset.acquisition_expense_id == expense_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if linked_battery is not None and request.in_service_date is None:
         request = request.model_copy(update={"in_service_date": linked_battery.in_service_date})
@@ -199,8 +300,6 @@ async def convert_expense_to_fixed_asset(
         request.preview_token, preview.preview_token
     ):
         raise ValueError("Preview is missing, stale, or does not match these terms. Preview again.")
-    if preview.conversion_blocked:
-        raise ValueError(preview.conversion_block_reason or "Conversion affects a prior year.")
     asset = FixedAsset(
         company_id=company_id,
         acquisition_expense_id=expense.id,
@@ -214,6 +313,9 @@ async def convert_expense_to_fixed_asset(
         use_type=request.use_type,
         created_by=actor_id,
     )
+    await _guard_new_asset(session, asset)
+    if preview.conversion_blocked:
+        raise ValueError(preview.conversion_block_reason or "Conversion affects a prior year.")
     session.add(asset)
     await session.flush()
     if request.use_type == "MIXED_USE":
@@ -239,6 +341,7 @@ async def register_fixed_asset_for_new_expense(
     actor_id: uuid.UUID | None,
 ) -> FixedAssetRead:
     """Create a fixed asset for a just-flushed purchase in the caller's transaction."""
+    await begin_write(session, company_id)
     if request.in_service_date is not None and request.in_service_date > date.today():
         raise ValueError("In-service date cannot be in the future.")
     business_percentage = (
@@ -274,6 +377,7 @@ async def register_fixed_asset_for_new_expense(
         use_type=request.use_type,
         created_by=actor_id,
     )
+    await _guard_new_asset(session, asset)
     session.add(asset)
     await session.flush()
     if request.use_type == "MIXED_USE":
@@ -656,9 +760,10 @@ async def put_annual_estimate(
     year: int,
     body: FixedAssetAnnualUseInput,
 ) -> FixedAssetAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     asset = await session.scalar(
         select(FixedAsset).where(FixedAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Fixed asset not found.")
@@ -667,9 +772,22 @@ async def put_annual_estimate(
         select(FixedAssetAnnualUse)
         .where(FixedAssetAnnualUse.asset_id == asset_id, FixedAssetAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is not None and row.actual_business_percentage is not None:
         raise FixedAssetConflict("Confirmed annual use requires an audited correction.")
+    if (
+        row is not None and row.estimated_business_percentage == body.estimated_business_percentage
+        and year in await closed_years(session)
+    ):
+        return _annual_read(row, asset, year)
+    annuals = list(await session.scalars(
+        select(FixedAssetAnnualUse).where(FixedAssetAnnualUse.asset_id == asset.id),
+    ))
+    await _guard_annual_use(
+        session, asset, annuals,
+        _AnnualProjectionInput(year, body.estimated_business_percentage, None),
+    )
     if row is None:
         row = FixedAssetAnnualUse(
             company_id=company_id,
@@ -696,10 +814,11 @@ async def confirm_annual_use(
     year: int,
     body: FixedAssetAnnualConfirmInput,
 ) -> FixedAssetAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     _ensure_actual_period(year)
     asset = await session.scalar(
         select(FixedAsset).where(FixedAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Fixed asset not found.")
@@ -708,6 +827,7 @@ async def confirm_annual_use(
         select(FixedAssetAnnualUse)
         .where(FixedAssetAnnualUse.asset_id == asset_id, FixedAssetAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is not None and row.actual_business_percentage is not None:
         raise FixedAssetConflict("Confirmed actual use requires an audited correction.")
@@ -718,6 +838,7 @@ async def confirm_annual_use(
                 .where(FixedAssetAnnualUse.asset_id == asset_id)
                 .order_by(FixedAssetAnnualUse.year)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).all()
     )
@@ -726,19 +847,23 @@ async def confirm_annual_use(
     )
     if not hmac.compare_digest(body.preview_token, expected_token):
         raise FixedAssetConflict("Confirmation preview is stale or does not match these terms.")
+    previous = next((item for item in reversed(annuals) if item.year < year), None)
+    estimate = (
+        row.estimated_business_percentage if row is not None else
+        (previous.actual_business_percentage if previous.actual_business_percentage is not None
+         else previous.estimated_business_percentage) if previous is not None else
+        asset.business_percentage
+    )
+    await _guard_annual_use(
+        session, asset, annuals,
+        _AnnualProjectionInput(year, estimate, body.actual_business_percentage),
+    )
     if row is None:
-        previous = next((item for item in reversed(annuals) if item.year < year), None)
         row = FixedAssetAnnualUse(
             company_id=company_id,
             asset_id=asset_id,
             year=year,
-            estimated_business_percentage=(
-                previous.actual_business_percentage
-                if previous is not None and previous.actual_business_percentage is not None
-                else previous.estimated_business_percentage
-                if previous is not None
-                else asset.business_percentage
-            ),
+            estimated_business_percentage=estimate,
             version=1,
         )
         session.add(row)
@@ -914,7 +1039,7 @@ async def revise_service_date(
     asset_id: uuid.UUID,
     body: FixedAssetServiceDateRevisionInput,
 ) -> FixedAssetRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     probe = await session.scalar(select(FixedAsset).where(FixedAsset.id == asset_id))
     if probe is None:
         raise LookupError("Fixed asset not found.")
@@ -932,6 +1057,18 @@ async def revise_service_date(
         body.preview_token, preview.preview_token
     ):
         raise FixedAssetConflict("Correction preview is stale or does not match these terms.")
+    annuals = list(await session.scalars(
+        select(FixedAssetAnnualUse).where(FixedAssetAnnualUse.asset_id == asset.id),
+    ))
+    # An asset already held as pending keeps its prior book value when first
+    # used in an open year. Earlier activation adds a depreciation schedule
+    # and can change whether a documented opening has a predecessor.
+    closed = await closed_years(session)
+    affected = fixed_asset_reschedule_years(
+        asset, annuals, asset.acquisition_date, body.in_service_date,
+        asset.acquisition_cost, closed,
+    )
+    require_open(closed, affected)
     before = {
         "in_service_date": None,
         "acquisition_date": asset.acquisition_date.isoformat(),
@@ -1063,10 +1200,11 @@ async def revise_annual_use(
     year: int,
     body: FixedAssetAnnualRevisionInput,
 ) -> FixedAssetAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     _ensure_actual_period(year)
     asset = await session.scalar(
         select(FixedAsset).where(FixedAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Fixed asset not found.")
@@ -1075,6 +1213,7 @@ async def revise_annual_use(
         select(FixedAssetAnnualUse)
         .where(FixedAssetAnnualUse.asset_id == asset_id, FixedAssetAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         raise LookupError("Annual use record not found.")
@@ -1089,6 +1228,7 @@ async def revise_annual_use(
                 .where(FixedAssetAnnualUse.asset_id == asset.id)
                 .order_by(FixedAssetAnnualUse.year)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).all()
     )
@@ -1100,6 +1240,10 @@ async def revise_annual_use(
         _annual_revision_token(company_id, asset, row, annuals, body.business_percentage),
     ):
         raise FixedAssetConflict("Correction preview is stale or does not match these terms.")
+    await _guard_annual_use(
+        session, asset, annuals,
+        _AnnualProjectionInput(year, row.estimated_business_percentage, body.business_percentage),
+    )
     before = {
         "estimated_business_percentage": str(row.estimated_business_percentage),
         "actual_business_percentage": str(row.actual_business_percentage)

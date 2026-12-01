@@ -7,6 +7,7 @@ import BankOwnerMovementFacts from '../../views/bank/BankOwnerMovementFacts.vue'
 import { bankEntryLink, bankImportLink } from './bookYearNavigation'
 import BookYearBankEntryEvidence from './BookYearBankEntryEvidence.vue'
 import BookYearDecision from './BookYearDecision.vue'
+import BookYearExpenseAttachment from './BookYearExpenseAttachment.vue'
 import BookYearTime from './BookYearTime.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 
@@ -57,6 +58,15 @@ function bookLabel(id: string) {
           · <time :datetime="source.recognized_on">{{ source.recognized_on }}</time>
           · {{ source.currency }} <IncomeTaxAmount :amount="source.amount" />
           <small v-if="source.provisional"> · {{ t('incomeTax.sourceEstimate') }}</small>
+        </li>
+      </ul>
+    </details>
+
+    <details v-if="captured.expense_attachments?.length" data-captured-evidence="expense-attachments">
+      <summary>{{ t('bookYear.expenseAttachments') }} ({{ captured.expense_attachments.length }})</summary>
+      <ul>
+        <li v-for="attachment in captured.expense_attachments" :key="attachment.id">
+          <BookYearExpenseAttachment :attachment="attachment" :year="detail.book_year.year" :version="detail.metadata.version" />
         </li>
       </ul>
     </details>
@@ -201,14 +211,22 @@ function bookLabel(id: string) {
     <h2 id="subsequent-evidence-heading" tabindex="-1">{{ t('bookYear.subsequentEvidence') }}</h2>
     <p v-if="!detail.subsequent_evidence.length">{{ t('bookYear.noSubsequentEvidence') }}</p>
     <ul v-else>
-      <li v-for="item in detail.subsequent_evidence" :key="item.id" :data-subsequent-evidence="item.id">
-        <strong>{{ item.reference }}</strong> · {{ t(`bookYear.laterKind.${item.kind}`) }}
-        <div><BookYearTime :value="item.added_at" /> · {{ t('bookYear.actor') }} <code>{{ item.actor_id }}</code></div>
-        <p>{{ item.reason }}</p>
-        <RouterLink v-if="item.import_id" :to="bankImportLink(item.import_id)">{{ t('bookYear.openImport') }}</RouterLink>
-        <span v-if="item.import_revision != null"> · {{ t('bookYear.importRevision', { version: item.import_revision }) }}</span>
-        <RouterLink v-if="item.entry_id" :to="bankEntryLink(item.entry_id)">{{ t('bookYear.openEntry') }}</RouterLink>
-        <span v-if="item.link_revision != null"> · {{ t('bookYear.linkRevision', { version: item.link_revision }) }}</span>
+      <li v-for="item in detail.subsequent_evidence" :key="`${item.kind}-${item.id}`" :data-subsequent-evidence="item.id">
+        <BookYearExpenseAttachment
+          v-if="item.kind === 'expense_attachment'"
+          :attachment="item"
+          :year="detail.book_year.year"
+          :version="detail.metadata.version"
+        />
+        <template v-else>
+          <strong>{{ item.reference }}</strong> · {{ t(`bookYear.laterKind.${item.kind}`) }}
+          <div><BookYearTime :value="item.added_at" /> · {{ t('bookYear.actor') }} <code>{{ item.actor_id }}</code></div>
+          <p>{{ item.reason }}</p>
+          <RouterLink v-if="item.import_id" :to="bankImportLink(item.import_id)">{{ t('bookYear.openImport') }}</RouterLink>
+          <span v-if="item.import_revision != null"> · {{ t('bookYear.importRevision', { version: item.import_revision }) }}</span>
+          <RouterLink v-if="item.entry_id" :to="bankEntryLink(item.entry_id)">{{ t('bookYear.openEntry') }}</RouterLink>
+          <span v-if="item.link_revision != null"> · {{ t('bookYear.linkRevision', { version: item.link_revision }) }}</span>
+        </template>
       </li>
     </ul>
   </section>

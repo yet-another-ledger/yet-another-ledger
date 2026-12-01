@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NDataTable, NDatePicker, NForm, NFormItem, NIcon, NInput, NInputNumber, NModal, NPagination, NSelect, NSpace, NSpin, NSwitch, NTag, useDialog, useMessage, type DataTableColumns } from 'naive-ui'
 import { AddOutline, CreateOutline, TrashOutline } from '@vicons/ionicons5'
 import { ApiError, del, get, http, post, put } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../reports/BookYearClosedAlert.vue'
 import type { components } from '../../api/schema'
 
 type ExpenseCategoryRead = components['schemas']['ExpenseCategoryRead']
@@ -23,6 +25,7 @@ const message = useMessage()
 const dialog = useDialog()
 const loading = ref(false)
 const error = ref<string | null>(null)
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 const categories = ref<ExpenseCategoryRead[]>([])
 const types = ref<MileageTransportTypeRead[]>([])
 const rates = ref<MileageRateRead[]>([])
@@ -58,6 +61,11 @@ const previewPage = computed(() => Math.floor(previewOffset.value / (preview.val
 const previewPages = computed(() => Math.max(1, Math.ceil((preview.value?.total ?? 0) / (preview.value?.limit ?? previewLimit))))
 
 function setError(e: unknown) { error.value = e instanceof ApiError ? e.message : String(e) }
+
+function startWrite() {
+  closedYear.value = null
+  error.value = null
+}
 
 async function load() {
   loading.value = true
@@ -121,7 +129,15 @@ async function saveType() {
 
 function removeType(row: MileageTransportTypeRead) {
   dialog.warning({ title: t('mileage.settings.deleteTypeTitle'), content: row.name, positiveText: t('common.delete'), negativeText: t('common.cancel'), onPositiveClick: async () => {
-    try { await del(`/api/v1/mileage-transport-types/${row.id}`); await load(); message.success(t('mileage.settings.typeDeleted')) } catch (e: unknown) { setError(e) }
+    startWrite()
+    try {
+      await del(`/api/v1/mileage-transport-types/${row.id}`)
+      await load()
+      message.success(t('mileage.settings.typeDeleted'))
+    } catch (e: unknown) {
+      closedYear.value = readClosedBookYearConflict(e)
+      if (!closedYear.value) setError(e)
+    }
   } })
 }
 
@@ -148,7 +164,15 @@ async function saveRate() {
 
 function removeRate(row: MileageRateRead) {
   dialog.warning({ title: t('mileage.settings.deleteRateTitle'), content: row.effective_from, positiveText: t('common.delete'), negativeText: t('common.cancel'), onPositiveClick: async () => {
-    try { await del(`/api/v1/mileage-rates/${row.id}`); await load(); message.success(t('mileage.settings.rateDeleted')) } catch (e: unknown) { setError(e) }
+    startWrite()
+    try {
+      await del(`/api/v1/mileage-rates/${row.id}`)
+      await load()
+      message.success(t('mileage.settings.rateDeleted'))
+    } catch (e: unknown) {
+      closedYear.value = readClosedBookYearConflict(e)
+      if (!closedYear.value) setError(e)
+    }
   } })
 }
 
@@ -160,6 +184,7 @@ async function loadPreview(offset = 0) {
   previewAbortController = controller
   previewLoading.value = true
   error.value = null
+  closedYear.value = null
   try {
     const result = await http<MileageRecalculationPreviewRead>(`/api/v1/mileage-expenses/rate-recalculation/preview?limit=${previewLimit}&offset=${offset}`, { method: 'POST', body: JSON.stringify({}), signal: controller.signal })
     if (requestSequence !== previewRequestSequence) return
@@ -173,19 +198,24 @@ async function loadPreview(offset = 0) {
 }
 
 function confirmApply() {
-  if (!preview.value) return
-  dialog.warning({ title: t('mileage.settings.applyTitle'), content: t('mileage.settings.applyWarning', { count: preview.value.affected_count }), positiveText: t('mileage.settings.apply'), negativeText: t('common.cancel'), onPositiveClick: async () => {
+  const reviewed = preview.value
+  if (!reviewed) return
+  dialog.warning({ title: t('mileage.settings.applyTitle'), content: t('mileage.settings.applyWarning', { count: reviewed.affected_count }), positiveText: t('mileage.settings.apply'), negativeText: t('common.cancel'), onPositiveClick: async () => {
     ++previewRequestSequence
     previewAbortController?.abort()
     applying.value = true
+    previewLoading.value = false
+    startWrite()
     let refreshPreview = false
     try {
-      const result = await post<MileageRecalculationApplyRead>('/api/v1/mileage-expenses/rate-recalculation/apply', { preview_token: preview.value!.preview_token })
+      const result = await post<MileageRecalculationApplyRead>('/api/v1/mileage-expenses/rate-recalculation/apply', { preview_token: reviewed.preview_token })
       message.success(t('mileage.settings.applied', { count: result.affected_count }))
       preview.value = null
       previewOffset.value = 0
       refreshPreview = true
     } catch (e: unknown) {
+      closedYear.value = readClosedBookYearConflict(e)
+      if (closedYear.value) return
       if (e instanceof ApiError && e.status === 409) {
         preview.value = null
         previewOffset.value = 0
@@ -218,6 +248,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="mileage-settings">
     <h3>{{ t('mileage.settings.title') }}</h3>
+    <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" style="margin-bottom: 12px" />
     <n-alert v-if="error" type="error" closable @close="error = null" style="margin-bottom: 12px">{{ error }}</n-alert>
     <n-alert v-if="!defaults && !loading" type="warning" style="margin-bottom: 12px">{{ t('mileage.settings.defaultsUnavailable') }}</n-alert>
     <n-spin :show="loading">

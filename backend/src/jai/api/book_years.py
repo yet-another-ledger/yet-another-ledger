@@ -4,19 +4,23 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.api.reports import IncomeTaxVersion, IncomeTaxYear, _income_tax_actor
 from jai.db import get_session
 from jai.schemas.book_year import (
+    BookCloseAttachmentError,
+    BookCloseAttachmentErrorDetail,
     BookCloseVersionDetail,
     BookCloseVersionError,
     BookCloseVersionErrorDetail,
     BookCloseVersionHistory,
     BookYearPreview,
 )
+from jai.services.pdf import build_content_disposition
 from jai.services.reporting import book_close
+from jai.services.storage import MIME_TO_EXT, get_storage
 
 router = APIRouter(prefix="/api/v1/book-years", tags=["book-years"])
 Actor = Annotated[tuple[UUID, UUID], Depends(_income_tax_actor)]
@@ -58,3 +62,40 @@ async def get_book_close_version(
             code="book_close_version_not_found", year=year, version=version,
         )
         raise HTTPException(404, detail=detail.model_dump(mode="json")) from exc
+
+
+@router.get(
+    "/{year}/versions/{version}/attachments/{attachment_id}/content",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                mime: {"schema": {"type": "string", "format": "binary"}} for mime in MIME_TO_EXT
+            },
+        },
+        404: {"model": BookCloseAttachmentError},
+    },
+)
+async def download_book_close_attachment(
+    year: IncomeTaxYear, version: IncomeTaxVersion, attachment_id: UUID,
+    actor: Actor, session: Session,
+) -> Response:
+    """Download the original expense attachment retained by this exact close version."""
+    try:
+        content, mime_type, filename = await book_close.read_version_attachment(
+            session, actor[0], year, version, attachment_id, get_storage(),
+        )
+    except (LookupError, FileNotFoundError) as exc:
+        detail = BookCloseAttachmentErrorDetail(
+            code="book_close_attachment_not_found", year=year, version=version,
+            attachment_id=attachment_id,
+        )
+        raise HTTPException(404, detail=detail.model_dump(mode="json")) from exc
+    return Response(
+        content=content, media_type=mime_type,
+        headers={
+            "Content-Disposition": build_content_disposition(filename),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

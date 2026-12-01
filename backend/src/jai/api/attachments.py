@@ -31,7 +31,12 @@ from jai.auth.deps import current_mfa_user
 from jai.config import get_settings
 from jai.db import get_session
 from jai.models.user import User
-from jai.schemas.expense import ExpenseAttachmentListResponse, ExpenseAttachmentRead
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
+from jai.schemas.expense import (
+    ExpenseAttachmentListResponse,
+    ExpenseAttachmentRead,
+    ExpenseWriteConflictRead,
+)
 from jai.services.expense import (
     ExpenseConflict,
     add_attachment,
@@ -202,7 +207,10 @@ async def get_attachment_content_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.delete("/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ExpenseWriteConflictRead | ClosedBookYearConflictResponse}},
+)
 async def delete_attachment_endpoint(
     attachment_id: uuid.UUID,
     user: User = Depends(current_mfa_user),

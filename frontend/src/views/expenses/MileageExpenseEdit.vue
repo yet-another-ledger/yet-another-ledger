@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NForm, NFormItem, NIcon, NInput, NInputNumber, NSelect, NSpace, NSpin, NText, useMessage } from 'naive-ui'
 import { ArrowBackOutline } from '@vicons/ionicons5'
 import { ApiError, get } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { localDateStr } from '../../utils/date'
 import { useMileageStore, type MileageCalculationRead } from '../../stores/mileage'
 import type { components } from '../../api/schema'
@@ -25,6 +27,7 @@ const loading = ref(false)
 const saving = ref(false)
 const loadError = ref<string | null>(null)
 const saveError = ref<string | null>(null)
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 const calculationError = ref<string | null>(null)
 const types = ref<MileageTransportTypeRead[]>([])
 const tripDate = ref(localDateStr(new Date()))
@@ -148,6 +151,7 @@ watch([tripDate, transportTypeId, oneWayDistanceKm, roundTrip], () => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => { if (calculateTimer) clearTimeout(calculateTimer); cancelCalculation() })
 async function save() {
+  closedYear.value = null
   if (historicalTypeNeedsReplacement.value) { saveError.value = t('mileage.historicalTypeReplacement', { type: historicalTypeName.value ?? t('mileage.inactiveHistorical') }); return }
   if (!currentCalculationInput()) { saveError.value = t('mileage.validationError'); return }
   if (!canSave.value) { saveError.value = t('mileage.previewRequired'); return }
@@ -159,7 +163,10 @@ async function save() {
     else await store.createMileage(body)
     message.success(t('mileage.saveSuccess'))
     await router.push({ path: '/expenses', query: { tab: 'mileage' } })
-  } catch (e: unknown) { saveError.value = errorMessage(e) } finally { saving.value = false }
+  } catch (e: unknown) {
+    closedYear.value = readClosedBookYearConflict(e)
+    if (!closedYear.value) saveError.value = errorMessage(e)
+  } finally { saving.value = false }
 }
 </script>
 
@@ -169,6 +176,7 @@ async function save() {
     <n-spin :show="loading">
       <n-alert v-if="loadError" type="error" closable style="margin-bottom: 16px" @close="loadError = null">{{ loadError }}</n-alert>
       <n-alert v-if="calculationError" type="error" closable style="margin-bottom: 16px" @close="calculationError = null">{{ calculationError }}</n-alert>
+      <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" style="margin-bottom: 16px" />
       <n-alert v-if="saveError" type="error" closable style="margin-bottom: 16px" @close="saveError = null">{{ saveError }}</n-alert>
       <n-alert v-if="historicalTypeNeedsReplacement" type="warning" style="margin-bottom: 16px">{{ t('mileage.historicalTypeReplacement', { type: historicalTypeName ?? t('mileage.inactiveHistorical') }) }}</n-alert>
       <div class="edit-layout">

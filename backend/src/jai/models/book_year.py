@@ -7,9 +7,11 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Numeric,
     String,
     Text,
@@ -206,3 +208,35 @@ class BookCloseEvidenceRecord(Base):
     import_revision: Mapped[int | None]
     entry_id: Mapped[UUID | None]
     link_revision: Mapped[int | None]
+
+
+class BookCloseExpenseAttachmentRecord(Base):
+    """Keep the original file reachable even after its live receipt or expense is deleted."""
+
+    __tablename__ = "book_close_expense_attachment"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            _REVISION_KEY,
+            [f"book_close_version.{column}" for column in _REVISION_KEY],
+            name="fk_book_close_expense_attachment_version", ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "captured_at_close OR (actor_id IS NOT NULL AND receipt_inbox_id IS NULL)",
+            name="ck_book_close_expense_attachment_supplement",
+        ),
+        Index("ix_book_close_expense_attachment_storage", "company_id", "storage_key"),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    book_year_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    attachment_id: Mapped[UUID] = mapped_column(primary_key=True)
+    captured_at_close: Mapped[bool]
+    expense_id: Mapped[UUID]
+    receipt_inbox_id: Mapped[UUID | None]
+    storage_key: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int]
+    actor_id: Mapped[UUID | None]
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -40,7 +40,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.db import set_rls_company
 from jai.models._enums import ExpenseKind, PaidBy, PlCostBasis, VatTreatmentEffect, VatTreatmentSide
-from jai.models.battery import BatteryAsset
+from jai.models.battery import BatteryAnnualUse, BatteryAsset
+from jai.models.book_year import BookCloseVersionRecord, BookYear
 from jai.models.company import Company
 from jai.models.dictionary import ExpenseCategory
 from jai.models.expense import Expense, ExpenseSubmission
@@ -61,8 +62,19 @@ from jai.schemas.expense import (
     ExpenseRead,
     ExpenseUpdateInput,
 )
+from jai.services.book_guard import (
+    begin_write,
+    closed_years,
+    current_time,
+    guard_years,
+    require_open,
+)
 from jai.services.mileage import _lock_mileage_company
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.book_close_expense import (
+    append_expense_attachment,
+    unarchived_attachment_keys,
+)
 from jai.services.storage import (
     MIME_TO_EXT,
     Storage,
@@ -194,6 +206,57 @@ def compute_annual_pl_cost(
         return Decimal("0.00")
     amount = cost_basis * business_percentage / Decimal("100") / Decimal(depreciation_years)
     return quantize_to_minor_unit(amount)
+
+
+def expense_pl_years(expense: Expense) -> range:
+    """Calendar years with a recognized legacy expense anniversary."""
+    year = expense.expense_date.year
+    duration = int(expense.depreciation_years) if expense.include_in_pl else 0
+    return range(year, min(year + duration, date.max.year + 1))
+
+
+def expense_pl_slice(expense: Expense) -> Decimal:
+    """Apply the persisted cost basis and report rounding at each anniversary."""
+    net = Decimal(str(expense.base_net_amount))
+    if ExpenseKind(expense.kind) != ExpenseKind.MILEAGE:
+        net = compute_pl_cost_basis(
+            net,
+            Decimal(str(expense.base_vat_amount)),
+            VatTreatmentEffect(expense.vat_treatment_effect),
+            expense.deductible,
+            PlCostBasis(expense.pl_cost_basis),
+            expense.vat_treatment_code,
+            Decimal(str(expense.base_gross_amount)),
+        )
+    return compute_annual_pl_cost(
+        net, Decimal(str(expense.business_percentage)), int(expense.depreciation_years),
+        expense.include_in_pl,
+    )
+
+
+def _expense_book_facts(
+    expense: Expense, *, fixed_asset_registered: bool,
+) -> dict[int, tuple[object, ...]]:
+    if expense.is_draft:
+        return {}
+    source_year = expense.expense_date.year
+    category = (expense.category_id, expense.category_name)
+    currency = (expense.currency, expense.exchange_rate)
+    facts: dict[int, tuple[object, ...]] = {}
+    if not fixed_asset_registered and expense.include_in_pl:
+        annual = expense_pl_slice(expense)
+        anniversary = (expense.expense_date.month, expense.expense_date.day)
+        facts.update(
+            (year, (annual, anniversary, category, currency)) for year in expense_pl_years(expense)
+        )
+    facts[source_year] = (
+        facts.get(source_year), expense.expense_date, category, currency, expense.paid_by,
+        expense.vat_treatment_id, expense.vat_treatment_code, expense.vat_treatment_effect,
+        expense.vat_rate_id, expense.vat_rate_percent, expense.base_net_amount,
+        expense.base_vat_amount, expense.base_gross_amount, expense.deductible,
+        expense.business_percentage,
+    )
+    return facts
 
 
 def resolve_deductible(
@@ -390,7 +453,8 @@ async def _apply_body(
     body: ExpenseBaseInput,
     company_id: uuid.UUID,
     *,
-    preserve_tax_snapshot: bool = False,
+    preserve_treatment_snapshot: bool = False,
+    preserve_rate_snapshot: bool = False,
 ) -> None:
     """Apply ExpenseInput fields to an Expense ORM object.
 
@@ -406,12 +470,12 @@ async def _apply_body(
     # -- Validate + snapshot VAT treatment (D7, PURCHASE guard) ---------------
     treatment = (
         None
-        if preserve_tax_snapshot
+        if preserve_treatment_snapshot
         else await _load_vat_treatment(session, body.vat_treatment_id, company_id)
     )
 
     # -- Validate + snapshot VAT rate (D7) ------------------------------------
-    if preserve_tax_snapshot:
+    if preserve_rate_snapshot:
         rate = None
     else:
         rate = await _load_vat_rate(session, body.vat_rate_id, company_id)
@@ -559,7 +623,7 @@ async def _create_expense_idempotent(
 ) -> ExpenseRead:
     from jai.models.fixed_asset import FixedAsset
 
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     submission_id = body.client_submission_id
     assert submission_id is not None
     payload_hash = _submission_hash(body)
@@ -618,11 +682,21 @@ async def create_expense_record(
     Callers that coordinate the Expense with other rows can use this primitive
     to keep the entire operation inside their transaction.
     """
+    await begin_write(session, company_id)
     exp = Expense()
     exp.kind = ExpenseKind.PURCHASE
     exp.is_draft = False
     exp.creator_id = creator_id
     await _apply_body(session, exp, body, company_id)
+    fixed_asset = getattr(body, "fixed_asset", None)
+    if fixed_asset is None:
+        await guard_years(
+            session, body.expense_date.year, *expense_pl_years(exp),
+            new_history_year=body.expense_date.year,
+        )
+    else:
+        closed = await closed_years(session)
+        require_open(closed, {year for year in closed if year >= body.expense_date.year})
     session.add(exp)
     await session.flush()
     return exp
@@ -673,6 +747,7 @@ async def update_expense(
     PUT (step-1 contract).  Already-confirmed expenses remain ``is_draft=False``.
     ``ExpenseInput`` never carries ``is_draft`` (red-line 1; it is derived here).
     """
+    await begin_write(session, company_id)
     exp = await _load_expense(session, expense_id, company_id, for_update=True)
     battery_registered = await _registered_battery_expense(session, exp, company_id)
     from jai.models.fixed_asset import FixedAsset
@@ -741,8 +816,26 @@ async def update_expense(
         raise MileageExpenseUpdateError(
             "Mileage expenses can only be updated through the mileage expense endpoint."
         )
-    # PUT always confirms the draft (step-1 contract: PUT sets is_draft → False).
-    exp.is_draft = False
+    before = _expense_book_facts(exp, fixed_asset_registered=fixed_asset_registered)
+    original_date = exp.expense_date
+    closed = await closed_years(session)
+    preserve_saved_facts = bool(before.keys() & closed.keys())
+    reference_affected: set[int] = set()
+    if before and not fixed_asset_registered and body.reference != exp.reference:
+        reference_years = closed.keys() & set(expense_pl_years(exp))
+        if reference_years:
+            from jai.services.reporting.income_tax import expense_reference_affected_years
+
+            reference_affected = await expense_reference_affected_years(
+                session, company_id, exp.id, exp.reference, body.reference, reference_years,
+            )
+    if preserve_saved_facts and not fixed_asset_registered:
+        if body.category_id == exp.category_id:
+            frozen_fields["category_name"] = exp.category_name
+            if body.deductible is None:
+                frozen_fields["deductible"] = exp.deductible
+        if body.expense_date == original_date:
+            frozen_fields.update(currency=exp.currency, exchange_rate=exp.exchange_rate)
     fixed_asset_frozen: dict[str, object] = {}
     if fixed_asset_registered:
         fixed_names = (
@@ -769,14 +862,44 @@ async def update_expense(
             "pl_cost_basis",
         )
         fixed_asset_frozen = {name: getattr(exp, name) for name in fixed_names}
-    await _apply_body(session, exp, body, company_id, preserve_tax_snapshot=battery_registered)
-    if battery_registered:
+    if preserve_saved_facts and fixed_asset_registered and body.category_id == exp.category_id:
+        fixed_asset_frozen["category_name"] = exp.category_name
+    try:
+        await _apply_body(
+            session, exp, body, company_id,
+            preserve_treatment_snapshot=(
+                battery_registered or fixed_asset_registered
+                or (preserve_saved_facts and body.vat_treatment_id == exp.vat_treatment_id)
+            ),
+            preserve_rate_snapshot=(
+                battery_registered or fixed_asset_registered
+                or (preserve_saved_facts and body.vat_rate_id == exp.vat_rate_id)
+            ),
+        )
+        # PUT also confirms a recurring draft.
+        exp.is_draft = False
         for name, value in frozen_fields.items():
             setattr(exp, name, value)
-        exp.include_in_pl = False
-    for name, value in fixed_asset_frozen.items():
-        setattr(exp, name, value)
-    await session.commit()
+        if battery_registered:
+            exp.include_in_pl = False
+        for name, value in fixed_asset_frozen.items():
+            setattr(exp, name, value)
+        after = _expense_book_facts(exp, fixed_asset_registered=fixed_asset_registered)
+        with session.no_autoflush:
+            await guard_years(
+                session,
+                *(year for year in before.keys() | after.keys()
+                  if before.get(year) != after.get(year)),
+                *reference_affected,
+                new_history_year=(
+                    exp.expense_date.year
+                    if not before or exp.expense_date < original_date else None
+                ),
+            )
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
     await session.refresh(exp)
     count = await _count_attachments(session, expense_id)
     await set_rls_company(session, company_id)
@@ -803,6 +926,8 @@ async def delete_expense(
     # cannot race a rate-recalculation transaction.
     await _lock_mileage_company(session, company_id)
     exp = await _load_expense(session, expense_id, company_id, for_update=True)
+    if not exp.is_draft:
+        await guard_years(session, exp.expense_date.year, *expense_pl_years(exp))
     if await _registered_battery_expense(session, exp, company_id):
         raise ExpenseConflict("Registered battery acquisition cannot be deleted.")
     from jai.models.fixed_asset import FixedAsset
@@ -816,7 +941,7 @@ async def delete_expense(
     if fixed_asset_registered:
         raise ExpenseConflict("Fixed asset acquisition cannot be deleted.")
 
-    # Snapshot keys before the DB cascade removes attachment metadata.
+    # Snapshot unarchived keys before the DB cascade removes live metadata.
     keys: list[str] = []
     if storage is not None:
         att_stmt = select(ExpenseAttachment.storage_key).where(
@@ -824,7 +949,7 @@ async def delete_expense(
             ExpenseAttachment.company_id == company_id,
         )
         att_result = await session.execute(att_stmt)
-        keys = list(att_result.scalars().all())
+        keys = await unarchived_attachment_keys(session, list(att_result.scalars()))
 
     await session.delete(exp)
     await session.commit()
@@ -1208,8 +1333,9 @@ async def add_attachment(
     ReceiptValidationError
         If the file fails MIME / size / magic-byte validation.
     """
-    # Guard: expense must belong to this company
-    _ = await _load_expense(session, expense_id, company_id)
+    # Order an evidence append with close and expense deletion.
+    await begin_write(session, company_id)
+    expense = await _load_expense(session, expense_id, company_id)
 
     # Strip MIME type parameters (e.g. "image/png; charset=binary" → "image/png")
     clean_mime = mime_type.split(";")[0].strip().lower()
@@ -1221,26 +1347,27 @@ async def add_attachment(
     attachment_id = uuid.uuid4()
     ext = MIME_TO_EXT[clean_mime]
     relative_key = f"{company_id}/{expense_id}/{attachment_id}.{ext}"
-    namespace = "receipts"
-
-    # Persist to disk first; if this fails the metadata row is not created
-    storage_key = storage.save(namespace, relative_key, content, clean_mime)
-
-    # Persist metadata row
-    att = ExpenseAttachment()
-    att.id = attachment_id
-    att.company_id = company_id
-    att.expense_id = expense_id
-    att.storage_key = storage_key
-    att.filename = filename
-    att.mime_type = clean_mime
-    att.byte_size = len(content)
-    att.creator_id = creator_id
-
-    session.add(att)
-    await session.commit()
-    await session.refresh(att)
-    return _attachment_to_read(att)
+    storage_key = f"receipts/{relative_key}"
+    try:
+        storage_key = storage.save("receipts", relative_key, content, clean_mime)
+        att = ExpenseAttachment(
+            id=attachment_id, company_id=company_id, expense_id=expense_id,
+            storage_key=storage_key, filename=filename, mime_type=clean_mime,
+            byte_size=len(content), creator_id=creator_id, created_at=current_time(),
+        )
+        session.add(att)
+        if not expense.is_draft:
+            await append_expense_attachment(session, att)
+        result = _attachment_to_read(att)
+        await session.commit()
+        return result
+    except BaseException:
+        await session.rollback()
+        try:
+            storage.delete(storage_key)
+        except Exception:
+            logger.exception("Failed to clean up uncommitted attachment %s", attachment_id)
+        raise
 
 
 async def list_attachments(
@@ -1301,42 +1428,61 @@ async def delete_attachment(
     company_id: uuid.UUID,
     storage: Storage,
 ) -> None:
-    """Delete an attachment: disk file first, then DB row.
-
-    Disk deletion failures are logged but do NOT abort the DB transaction
-    (orphan files can be cleaned up later; DB consistency takes priority).
-
-    Raises
-    ------
-    LookupError
-        If the attachment does not exist or belongs to a different company.
-    """
-    await set_rls_company(session, company_id)
+    """Protect closed expense evidence and commit before cleaning up its file."""
+    await begin_write(session, company_id)
     att = await _load_attachment(session, attachment_id, company_id)
-    if isinstance(att.receipt_inbox_id, uuid.UUID):
+    if att.expense_id is None:
         raise LookupError("Pending inbox attachments can only be removed through the inbox.")
-    if att.expense_id is not None:
-        from jai.models.fixed_asset import FixedAsset
+    exp = await _load_expense(session, att.expense_id, company_id, for_update=True)
+    from jai.models.fixed_asset import FixedAsset
 
-        # Serialize against conversion's purchase row lock before touching bytes.
-        await _load_expense(session, att.expense_id, company_id, for_update=True)
-        registered = await session.scalar(
-            select(FixedAsset.id).where(FixedAsset.acquisition_expense_id == att.expense_id)
-        )
-        if registered is not None:
-            raise ExpenseConflict("Fixed asset acquisition receipts must be retained.")
-    key = att.storage_key
-
-    # Delete disk file (best-effort; failures logged but not raised)
-    try:
-        storage.delete(key)
-    except Exception:
-        logger.exception(
-            "delete_attachment: failed to delete disk file for key %r "
-            "(attachment_id=%s); continuing with DB delete",
-            key,
-            attachment_id,
-        )
+    registered = await session.scalar(
+        select(FixedAsset.id).where(FixedAsset.acquisition_expense_id == exp.id)
+    )
+    if not exp.is_draft:
+        affected = {exp.expense_date.year}
+        affected.update(await session.scalars(
+            select(BatteryAnnualUse.year)
+            .join(BatteryAsset, (BatteryAsset.company_id == BatteryAnnualUse.company_id)
+                  & (BatteryAsset.id == BatteryAnnualUse.asset_id))
+            .where(
+                BatteryAsset.acquisition_expense_id == exp.id,
+                BatteryAnnualUse.confirmed.is_(True),
+                BatteryAnnualUse.calculation_base.is_not(None),
+                BatteryAnnualUse.calculation_vat.is_not(None),
+                BatteryAnnualUse.asset_version_used == BatteryAsset.version,
+            ),
+        ))
+        if registered is None:
+            affected.update(expense_pl_years(exp))
+        else:
+            # The register's acquisition and carryforward can be evidence in a
+            # later close even when the acquisition year itself has no close.
+            close = BookCloseVersionRecord
+            affected.update(await session.scalars(
+                select(BookYear.year)
+                .join(close, (close.company_id == BookYear.company_id)
+                      & (close.book_year_id == BookYear.id)
+                      & (close.version == BookYear.active_close_version))
+                .where(close.payload["at_close_evidence"]["fixed_assets"].contains([
+                    {"acquisition_expense_id": str(exp.id)},
+                ])),
+            ))
+        await guard_years(session, *affected)
+    if registered is not None:
+        raise ExpenseConflict("Fixed asset acquisition receipts must be retained.")
+    keys = await unarchived_attachment_keys(session, [att.storage_key])
 
     await session.delete(att)
     await session.commit()
+
+    for key in keys:
+        try:
+            storage.delete(key)
+        except Exception:
+            logger.exception(
+                "delete_attachment: failed to delete disk file for key %r "
+                "(attachment_id=%s); DB delete already committed",
+                key,
+                attachment_id,
+            )

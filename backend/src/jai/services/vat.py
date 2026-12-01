@@ -45,6 +45,7 @@ from jai.schemas.vat import (
     VatTreatmentRead,
     VatTreatmentWrite,
 )
+from jai.services.book_guard import begin_write
 
 # ---------------------------------------------------------------------------
 # Seed data
@@ -233,6 +234,7 @@ async def create_vat_rate(
     data: VatRateWrite,
     company_id: uuid.UUID,
 ) -> VatRateRead:
+    await begin_write(session, company_id)
     await _check_rate_unique(session, company_id, data.label)
     rate = VatRate(
         company_id=company_id,
@@ -257,6 +259,7 @@ async def update_vat_rate(
     rate: VatRate,
     data: VatRateWrite,
 ) -> VatRateRead:
+    await begin_write(session, rate.company_id)
     await _check_rate_unique(session, rate.company_id, data.label, exclude_id=rate.id)
     rate.label = data.label
     rate.percent = data.percent
@@ -273,6 +276,7 @@ async def update_vat_rate(
 
 
 async def delete_vat_rate(session: AsyncSession, rate: VatRate) -> None:
+    await begin_write(session, rate.company_id)
     await session.delete(rate)
     await session.flush()
 
@@ -353,6 +357,7 @@ async def create_vat_treatment(
     data: VatTreatmentWrite,
     company_id: uuid.UUID,
 ) -> VatTreatmentRead:
+    await begin_write(session, company_id)
     await _check_treatment_unique(session, company_id, data.code)
     treatment = VatTreatment(
         company_id=company_id,
@@ -381,6 +386,7 @@ async def update_vat_treatment(
     treatment: VatTreatment,
     data: VatTreatmentWrite,
 ) -> VatTreatmentRead:
+    await begin_write(session, treatment.company_id)
     await _check_treatment_unique(
         session, treatment.company_id, data.code, exclude_id=treatment.id
     )
@@ -403,6 +409,7 @@ async def update_vat_treatment(
 
 
 async def delete_vat_treatment(session: AsyncSession, treatment: VatTreatment) -> None:
+    await begin_write(session, treatment.company_id)
     await session.delete(treatment)
     await session.flush()
 

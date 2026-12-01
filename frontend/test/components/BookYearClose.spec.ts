@@ -365,6 +365,76 @@ describe('read-only annual book history', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('downloads the retained expense original from its own evidence section and book version', async () => {
+    const inboxId = '10000000-0000-4000-8000-000000000034'
+    const original: S['BookCloseExpenseAttachment'] = {
+      id: '10000000-0000-4000-8000-000000000035',
+      expense_id: expense.document_id, filename: '收据.png', mime_type: 'image/png', byte_size: 12,
+      actor_id: null, added_at: '2026-12-30T15:00:00+01:00',
+      source: 'receipt_inbox', receipt_inbox_id: inboxId,
+    }
+    const supplemental: S['BookCloseSubsequentExpenseAttachment'] = {
+      ...original,
+      id: '10000000-0000-4000-8000-000000000036', kind: 'expense_attachment',
+      actor_id: savedVersion.metadata.actor_id, added_at: '2027-01-03T13:00:00+01:00',
+      source: 'expense_upload', receipt_inbox_id: null, filename: 'Later receipt.png',
+    }
+    respond(`${api}/versions/1`, {
+      ...savedVersion,
+      at_close_evidence: { ...savedVersion.at_close_evidence, expense_attachments: [original] },
+      subsequent_evidence: [...savedVersion.subsequent_evidence, supplemental],
+    } satisfies S['BookCloseVersionDetail'])
+    const { view, router, i18n } = await open(`${versions}/1`)
+    const captured = view.get('[data-captured-evidence="expense-attachments"]')
+    const later = view.get(`[data-subsequent-evidence="${supplemental.id}"]`)
+    expect(captured.get('summary').text()).toBe('Expense attachments (1)')
+    expect(captured.text()).toContain(`Receipt inbox ${inboxId}`)
+    expect(captured.text()).toContain('image/png · 12 bytes')
+    expect(later.text()).toContain('Uploaded to expense')
+    expect(later.text()).toContain(supplemental.actor_id)
+    const button = captured.get(`[data-close-attachment="${original.id}"]`)
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:book-receipt')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      expect(this.download).toBe(original.filename)
+    })
+    try {
+      fetchMock.mockImplementationOnce(async (input, init) => {
+        expect(input).toBe(`${api}/versions/1/attachments/${original.id}/content`)
+        expect(init?.credentials).toBe('include')
+        return new Response('original', { headers: {
+          'Content-Type': 'image/png',
+          'Content-Disposition': "attachment; filename*=UTF-8''%E6%94%B6%E6%8D%AE.png",
+        } })
+      })
+      await button.trigger('click')
+      await flushPromises()
+      expect(createUrl).toHaveBeenCalledOnce()
+      expect(click).toHaveBeenCalledOnce()
+      expect(revokeUrl).toHaveBeenCalledWith('blob:book-receipt')
+    } finally {
+      createUrl.mockRestore()
+      revokeUrl.mockRestore()
+      click.mockRestore()
+    }
+    respond(`${api}/versions/1/attachments/${supplemental.id}/content`, {}, 404)
+    await later.get(`[data-close-attachment="${supplemental.id}"]`).trigger('click')
+    await flushPromises()
+    expect(later.get('[role="alert"]').text()).toBe('Could not download the original expense attachment.')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(button.text()).toBe('下载 收据.png')
+    expect(later.get('[role="alert"]').text()).toBe('无法下载费用原件。')
+
+    respond(`${api}/versions/2`, newerVersion)
+    await router.push(`${versions}/2`)
+    await flushPromises()
+    expect(view.find('[data-captured-evidence="expense-attachments"]').exists()).toBe(false)
+    expect(view.get('[aria-labelledby="subsequent-evidence-heading"]').text()).toContain('此版本关账后尚未追加证据。')
+  })
+
   it('shows captured fixed-asset inputs and versions with links to the register year and source purchase', async () => {
     respond(`${api}/versions/1`, savedVersion)
     const { view, i18n } = await open(`${versions}/1`)

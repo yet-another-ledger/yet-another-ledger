@@ -52,7 +52,8 @@ from jai.schemas.battery import (
     BatteryExpenseFinancialSnapshot,
     BatteryFixedAssetPnlPreviewItem,
 )
-from jai.services.expense import _load_expense, compute_expense_amounts
+from jai.services.book_guard import begin_write, closed_years, guard_years
+from jai.services.expense import _load_expense, compute_expense_amounts, expense_pl_years
 from jai.services.money import quantize_to_minor_unit
 from jai.services.storage import MIME_TO_EXT, Storage, validate_receipt
 
@@ -233,7 +234,7 @@ async def _asset_revision_rows(
         .order_by(BatteryAnnualUse.year)
     )
     if lock:
-        annual_stmt = annual_stmt.with_for_update()
+        annual_stmt = annual_stmt.with_for_update().execution_options(populate_existing=True)
     annuals = list((await session.scalars(annual_stmt)).all())
     return asset, expense, annuals
 
@@ -414,7 +415,7 @@ async def _prepare_asset_revision(
 
     fixed_stmt = select(FixedAsset).where(FixedAsset.acquisition_expense_id == expense.id)
     if lock:
-        fixed_stmt = fixed_stmt.with_for_update()
+        fixed_stmt = fixed_stmt.with_for_update().execution_options(populate_existing=True)
     fixed_asset = await session.scalar(fixed_stmt)
     fixed_asset_previews: list[BatteryFixedAssetPnlPreviewItem] = []
     fixed_asset_monthly_previews: list[BatteryFixedAssetPnlPreviewItem] = []
@@ -444,6 +445,7 @@ async def _prepare_asset_revision(
                     .where(FixedAssetAnnualUse.asset_id == fixed_asset.id)
                     .order_by(FixedAssetAnnualUse.year)
                     .with_for_update()
+                    .execution_options(populate_existing=True)
                     if lock
                     else select(FixedAssetAnnualUse)
                     .where(FixedAssetAnnualUse.asset_id == fixed_asset.id)
@@ -651,7 +653,7 @@ async def revise_asset(
     asset_id: uuid.UUID,
     body: BatteryAssetRevisionInput,
 ) -> BatteryAssetRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     prepared = await _prepare_asset_revision(session, company_id, asset_id, body, lock=True)
     (
         asset,
@@ -678,6 +680,16 @@ async def revise_asset(
         raise BatteryConflict("BATTERY_PREVIEW_STALE", asset.version)
     if sorted(set(body.acknowledge_affected_periods)) != periods:
         raise BatteryConflict("BATTERY_REVISION_PERIOD_ACK_REQUIRED", asset.version)
+    old_years, new_years = set(before.applicable_years), set(after.applicable_years)
+    affected = (old_years ^ new_years) | {row.year for row in annuals}
+    if before.in_service_date != after.in_service_date:
+        affected.update((before.in_service_date.year, after.in_service_date.year))
+    if (before.net_basis, before.purchase_vat_rate_percent) != (
+        after.net_basis, after.purchase_vat_rate_percent,
+    ):
+        affected.update(old_years | new_years)
+    if expense_before != expense_after:
+        affected.update((expense_before.expense_date.year, expense_after.expense_date.year))
 
     affected_annuals_before = [_annual_snapshot(row) for row in annuals]
     after_snapshot = _snapshot(after)
@@ -722,22 +734,19 @@ async def revise_asset(
         },
         after_snapshot=after_snapshot,
     )
-    session.add(revision)
-    await session.flush()
-    await session.execute(
-        select(func.set_config("jai.battery_asset_revision_id", str(revision.id), True))
-    )
     # A shared purchase can be represented by both registers. Move the fixed
     # asset leg under the same locked Expense → battery → fixed-asset transaction.
-    from jai.models.fixed_asset import FixedAsset, FixedAssetRevision
+    from jai.models.fixed_asset import FixedAsset, FixedAssetAnnualUse, FixedAssetRevision
 
     fixed_asset = await session.scalar(
         select(FixedAsset).where(FixedAsset.acquisition_expense_id == expense.id).with_for_update()
+        .execution_options(populate_existing=True)
     )
+    updated_cost = Decimal("0")
     if fixed_asset is not None:
         from jai.models._enums import PlCostBasis, VatTreatmentEffect
         from jai.services.expense import compute_pl_cost_basis
-        from jai.services.money import quantize_to_minor_unit
+        from jai.services.fixed_asset import fixed_asset_reschedule_years
 
         updated_cost = quantize_to_minor_unit(
             compute_pl_cost_basis(
@@ -756,6 +765,29 @@ async def revise_asset(
             fixed_asset.useful_life_years
         ) > updated_cost * Decimal("0.20"):
             raise BatteryConflict("BATTERY_EXPENSE_INELIGIBLE")
+        closed = await closed_years(session)
+        if closed:
+            annual_uses = list(await session.scalars(
+                select(FixedAssetAnnualUse).where(FixedAssetAnnualUse.asset_id == fixed_asset.id),
+            ))
+            affected.update(fixed_asset_reschedule_years(
+                fixed_asset, annual_uses, expense_after.expense_date, after.in_service_date,
+                updated_cost, closed,
+            ))
+
+    await guard_years(
+        session, *affected,
+        new_history_year=(
+            expense_after.expense_date.year
+            if expense_after.expense_date < expense_before.expense_date else None
+        ),
+    )
+    session.add(revision)
+    await session.flush()
+    await session.execute(
+        select(func.set_config("jai.battery_asset_revision_id", str(revision.id), True))
+    )
+    if fixed_asset is not None:
         fixed_before = {
             "name": fixed_asset.name,
             "acquisition_date": fixed_asset.acquisition_date.isoformat(),
@@ -871,7 +903,7 @@ async def register_asset(
     actor_id: uuid.UUID,
     body: BatteryAssetCreateRequest,
 ) -> BatteryAssetRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     expense = await _load_expense(session, body.acquisition_expense_id, company_id, for_update=True)
     # Eligibility and association must be checked after acquiring the same row
     # lock used by generic Expense edit/delete, never from an earlier preview.
@@ -884,12 +916,17 @@ async def register_asset(
 
     linked_fixed_asset = await session.scalar(
         select(FixedAsset).where(FixedAsset.acquisition_expense_id == expense.id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if (
         linked_fixed_asset is not None
         and linked_fixed_asset.in_service_date != body.in_service_date
     ):
         raise BatteryConflict("BATTERY_EXPENSE_INELIGIBLE")
+    await guard_years(
+        session, expense.expense_date.year,
+        *expense_pl_years(expense), *_years(body.in_service_date),
+    )
     registered_at = datetime.now(UTC)
     acknowledged_periods = (
         preview.affected_historical_periods if body.acknowledge_affected_periods else []
@@ -1000,9 +1037,10 @@ async def put_annual_use(
     year: int,
     body: BatteryAnnualUseInput,
 ) -> BatteryAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     asset = await session.scalar(
         select(BatteryAsset).where(BatteryAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Battery asset not found.")
@@ -1012,10 +1050,12 @@ async def put_annual_use(
         select(BatteryAnnualUse)
         .where(BatteryAnnualUse.asset_id == asset_id, BatteryAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         if body.expected_version is not None:
             raise BatteryConflict("BATTERY_VERSION_CONFLICT")
+        await guard_years(session, year)
         row = BatteryAnnualUse(company_id=company_id, asset_id=asset_id, year=year, version=1)
         session.add(row)
     else:
@@ -1043,6 +1083,7 @@ async def calculate_annual_use(
     await set_rls_company(session, company_id)
     asset = await session.scalar(
         select(BatteryAsset).where(BatteryAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Battery asset not found.")
@@ -1054,6 +1095,7 @@ async def calculate_annual_use(
         select(BatteryAnnualUse)
         .where(BatteryAnnualUse.asset_id == asset_id, BatteryAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if annual is None:
         raise BatteryConflict("BATTERY_ANNUAL_INPUT_MISSING")
@@ -1086,9 +1128,10 @@ async def confirm_annual_use(
     actor_id: uuid.UUID,
     body: BatteryAnnualConfirmRequest,
 ) -> BatteryAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     asset = await session.scalar(
         select(BatteryAsset).where(BatteryAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Battery asset not found.")
@@ -1100,6 +1143,7 @@ async def confirm_annual_use(
         select(BatteryAnnualUse)
         .where(BatteryAnnualUse.asset_id == asset_id, BatteryAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         raise BatteryConflict("BATTERY_ANNUAL_INPUT_MISSING")
@@ -1109,6 +1153,7 @@ async def confirm_annual_use(
         raise BatteryConflict("BATTERY_ANNUAL_INPUT_MISSING")
     if row.confirmed:
         raise BatteryConflict("BATTERY_ANNUAL_ALREADY_CONFIRMED", row.version)
+    await guard_years(session, year)
     calculation_base, calculation_vat = compute_battery_adjustment(
         Decimal(str(asset.net_basis)),
         Decimal(str(asset.purchase_vat_rate_percent)),
@@ -1216,7 +1261,7 @@ async def revise_annual_use(
     year: int,
     body: BatteryAnnualRevisionInput,
 ) -> BatteryAnnualUseRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     asset, annual = await _annual_revision_rows(session, company_id, asset_id, year, lock=True)
     if asset.version != body.expected_asset_version:
         raise BatteryConflict("BATTERY_VERSION_CONFLICT", asset.version)
@@ -1225,6 +1270,7 @@ async def revise_annual_use(
     periods = [f"{year}-Q4"]
     if body.acknowledge_affected_periods != periods:
         raise BatteryConflict("BATTERY_REVISION_PERIOD_ACK_REQUIRED", annual.version)
+    await guard_years(session, year)
     before = _annual_snapshot(annual)
     proposed_base, proposed_vat = _annual_proposal(asset, body)
     annual.version += 1
@@ -1327,9 +1373,10 @@ async def add_annual_evidence(
     storage: Storage,
     max_bytes: int,
 ) -> BatteryEvidenceRead:
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     asset = await session.scalar(
         select(BatteryAsset).where(BatteryAsset.id == asset_id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     if asset is None:
         raise LookupError("Battery asset not found.")
@@ -1339,6 +1386,7 @@ async def add_annual_evidence(
         select(BatteryAnnualUse)
         .where(BatteryAnnualUse.asset_id == asset_id, BatteryAnnualUse.year == year)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if row is None:
         raise LookupError("Battery annual input not found.")

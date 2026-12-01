@@ -194,6 +194,18 @@ class BookCloseFixedAssetEvidence(BaseModel):
     actual_business_percentage: Decimal | None
 
 
+class BookCloseExpenseAttachment(BaseModel):
+    id: UUID
+    expense_id: UUID
+    filename: str | None
+    mime_type: str
+    byte_size: int
+    actor_id: UUID | None
+    added_at: datetime
+    source: Literal["expense_upload", "receipt_inbox"]
+    receipt_inbox_id: UUID | None
+
+
 class BookCloseEvidence(BaseModel):
     book_rows: list[BookCloseRowEvidence]
     accrual_sources: list[BookCloseAccrualSource]
@@ -202,6 +214,7 @@ class BookCloseEvidence(BaseModel):
     allocation_revisions: list[IncomeTaxAllocationRevision]
     owner_movements: list[BankOwnerMovementRead] = Field(default_factory=list)
     fixed_assets: list[BookCloseFixedAssetEvidence] = Field(default_factory=list)
+    expense_attachments: list[BookCloseExpenseAttachment] = Field(default_factory=list)
 
 
 class BookCloseSubsequentEvidence(BaseModel):
@@ -217,13 +230,18 @@ class BookCloseSubsequentEvidence(BaseModel):
     link_revision: int | None = None
 
 
+class BookCloseSubsequentExpenseAttachment(BookCloseExpenseAttachment):
+    kind: Literal["expense_attachment"]
+    actor_id: UUID
+
+
 class BookCloseVersionDetail(BaseModel):
     book_year: BookYearIdentity
     metadata: BookCloseVersionSummary
     worksheet: AnnualIncomeTaxWorksheet
     coverage: list[BookCloseBankCoverage]
     at_close_evidence: BookCloseEvidence
-    subsequent_evidence: list[BookCloseSubsequentEvidence]
+    subsequent_evidence: list[BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment]
 
 
 class BookCloseVersionErrorDetail(BaseModel):
@@ -234,3 +252,14 @@ class BookCloseVersionErrorDetail(BaseModel):
 
 class BookCloseVersionError(BaseModel):
     detail: BookCloseVersionErrorDetail
+
+
+class BookCloseAttachmentErrorDetail(BaseModel):
+    code: Literal["book_close_attachment_not_found"]
+    year: int
+    version: int
+    attachment_id: UUID
+
+
+class BookCloseAttachmentError(BaseModel):
+    detail: BookCloseAttachmentErrorDetail

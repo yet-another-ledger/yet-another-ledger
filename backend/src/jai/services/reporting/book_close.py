@@ -26,6 +26,7 @@ from jai.schemas.book_year import (
     BookCloseSource,
     BookCloseSourceKind,
     BookCloseSubsequentEvidence,
+    BookCloseSubsequentExpenseAttachment,
     BookCloseVersionDetail,
     BookCloseVersionHistory,
     BookCloseVersionSummary,
@@ -46,6 +47,13 @@ from jai.services.reporting.book_close_bank import (
     evaluate_bank,
     project_bank_coverage,
 )
+from jai.services.reporting.book_close_expense import (
+    capture_expense_attachments,
+    open_expense_attachment,
+    read_attachment_metadata,
+    read_attachment_references,
+    resolve_receipt_expense_ids,
+)
 from jai.services.reporting.book_close_snapshot import (
     BookCloseNotFound as BookCloseNotFound,
 )
@@ -58,6 +66,7 @@ from jai.services.reporting.book_close_snapshot import (
 from jai.services.reporting.book_close_snapshot import (
     read_frozen_worksheet_on_snapshot as read_frozen_worksheet_on_snapshot,
 )
+from jai.services.storage import Storage
 
 CLOSE_TIMEZONE = ZoneInfo("Europe/Amsterdam")
 
@@ -140,13 +149,32 @@ async def read_version_detail(
         )
         .order_by(BookCloseEvidenceRecord.added_at, BookCloseEvidenceRecord.id)
     )
+    subsequent: list[BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment] = [
+        BookCloseSubsequentEvidence.model_validate(row, from_attributes=True)
+        for row in later_evidence
+    ]
+    for attachment in await read_attachment_references(session, identity.id, version):
+        metadata = read_attachment_metadata(attachment)
+        if attachment.captured_at_close:
+            snapshot.at_close_evidence.expense_attachments.append(metadata)
+        else:
+            subsequent.append(BookCloseSubsequentExpenseAttachment.model_validate(
+                {**metadata.model_dump(), "kind": "expense_attachment"},
+            ))
     return BookCloseVersionDetail(
-        book_year=identity, metadata=version_summary(year, record), **snapshot.model_dump(),
-        subsequent_evidence=[
-            BookCloseSubsequentEvidence.model_validate(row, from_attributes=True)
-            for row in later_evidence
-        ],
+        book_year=identity, metadata=version_summary(year, record), worksheet=snapshot.worksheet,
+        coverage=snapshot.coverage, at_close_evidence=snapshot.at_close_evidence,
+        subsequent_evidence=sorted(subsequent, key=lambda item: (item.added_at, item.id)),
     )
+
+
+async def read_version_attachment(
+    session: AsyncSession, company_id: UUID, year: int, version: int,
+    attachment_id: UUID, storage: Storage,
+) -> tuple[bytes, str, str]:
+    await book_balance._begin(session, company_id)
+    identity = book_balance.identify_book_year(company_id, year)
+    return await open_expense_attachment(session, identity.id, version, attachment_id, storage)
 
 
 def _issue(
@@ -580,11 +608,15 @@ async def _store_book_close(
     assert evaluation.projection is not None and evaluation.bank is not None
     identity = evaluation.preview.book_year
     worksheet = _freeze(evaluation.preview.worksheet)
+    evidence = await _capture_evidence(
+        session, evaluation.projection, evaluation.bank, evaluation.fixed_assets,
+    )
+    expense_ids = await resolve_receipt_expense_ids(
+        session, identity.company_id, identity.year, evidence,
+    )
     snapshot = FrozenBooks(
-        worksheet=worksheet, coverage=evaluation.bank.coverage,
-        at_close_evidence=await _capture_evidence(
-            session, evaluation.projection, evaluation.bank, evaluation.fixed_assets,
-        ),
+        worksheet=worksheet, coverage=evaluation.bank.coverage, at_close_evidence=evidence,
+        receipt_expense_ids=expense_ids,
     )
     await book_balance.ensure_book_year(session, identity, worksheet.balance_sheet.currency)
     new_version = (await session.execute(
@@ -601,6 +633,7 @@ async def _store_book_close(
     )
     session.add(record)
     await session.flush()
+    await capture_expense_attachments(session, record, expense_ids)
     await session.execute(update(BookYear).where(BookYear.id == identity.id).values(
         active_close_version=record.version,
     ))

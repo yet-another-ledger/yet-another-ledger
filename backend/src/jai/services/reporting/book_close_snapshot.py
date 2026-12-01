@@ -32,6 +32,7 @@ class FrozenBooks(BaseModel):
     worksheet: AnnualIncomeTaxWorksheet
     coverage: list[BookCloseBankCoverage]
     at_close_evidence: BookCloseEvidence
+    receipt_expense_ids: list[UUID] | None = None
 
 
 async def read_version_record(

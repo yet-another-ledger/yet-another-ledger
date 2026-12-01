@@ -20,6 +20,7 @@ import jai.services.battery as battery_service
 import jai.services.expense as expense_service
 from jai.models.battery import BatteryAnnualEvidence
 from jai.models.expense import Expense
+from jai.services.book_guard import _COMPANY_WRITE_LOCK
 
 pytestmark = pytest.mark.integration
 
@@ -63,23 +64,24 @@ async def test_acquisition_commands_serialize_and_recheck_after_winner(
     expense_id, body, registration, storage = await _purchase(db_client, monkeypatch)
     original_bytes = dict(storage.data)
     original_load = expense_service._load_expense
+    original_execute = AsyncSession.execute
     held, attempted, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    first = True
+
+    async def watch_company_lock(
+        session: AsyncSession, statement: Any, *args: Any, **kwargs: Any,
+    ) -> Any:
+        if statement is _COMPANY_WRITE_LOCK and held.is_set():
+            attempted.set()
+        return await original_execute(session, statement, *args, **kwargs)
 
     async def controlled_load(*args: Any, **kwargs: Any) -> Expense:
-        nonlocal first
-        if not kwargs.get("for_update"):
-            return await original_load(*args, **kwargs)
-        is_first = first
-        first = False
-        if not is_first:
-            attempted.set()
         result = await original_load(*args, **kwargs)
-        if is_first:
+        if kwargs.get("for_update") and not held.is_set():
             held.set()
             await asyncio.wait_for(release.wait(), 10)
         return result
 
+    monkeypatch.setattr(AsyncSession, "execute", watch_company_lock)
     monkeypatch.setattr(expense_service, "_load_expense", controlled_load)
     monkeypatch.setattr(battery_service, "_load_expense", controlled_load)
 
@@ -97,8 +99,8 @@ async def test_acquisition_commands_serialize_and_recheck_after_winner(
         await asyncio.wait_for(held.wait(), 10)
         losing = asyncio.create_task(command(loser))
         await asyncio.wait_for(attempted.wait(), 10)
-        # The second request has entered the lock helper and cannot finish while
-        # the winning acquisition transaction is paused under its row lock.
+        # The second request waits for the company lock while the winner also
+        # holds the acquisition row lock.
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(asyncio.shield(losing), 0.1)
         assert storage.data == original_bytes

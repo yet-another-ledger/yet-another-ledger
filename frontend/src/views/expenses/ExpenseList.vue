@@ -13,6 +13,8 @@ import { useExpensesStore } from '../../stores/expenses'
 import type { ExpenseListItem } from '../../stores/expenses'
 import { useMileageStore, type MileageExpenseListItem } from '../../stores/mileage'
 import { get } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import type { components } from '../../api/schema'
 import { localDateStr, localDateTimestamp, formatDate } from '../../utils/date'
 
@@ -208,9 +210,11 @@ const fmtMoney = (v: string | number) => Number(v).toFixed(2)
 
 const confirmingId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
+const purchaseClosedYear = ref<ClosedBookYearConflict | null>(null)
 
 async function handleConfirm(row: ExpenseListItem) {
   confirmingId.value = row.id
+  purchaseClosedYear.value = null
   try {
     const full = await store.getExpense(row.id)
     // Guard: if the category was deleted (category_id is null), a direct confirm
@@ -222,8 +226,8 @@ async function handleConfirm(row: ExpenseListItem) {
     }
     await store.confirmDraft(row.id, full)
     void store.fetchExpenses('PURCHASE')
-  } catch {
-    // error already in store
+  } catch (e) {
+    purchaseClosedYear.value = readClosedBookYearConflict(e)
   } finally {
     confirmingId.value = null
   }
@@ -231,11 +235,12 @@ async function handleConfirm(row: ExpenseListItem) {
 
 async function handleDelete(id: string) {
   deletingId.value = id
+  purchaseClosedYear.value = null
   try {
     await store.deleteExpense(id)
     void store.fetchExpenses('PURCHASE')
-  } catch {
-    // error already in store
+  } catch (e) {
+    purchaseClosedYear.value = readClosedBookYearConflict(e)
   } finally {
     deletingId.value = null
   }
@@ -413,14 +418,18 @@ const columns = computed(() => [
 ])
 
 const mileageDeletingId = ref<string | null>(null)
+const mileageClosedYear = ref<ClosedBookYearConflict | null>(null)
 
 async function deleteMileage(row: MileageExpenseListItem) {
   mileageDeletingId.value = row.id
+  mileageClosedYear.value = null
   try {
     await mileageStore.deleteMileage(row.id)
     // A deletion can leave the current page beyond the last valid offset.
     mileageStore.clampOffsetForTotal(Math.max(0, mileageStore.total - 1))
     await mileageStore.fetchMileage()
+  } catch (e) {
+    mileageClosedYear.value = readClosedBookYearConflict(e)
   } finally { mileageDeletingId.value = null }
 }
 
@@ -531,7 +540,8 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
             </n-space>
           </div>
 
-          <n-alert v-if="store.error" type="error" style="margin-bottom: 16px">
+          <BookYearClosedAlert v-if="purchaseClosedYear" :conflict="purchaseClosedYear" style="margin-bottom: 16px" />
+          <n-alert v-else-if="store.error" type="error" style="margin-bottom: 16px">
             {{ store.error }}
           </n-alert>
 
@@ -573,7 +583,8 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
             </n-space>
             <n-button type="primary" @click="router.push({ path: '/expenses/mileage/new', query: { tab: 'mileage' } })"><template #icon><n-icon><AddOutline /></n-icon></template>{{ t('mileage.new') }}</n-button>
           </div>
-          <n-alert v-if="mileageStore.error" type="error" style="margin-bottom: 16px">{{ mileageStore.error }}</n-alert>
+          <BookYearClosedAlert v-if="mileageClosedYear" :conflict="mileageClosedYear" style="margin-bottom: 16px" />
+          <n-alert v-else-if="mileageStore.error" type="error" style="margin-bottom: 16px">{{ mileageStore.error }}</n-alert>
           <n-spin :show="mileageStore.loading">
             <n-empty v-if="!mileageStore.loading && mileageStore.items.length === 0" :description="mileageStore.total === 0 ? t('mileage.empty') : t('mileage.noResults')" />
             <n-data-table v-else :columns="mileageColumns" :data="mileageStore.items" :bordered="false" :row-key="(row: MileageExpenseListItem) => row.id" striped />

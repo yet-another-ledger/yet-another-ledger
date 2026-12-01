@@ -1,4 +1,4 @@
-import { ApiError, get } from './http'
+import { ApiError, downloadBlob, get } from './http'
 import type { components } from './schema'
 
 type Schemas = components['schemas']
@@ -7,6 +7,7 @@ export type BookCloseIssue = Schemas['BookCloseIssue']
 export type BookCloseBankCoverage = Schemas['BookCloseBankCoverage']
 export type BookCloseVersionHistory = Schemas['BookCloseVersionHistory']
 export type BookCloseVersionDetail = Schemas['BookCloseVersionDetail']
+export type BookCloseExpenseAttachment = Schemas['BookCloseExpenseAttachment']
 export type ClosedBookYearConflict = Schemas['ClosedBookYearConflictDetail']
 
 export function readClosedBookYearConflict(error: unknown): ClosedBookYearConflict | null {
@@ -37,4 +38,14 @@ export function fetchBookCloseVersions(year: number) {
 
 export function fetchBookCloseVersion(year: number, version: number) {
   return get<BookCloseVersionDetail>(`/api/v1/book-years/${year}/versions/${version}`)
+}
+
+export function downloadBookCloseAttachment(
+  year: number, version: number, attachment: BookCloseExpenseAttachment,
+) {
+  const id = encodeURIComponent(attachment.id)
+  return downloadBlob(
+    `/api/v1/book-years/${year}/versions/${version}/attachments/${id}/content`,
+    attachment.filename ?? attachment.id,
+  )
 }

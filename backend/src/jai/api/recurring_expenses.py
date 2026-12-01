@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from jai.auth.deps import current_mfa_user
 from jai.db import get_session
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.expense import ExpenseCostPreviewResult
 from jai.schemas.recurring_expense import (
     RecurringExpenseInput,
@@ -193,7 +194,8 @@ async def update_recurring_expense_endpoint(
 
 
 @router.delete(
-    "/recurring-expenses/{recurring_id}", status_code=status.HTTP_204_NO_CONTENT
+    "/recurring-expenses/{recurring_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ClosedBookYearConflictResponse}},
 )
 async def delete_recurring_expense_endpoint(
     recurring_id: uuid.UUID,
@@ -223,6 +225,7 @@ async def delete_recurring_expense_endpoint(
 @router.post(
     "/recurring-expenses/{recurring_id}/run-now",
     response_model=RunNowResponse,
+    responses={409: {"model": ClosedBookYearConflictResponse}},
 )
 async def run_now_endpoint(
     recurring_id: uuid.UUID,

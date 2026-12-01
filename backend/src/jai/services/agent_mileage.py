@@ -276,6 +276,7 @@ async def create_mileage_expense(
             },
             source=request.source.model_dump(mode="python") if request.source else None,
             mutate=mutate,
+            lock_book=True,
         )
     if response.outcome != "succeeded" or response.target_id is None:
         code = response.error_code or "MCP_VALIDATION_FAILED"

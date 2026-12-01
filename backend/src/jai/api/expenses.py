@@ -33,6 +33,7 @@ from jai.auth.deps import current_mfa_user
 from jai.db import get_session
 from jai.models._enums import ExpenseKind
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse, StatusConflictResponse
 from jai.schemas.expense import (
     ExpenseAIPrefill,
     ExpenseCalculateRequest,
@@ -43,6 +44,7 @@ from jai.schemas.expense import (
     ExpenseListResponse,
     ExpenseRead,
     ExpenseUpdateInput,
+    ExpenseWriteConflictRead,
     FixedAssetConfirmRequest,
     FixedAssetPreviewRequest,
     FixedAssetPreviewResult,
@@ -119,7 +121,7 @@ def _require_company_id(user: User) -> uuid.UUID:
     "/expenses",
     response_model=ExpenseRead,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"model": ExpenseConflictRead}},
+    responses={409: {"model": ExpenseConflictRead | ClosedBookYearConflictResponse}},
 )
 async def create_expense_endpoint(
     body: ExpenseInput,
@@ -240,7 +242,8 @@ async def preview_expense_fixed_asset_endpoint(
 
 
 @router.post(
-    "/fixed-assets/expenses/{expense_id}/convert", response_model=FixedAssetRead, status_code=201
+    "/fixed-assets/expenses/{expense_id}/convert", response_model=FixedAssetRead, status_code=201,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def convert_expense_fixed_asset_endpoint(
     expense_id: uuid.UUID,
@@ -308,7 +311,10 @@ async def get_fixed_asset_annual_use_endpoint(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.put("/fixed-assets/{asset_id}/annual-use/{year}", response_model=FixedAssetAnnualUseRead)
+@router.put(
+    "/fixed-assets/{asset_id}/annual-use/{year}", response_model=FixedAssetAnnualUseRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
+)
 async def put_fixed_asset_annual_estimate_endpoint(
     asset_id: uuid.UUID,
     year: Annotated[int, Path(ge=1, le=9999)],
@@ -328,7 +334,8 @@ async def put_fixed_asset_annual_estimate_endpoint(
 
 
 @router.post(
-    "/fixed-assets/{asset_id}/annual-use/{year}/confirm", response_model=FixedAssetAnnualUseRead
+    "/fixed-assets/{asset_id}/annual-use/{year}/confirm", response_model=FixedAssetAnnualUseRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def confirm_fixed_asset_annual_use_endpoint(
     asset_id: uuid.UUID,
@@ -399,7 +406,8 @@ async def preview_fixed_asset_annual_revision_endpoint(
 
 
 @router.post(
-    "/fixed-assets/{asset_id}/annual-use/{year}/revisions", response_model=FixedAssetAnnualUseRead
+    "/fixed-assets/{asset_id}/annual-use/{year}/revisions", response_model=FixedAssetAnnualUseRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def revise_fixed_asset_annual_use_endpoint(
     asset_id: uuid.UUID,
@@ -463,6 +471,7 @@ async def preview_fixed_asset_service_date_endpoint(
 @router.post(
     "/fixed-assets/{asset_id}/service-date/revisions",
     response_model=FixedAssetRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def revise_fixed_asset_service_date_endpoint(
     asset_id: uuid.UUID,
@@ -651,7 +660,11 @@ async def get_expense_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.put("/expenses/{expense_id}", response_model=ExpenseRead)
+@router.put(
+    "/expenses/{expense_id}", response_model=ExpenseRead,
+    responses={409: {"model": ExpenseConflictRead | ExpenseWriteConflictRead
+                     | ClosedBookYearConflictResponse}},
+)
 async def update_expense_endpoint(
     expense_id: uuid.UUID,
     body: ExpenseUpdateInput,
@@ -689,7 +702,10 @@ async def update_expense_endpoint(
 # ---------------------------------------------------------------------------
 
 
-@router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ExpenseWriteConflictRead | ClosedBookYearConflictResponse}},
+)
 async def delete_expense_endpoint(
     expense_id: uuid.UUID,
     user: User = Depends(current_mfa_user),

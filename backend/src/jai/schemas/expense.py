@@ -25,6 +25,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from jai.models._enums import ExpenseKind, PaidBy, PlCostBasis
 
+
+class ExpenseRecordedConflictRead(BaseModel):
+    code: str
+    detail: str
+
+
+class ExpenseWriteConflictRead(BaseModel):
+    detail: ExpenseRecordedConflictRead
+
+
 # ---------------------------------------------------------------------------
 # Input
 # ---------------------------------------------------------------------------

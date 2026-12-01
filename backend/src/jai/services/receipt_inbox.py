@@ -26,6 +26,7 @@ from jai.schemas.receipt_inbox import (
     ReceiptInboxStatus,
 )
 from jai.services import ai as ai_service
+from jai.services.book_guard import begin_write
 from jai.services.expense import (
     _count_attachments,
     _expense_to_read,
@@ -452,7 +453,7 @@ async def confirm_item(
     expected_file_revision: int | None = None,
 ) -> ReceiptInboxConfirmationRead:
     """Confirm one pending group atomically with its Expense and attachments."""
-    await set_rls_company(session, company_id)
+    await begin_write(session, company_id)
     try:
         item = await _owned(session, inbox_id, company_id, lock=True)
         if item.status != "PENDING":

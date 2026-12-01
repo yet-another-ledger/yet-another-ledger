@@ -14,6 +14,7 @@ from hashlib import sha256
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from jai.auth.secret import get_auth_secret
 from jai.models._enums import (
@@ -53,6 +54,7 @@ from jai.schemas.mileage import (
     validate_positive_numeric_18_3,
 )
 from jai.schemas.setting import SETTING_KEY_MILEAGE_DEFAULTS
+from jai.services.book_guard import begin_write, closed_years, guard_years
 from jai.services.money import quantize_to_minor_unit
 from jai.services.settings import get_setting, set_setting
 
@@ -82,6 +84,7 @@ async def _lock_mileage_company(session: AsyncSession, company_id: uuid.UUID) ->
     cannot race a normal trip/rate/type write or deadlock on mixed row order.
     PostgreSQL releases the lock automatically on commit or rollback.
     """
+    await begin_write(session, company_id)
     await session.execute(
         text("SELECT pg_advisory_xact_lock(:lock_key)"),
         {"lock_key": _mileage_company_lock_key(company_id)},
@@ -550,6 +553,12 @@ async def delete_mileage_transport_type(
         raise MileageConfigurationError(
             "The configured default transport type cannot be deleted; select another default first."
         )
+    await _guard_rate_link_removal(
+        session, company_id,
+        or_(MileageTrip.transport_type_id == item.id, MileageTrip.rate_rule_id.in_(
+            select(MileageRate.id).where(MileageRate.transport_type_id == item.id),
+        )),
+    )
     # The database owns cascading rate deletion and SET NULL historical trip links.
     await session.delete(item)
     await session.commit()
@@ -659,8 +668,24 @@ async def delete_mileage_rate(
     session: AsyncSession, rate_id: uuid.UUID, company_id: uuid.UUID
 ) -> None:
     await _lock_mileage_company(session, company_id)
-    await session.delete(await _load_rate(session, rate_id, company_id))
+    item = await _load_rate(session, rate_id, company_id)
+    await _guard_rate_link_removal(session, company_id, MileageTrip.rate_rule_id == item.id)
+    await session.delete(item)
     await session.commit()
+
+
+async def _guard_rate_link_removal(
+    session: AsyncSession, company_id: uuid.UUID, predicate: ColumnElement[bool],
+) -> None:
+    dates = (await session.execute(
+        select(MileageTrip.trip_date, Expense.expense_date)
+        .join(Expense, Expense.id == MileageTrip.expense_id)
+        .where(
+            MileageTrip.company_id == company_id, Expense.company_id == company_id,
+            Expense.kind == ExpenseKind.MILEAGE, Expense.is_draft.is_(False), predicate,
+        )
+    )).tuples()
+    await guard_years(session, *(day.year for pair in dates for day in pair))
 
 
 # ---------------------------------------------------------------------------
@@ -1007,6 +1032,7 @@ async def _load_trip(
 ) -> MileageTrip:
     result = await session.execute(
         select(MileageTrip).where(MileageTrip.id == trip_id, MileageTrip.company_id == company_id)
+        .execution_options(populate_existing=True)
     )
     trip = result.scalar_one_or_none()
     if trip is None:
@@ -1046,6 +1072,7 @@ async def _load_locked_projection_expense(
             Expense.kind == ExpenseKind.MILEAGE,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     expense = result.scalar_one_or_none()
     if expense is None:
@@ -1132,12 +1159,16 @@ async def _scan_rate_recalculation_mismatches(
         .order_by(MileageTrip.trip_date, MileageTrip.created_at, MileageTrip.id)
     )
     if lock:
-        trip_statement = trip_statement.with_for_update(of=MileageTrip)
+        trip_statement = trip_statement.with_for_update(of=MileageTrip).execution_options(
+            populate_existing=True,
+        )
     trips = list((await session.execute(trip_statement)).scalars())
 
     rates_statement = select(MileageRate).where(MileageRate.company_id == company_id)
     if lock:
-        rates_statement = rates_statement.with_for_update()
+        rates_statement = rates_statement.with_for_update().execution_options(
+            populate_existing=True,
+        )
     rates = list((await session.execute(rates_statement)).scalars())
     type_names = {
         item.id: item.name
@@ -1258,10 +1289,18 @@ async def apply_mileage_rate_recalculation(
             raise MileageRecalculationPreviewStaleError(
                 "Mileage rate recalculation preview is stale; request a fresh preview."
             )
+        projections = [
+            await _load_locked_projection_expense(session, mismatch.trip, company_id)
+            for mismatch in mismatches
+        ]
+        await guard_years(
+            session,
+            *(mismatch.trip.trip_date.year for mismatch in mismatches),
+            *(expense.expense_date.year for expense in projections),
+        )
         old_total, new_total, delta = _recalculation_totals(mismatches)
-        for mismatch in mismatches:
+        for mismatch, expense in zip(mismatches, projections, strict=True):
             trip = mismatch.trip
-            expense = await _load_locked_projection_expense(session, trip, company_id)
             trip.rate_rule_id = mismatch.new_rate.rule_id
             trip.rate_transport_type_id = mismatch.new_rate.transport_type_id
             trip.rate_transport_type_name = mismatch.new_rate.transport_type_name
@@ -1379,6 +1418,8 @@ async def create_mileage_expense_from_pricing(
     whose facts were signed and verified, without resolving settings a second
     time between verification and insertion.
     """
+    await begin_write(session, company_id)
+    await guard_years(session, body.trip_date.year, new_history_year=body.trip_date.year)
     expense = Expense(creator_id=creator_id)
     _apply_expense_projection(expense, pricing, body.trip_date)
     session.add(expense)
@@ -1441,9 +1482,35 @@ async def update_mileage_expense(
     # stale facts and produce a discontinuous adjustment history.
     await _lock_mileage_company(session, company_id)
     trip = await _load_trip(session, trip_id, company_id)
-    expense = await _load_projection_expense(session, trip, company_id)
+    expense = await _load_locked_projection_expense(session, trip, company_id)
     old_amount = Decimal(str(trip.calculated_amount))
     try:
+        old_years = {trip.trip_date.year, expense.expense_date.year}
+        closed = await closed_years(session)
+        if body.transport_type_id is None:
+            defaults = await get_mileage_defaults(session, company_id, bypass_cache=True)
+            body = body.model_copy(update={"transport_type_id": defaults.default_transport_type_id})
+        trip_facts_match = (
+            body.trip_date == trip.trip_date
+            and body.transport_type_id == trip.transport_type_id
+            and body.one_way_distance_km == trip.one_way_distance_km
+            and body.round_trip == trip.round_trip
+        )
+        if trip_facts_match and old_years & closed.keys():
+            # Presentation edits keep the previously recorded pricing snapshots.
+            trip.origin_address = body.origin_address
+            trip.destination_address = body.destination_address
+            trip.purpose = body.purpose
+            trip.note = body.note
+            await session.commit()
+            await session.refresh(trip)
+            await session.refresh(expense)
+            return _trip_to_read(trip, expense)
+        if not trip_facts_match:
+            await guard_years(
+                session, *old_years, body.trip_date.year,
+                new_history_year=body.trip_date.year if body.trip_date < trip.trip_date else None,
+            )
         old_rate = _trip_rate_snapshot(trip)
         pricing = await _resolve_mileage_pricing(
             session, company_id, body, require_category_and_vat=False
@@ -1549,7 +1616,8 @@ async def delete_mileage_expense(
 ) -> None:
     await _lock_mileage_company(session, company_id)
     trip = await _load_trip(session, trip_id, company_id)
-    expense = await _load_projection_expense(session, trip, company_id)
+    expense = await _load_locked_projection_expense(session, trip, company_id)
+    await guard_years(session, trip.trip_date.year, expense.expense_date.year)
     # Delete the Expense root.  The FK's ON DELETE CASCADE removes the trip
     # and its rate-adjustment audit rows; never delete child rows manually.
     await session.delete(expense)

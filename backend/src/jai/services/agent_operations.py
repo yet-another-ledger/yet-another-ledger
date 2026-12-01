@@ -34,6 +34,7 @@ from jai.schemas.customer import CustomerRead
 from jai.schemas.invoice import InvoiceRead
 from jai.schemas.quote import QuoteRead
 from jai.services.agent_tokens import AgentPrincipal
+from jai.services.book_guard import begin_write
 
 _SNAPSHOT_MODELS: dict[str, tuple[type[BaseModel], ...]] = {
     "customer": (CustomerRead,),
@@ -360,6 +361,7 @@ async def run_agent_mutation(
     arguments: Mapping[str, Any],
     source: Mapping[str, object] | None = None,
     mutate: Callable[[AsyncSession], Awaitable[AgentOperationValue]],
+    lock_book: bool = False,
 ) -> AgentOperationResponse:
     """Run or replay one mutation and commit its effect and trace atomically.
 
@@ -384,7 +386,10 @@ async def run_agent_mutation(
         raise RuntimeError("Agent mutation requires a session without an active transaction.")
 
     async with session.begin():
-        await set_rls_company(session, principal.company_id)
+        if lock_book:
+            await begin_write(session, principal.company_id)
+        else:
+            await set_rls_company(session, principal.company_id)
         token = await session.scalar(
             select(AgentToken)
             .where(

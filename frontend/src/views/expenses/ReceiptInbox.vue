@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NCard, NCheckbox, NEmpty, NForm, NFormItem, NInput, NInputNumber, NSelect, NSpin, NSpace, NTag, NUpload } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { ApiError, post } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { useReceiptInboxStore, type Inbox, type InboxStatus } from '../../stores/receiptInbox'
 import { resolvePurchaseTreatmentSuggestion, toExpenseInput, usePurchaseExpenseDictionaries } from '../../composables/usePurchaseExpenseDictionaries'
 import { localDateStr, localDateTimestamp } from '../../utils/date'
@@ -29,6 +31,7 @@ let loadVersion = 0
 let previewVersion = 0
 let routeVersion = 0
 const busy = ref(false), action = ref(''), error = ref(''), success = ref('')
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 const fileGroupChangedNotice = ref(false)
 const fileActionPending = ref(false)
 const fileGroupUnverified = ref(false)
@@ -144,6 +147,7 @@ async function load() {
   finally { if (version === loadVersion) busy.value = false }
 }
 function resetDraft() {
+  closedYear.value = null
   expenseDate.value = localDateStr(new Date()); categoryId.value = null; supplier.value = ''
   treatmentId.value = null; rateId.value = null; net.value = null; vat.value = null
   receiptVatBaseline.value = null; vatFromOrdinaryPreview.value = false
@@ -465,6 +469,7 @@ async function preview() {
 }
 async function confirmExpense() {
   if (fileActionPending.value || fileGroupUnverified.value || action.value === 'confirm') return
+  closedYear.value = null
   if (!pending.value || item.value?.file_revision == null) {
     error.value = t('receiptInbox.reloadBeforeConfirm')
     return
@@ -499,6 +504,14 @@ async function confirmExpense() {
     await router.push(`/expenses/${result.expense.id}/edit?tab=purchase`)
   } catch (e) {
     if (version !== routeVersion || extraction !== extractionVersion) return
+    closedYear.value = readClosedBookYearConflict(e)
+    if (closedYear.value) {
+      if (confirmationRetry && retryTask.value === confirmationRetry) {
+        retryTask.value = null
+        retryGeneration++
+      }
+      return
+    }
     if (e instanceof ApiError && e.status === 409) {
       const detail = e.detail as { detail?: string; expense_id?: string } | null
       if (detail?.detail === 'FILE_GROUP_CHANGED') {
@@ -584,6 +597,7 @@ function formatBytes(n: number) { return n < 1024 ? `${n} B` : `${(n / 1024).toF
 <template>
   <main class="inbox-page">
     <header><h1>{{ t('receiptInbox.title') }}</h1><n-button v-if="isDetail" @click="router.push('/receipt-inbox')">{{ t('receiptInbox.back') }}</n-button></header>
+    <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" />
     <n-alert v-if="error" type="error" closable role="alert">{{ error }} <router-link v-if="error && item?.expense_id" :to="`/expenses/${item.expense_id}/edit?tab=purchase`">{{ t('receiptInbox.openExpense') }}</router-link></n-alert>
     <n-alert v-if="fileGroupUnverified" type="warning" role="status">{{ t('receiptInbox.fileGroupUnverified') }}</n-alert>
     <n-alert v-if="fileGroupChangedNotice" type="warning" role="status">{{ t('receiptInbox.fileGroupChanged') }}</n-alert>

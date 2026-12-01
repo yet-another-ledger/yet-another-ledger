@@ -6,7 +6,8 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal, cast
@@ -18,6 +19,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.db import set_rls_company
+from jai.models.book_year import BookCloseVersionRecord, BookYear
 from jai.models.company import Company
 from jai.models.income_tax import (
     IncomeTaxAllocationRevisionRecord as RevisionRecord,
@@ -64,6 +66,7 @@ from jai.services.reporting.pl import ProfitLossContribution, read_profit_loss_c
 
 _ZERO = Decimal("0.00")
 _SUPPLEMENT = TypeAdapter[IncomeTaxSupplement](IncomeTaxSupplement)
+_SOURCES = TypeAdapter(list[IncomeTaxSource])
 
 
 class IncomeTaxAllocationRejected(Exception):
@@ -343,7 +346,7 @@ def _reference_key(reference: str) -> str:
     return " ".join(reference.split()).casefold()
 
 
-def _recognized_evidence(sources: list[IncomeTaxSource]) -> set[str]:
+def _recognized_evidence(sources: Sequence[IncomeTaxSource | ProfitLossContribution]) -> set[str]:
     # The owner cites evidence for effects outside M10. Known incoming-source identifiers
     # or document references cannot also be used as evidence of an unbooked effect.
     return {
@@ -355,6 +358,76 @@ def _recognized_evidence(sources: list[IncomeTaxSource]) -> set[str]:
         )
         if reference
     }
+
+
+async def expense_reference_affected_years(
+    session: AsyncSession, company_id: uuid.UUID, expense_id: uuid.UUID,
+    before: str | None, after: str | None, years: Collection[int],
+) -> set[int]:
+    """Check whether a reference edit changes a closed year's effective decisions."""
+    close = BookCloseVersionRecord
+    sources = close.payload["worksheet"]["sources"]
+    records = await session.execute(
+        select(BookYear.year, close.country_code, close.edition_version, sources)
+        .join(close, (close.company_id == BookYear.company_id)
+              & (close.book_year_id == BookYear.id)
+              & (close.version == BookYear.active_close_version))
+        .where(BookYear.year.in_(years), sources.contains([
+            {"kind": "expense", "document_id": str(expense_id)},
+        ])),
+    )
+    affected: set[int] = set()
+    for year, country, version, frozen in records.tuples():
+        if country is None or version is None:
+            continue
+        edition = IncomeTaxEdition(year=year, country_code=country, version=version)
+        source = next(item for item in _SOURCES.validate_python(frozen)
+                      if item.kind == "expense" and item.document_id == expense_id)
+        if source.can_restore_automatic:
+            allocations = await _latest_source_allocations(session, edition)
+            if source.id in allocations and _reference_changes_allocation(
+                source, allocations[source.id][0].source_basis, before, after,
+            ):
+                affected.add(year)
+                continue
+        supplement_references = {
+            _reference_key(decision.source_reference)
+            for decision in (await _latest_supplements(session, edition)).values()
+            if isinstance(decision, IncomeTaxAmountSupplement)
+        }
+        changed_keys = {_reference_key(before or ""), _reference_key(after or "")}
+        if len(changed_keys) == 1 or not changed_keys & supplement_references:
+            continue
+        last_day = date(year, 12, 31)
+        original_sources = await read_profit_loss_contributions(
+            session, company_id, date(year, 1, 1), last_day, recognition_through=last_day,
+        )
+        proposed_sources = [
+            replace(item, document_reference=after) if item.id == source.id else item
+            for item in original_sources
+        ]
+        if (_recognized_evidence(original_sources) ^ _recognized_evidence(proposed_sources)) & (
+            supplement_references
+        ):
+            affected.add(year)
+    return affected
+
+
+def _reference_changes_allocation(
+    frozen: IncomeTaxSource, saved_basis: str, before: str | None, after: str | None,
+) -> bool:
+    # Allocation fingerprints use the native source before applying the saved split.
+    # The close retains the original catalogue nomination, even after edition changes.
+    automatic_row = frozen.automatic_row_id
+    native = frozen.model_copy(update={
+        "allocation_mode": "automatic" if automatic_row else "unassigned",
+        "can_restore_automatic": False,
+        "splits": [IncomeTaxSplit(row_id=automatic_row, amount=frozen.amount)]
+        if automatic_row else [],
+    })
+    before_basis = _source_basis(native.model_copy(update={"document_reference": before}))
+    after_basis = _source_basis(native.model_copy(update={"document_reference": after}))
+    return (before_basis == saved_basis) != (after_basis == saved_basis)
 
 
 def _conflicts_with_native(

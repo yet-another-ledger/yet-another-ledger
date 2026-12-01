@@ -28,6 +28,7 @@ from jai.config import get_settings
 from jai.db import get_session
 from jai.models._enums import SettingLevel
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.email_log import SentCopyResult, SmtpTestResult
 from jai.schemas.setting import (
     DEFAULT_EMAIL_TEMPLATES,
@@ -1118,7 +1119,10 @@ async def get_vat_rate_tiers(
     return VatRateTiersRead(hoog=raw.hoog, laag=raw.laag, zero=raw.zero)
 
 
-@router.put("/vat-rate-tiers", response_model=VatRateTiersRead)
+@router.put(
+    "/vat-rate-tiers", response_model=VatRateTiersRead,
+    responses={409: {"model": ClosedBookYearConflictResponse}},
+)
 async def update_vat_rate_tiers(
     body: VatRateTiersUpdate,
     user: User = Depends(current_mfa_user),

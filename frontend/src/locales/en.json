@@ -3051,6 +3051,15 @@
     "evidenceAtClose": "Evidence at close",
     "noEvidenceAtClose": "No source evidence was captured for this version.",
     "bookRowEvidence": "Book row sources",
+    "expenseAttachments": "Expense attachments",
+    "downloadAttachment": "Download {filename}",
+    "attachmentExpense": "Expense",
+    "attachmentFileDetails": "{mime} · {bytes} bytes",
+    "attachmentSource": {
+      "expense_upload": "Uploaded to expense",
+      "receipt_inbox": "Receipt inbox"
+    },
+    "attachmentDownloadFailed": "Could not download the original expense attachment.",
     "accrualEvidence": "Accrual sources",
     "assetRegisterVersion": "Asset register version",
     "assetAcquisitionDate": "Acquisition date",

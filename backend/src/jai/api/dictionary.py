@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from jai.auth.deps import current_mfa_user
 from jai.db import get_session
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.dictionary import (
     ExpenseCategoryListResponse,
     ExpenseCategoryRead,
@@ -228,13 +229,10 @@ async def update_expense_category_endpoint(
 ) -> ExpenseCategoryRead:
     _owner_only(user)
     company_id = _require_company_id(user)
-    obj = await get_expense_category(session, ec_id, company_id)
-    if obj is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Expense category not found."
-        )
     try:
-        result = await update_expense_category(session, obj, body)
+        result = await update_expense_category(session, ec_id, company_id, body)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
@@ -243,7 +241,10 @@ async def update_expense_category_endpoint(
     return result
 
 
-@router.delete("/expense-categories/{ec_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/expense-categories/{ec_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ClosedBookYearConflictResponse}},
+)
 async def delete_expense_category_endpoint(
     ec_id: uuid.UUID,
     user: User = Depends(current_mfa_user),
@@ -251,12 +252,10 @@ async def delete_expense_category_endpoint(
 ) -> None:
     _owner_only(user)
     company_id = _require_company_id(user)
-    obj = await get_expense_category(session, ec_id, company_id)
-    if obj is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Expense category not found."
-        )
-    await delete_expense_category(session, obj)
+    try:
+        await delete_expense_category(session, ec_id, company_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     await session.commit()
 
 

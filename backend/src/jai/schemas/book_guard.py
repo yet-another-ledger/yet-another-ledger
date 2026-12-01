@@ -18,3 +18,9 @@ class ClosedBookYearConflictDetail(BaseModel):
 
 class ClosedBookYearConflictResponse(BaseModel):
     detail: ClosedBookYearConflictDetail
+
+
+class StatusConflictResponse(BaseModel):
+    """Existing status conflict with a human-readable detail string."""
+
+    detail: str

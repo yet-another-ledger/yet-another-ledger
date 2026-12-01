@@ -29,6 +29,7 @@ from jai.models.company import Company
 from jai.models.user import User
 from jai.schemas.company import CompanyRead, CompanyWrite
 from jai.schemas.setting import SETTING_KEY_ONBOARDING_COMPLETED, OnboardingState
+from jai.services.book_guard import begin_write
 from jai.services.dictionary import seed_for_company as _seed_dictionaries
 from jai.services.mileage import seed_for_company as _seed_mileage
 from jai.services.settings import set_setting
@@ -40,7 +41,7 @@ _COMPANY_LOCK_KEY = 4915_0002
 
 async def get_company(session: AsyncSession) -> Company | None:
     """Return the singleton company row, or ``None`` if not yet created."""
-    stmt = select(Company).limit(1)
+    stmt = select(Company).limit(1).execution_options(populate_existing=True)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
@@ -116,9 +117,14 @@ async def upsert_company(
     All three mutations happen in the same transaction; the caller is
     responsible for calling ``session.commit()``.
     """
+    if owner.company_id is not None:
+        await begin_write(session, owner.company_id)
     existing = await get_company(session)
 
     if existing is not None:
+        if owner.company_id is None:
+            await begin_write(session, existing.id)
+            await session.refresh(existing)
         # Fast path: update existing row.
         _apply_write(existing, data)
         await session.flush()
@@ -135,6 +141,8 @@ async def upsert_company(
     existing = await get_company(session)
     if existing is not None:
         # Another request won the race; treat as an update.
+        await begin_write(session, existing.id)
+        await session.refresh(existing)
         _apply_write(existing, data)
         await session.flush()
         await session.refresh(existing)

@@ -7,6 +7,8 @@ import type { DataTableColumns } from 'naive-ui'
 import { useRouter } from 'vue-router'
 import { useRoute } from 'vue-router'
 import { get, post, put, ApiError } from '../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../api/bookYears'
+import BookYearClosedAlert from '../components/reports/BookYearClosedAlert.vue'
 import type { components } from '../api/schema'
 import { localDateTimestamp } from '../utils/date'
 
@@ -31,6 +33,7 @@ const correctionReason = ref('')
 const revisionPreview = ref<components['schemas']['FixedAssetAnnualRevisionPreview'] | null>(null)
 const revisionHistory = ref<components['schemas']['FixedAssetAnnualRevisionRead'][]>([])
 const annualError = ref('')
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 const annualBusy = ref(false)
 const serviceDateValue = ref<string | null>(null)
 const serviceDateReason = ref('')
@@ -126,9 +129,17 @@ function selectAsset(row: Asset) {
   selectedAsset.value = row
   void loadAnnualUse(row)
 }
+function clearAnnualFeedback() {
+  annualError.value = ''
+  closedYear.value = null
+}
+function showWriteError(error: unknown) {
+  closedYear.value = readClosedBookYearConflict(error)
+  if (!closedYear.value) annualError.value = error instanceof Error ? error.message : String(error)
+}
 async function loadAnnualUse(row: Asset) {
   const targetYear = year.value
-  annualError.value = ''
+  clearAnnualFeedback()
   revisionPreview.value = null
   annualUse.value = null
   confirmationPreview.value = null
@@ -164,7 +175,7 @@ async function loadAnnualUse(row: Asset) {
 }
 async function previewServiceDate() {
   if (!selectedAsset.value || !serviceDateValue.value || !serviceDateReason.value.trim()) return
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
     serviceDatePreview.value = await post<components['schemas']['FixedAssetServiceDateRevisionPreview']>(
       `/api/v1/fixed-assets/${selectedAsset.value.id}/service-date/revisions/preview`,
@@ -174,55 +185,73 @@ async function previewServiceDate() {
   } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
 }
 async function confirmServiceDate() {
-  if (!selectedAsset.value || !serviceDateValue.value || !serviceDatePreview.value) return
+  const asset = selectedAsset.value
+  const targetYear = year.value
+  if (!asset || !serviceDateValue.value || !serviceDatePreview.value || annualBusy.value) return
   annualBusy.value = true
+  clearAnnualFeedback()
   try {
     const updated = await post<Asset>(
-      `/api/v1/fixed-assets/${selectedAsset.value.id}/service-date/revisions`,
-      { expected_version: selectedAsset.value.version, in_service_date: serviceDateValue.value,
+      `/api/v1/fixed-assets/${asset.id}/service-date/revisions`,
+      { expected_version: asset.version, in_service_date: serviceDateValue.value,
         reason: serviceDateReason.value, preview_token: serviceDatePreview.value.preview_token },
     )
+    if (selectedAsset.value !== asset || year.value !== targetYear) return
     selectedAsset.value = updated
     serviceDatePreview.value = null
     await loadAnnualUse(updated)
     await load()
-  } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) {
+    if (selectedAsset.value === asset && year.value === targetYear) showWriteError(e)
+  }
   finally { annualBusy.value = false }
 }
 async function saveEstimate() {
-  if (!selectedAsset.value || annualPercentage.value === null) return
+  const asset = selectedAsset.value
+  const targetYear = year.value
+  if (!asset || annualPercentage.value === null || annualBusy.value) return
   annualBusy.value = true
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
-    annualUse.value = await put<components['schemas']['FixedAssetAnnualUseRead']>(
-      `/api/v1/fixed-assets/${selectedAsset.value.id}/annual-use/${year.value}`,
+    const updated = await put<components['schemas']['FixedAssetAnnualUseRead']>(
+      `/api/v1/fixed-assets/${asset.id}/annual-use/${targetYear}`,
       { estimated_business_percentage: annualPercentage.value },
     )
+    if (selectedAsset.value !== asset || year.value !== targetYear) return
+    annualUse.value = updated
     await load()
-  } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) {
+    if (selectedAsset.value === asset && year.value === targetYear) showWriteError(e)
+  }
   finally { annualBusy.value = false }
 }
 async function confirmActual() {
-  if (!selectedAsset.value || annualPercentage.value === null || !confirmationPreview.value) return
+  const asset = selectedAsset.value
+  const targetYear = year.value
+  if (!asset || annualPercentage.value === null || !confirmationPreview.value || annualBusy.value) return
   annualBusy.value = true
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
-    annualUse.value = await post<components['schemas']['FixedAssetAnnualUseRead']>(
-      `/api/v1/fixed-assets/${selectedAsset.value.id}/annual-use/${year.value}/confirm`,
+    const updated = await post<components['schemas']['FixedAssetAnnualUseRead']>(
+      `/api/v1/fixed-assets/${asset.id}/annual-use/${targetYear}/confirm`,
       { actual_business_percentage: annualPercentage.value,
         preview_token: confirmationPreview.value.preview_token,
         reason: confirmationReason.value },
     )
+    if (selectedAsset.value !== asset || year.value !== targetYear) return
+    annualUse.value = updated
     confirmationPreview.value = null
     confirmationReason.value = ''
     await load()
-  } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) {
+    if (selectedAsset.value === asset && year.value === targetYear) showWriteError(e)
+  }
   finally { annualBusy.value = false }
 }
 async function previewActual() {
-  if (!selectedAsset.value || annualPercentage.value === null) return
+  if (!selectedAsset.value || annualPercentage.value === null || annualBusy.value) return
   annualBusy.value = true
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
     confirmationPreview.value = await post<components['schemas']['FixedAssetAnnualConfirmPreview']>(
       `/api/v1/fixed-assets/${selectedAsset.value.id}/annual-use/${year.value}/confirm/preview`,
@@ -233,7 +262,7 @@ async function previewActual() {
 }
 async function previewCorrection() {
   if (!selectedAsset.value || !annualUse.value || annualPercentage.value === null || !correctionReason.value.trim()) return
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
     revisionPreview.value = await post<components['schemas']['FixedAssetAnnualRevisionPreview']>(
       `/api/v1/fixed-assets/${selectedAsset.value.id}/annual-use/${year.value}/revisions/preview`,
@@ -243,20 +272,26 @@ async function previewCorrection() {
   } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
 }
 async function confirmCorrection() {
-  if (!selectedAsset.value || !annualUse.value || !revisionPreview.value || annualPercentage.value === null) return
+  const asset = selectedAsset.value
+  const targetYear = year.value
+  if (!asset || !annualUse.value || !revisionPreview.value || annualPercentage.value === null || annualBusy.value) return
   annualBusy.value = true
-  annualError.value = ''
+  clearAnnualFeedback()
   try {
-    annualUse.value = await post<components['schemas']['FixedAssetAnnualUseRead']>(
-      `/api/v1/fixed-assets/${selectedAsset.value.id}/annual-use/${year.value}/revisions`,
+    const updated = await post<components['schemas']['FixedAssetAnnualUseRead']>(
+      `/api/v1/fixed-assets/${asset.id}/annual-use/${targetYear}/revisions`,
       { expected_version: annualUse.value.version, business_percentage: annualPercentage.value,
         reason: correctionReason.value, preview_token: revisionPreview.value.preview_token },
     )
+    if (selectedAsset.value !== asset || year.value !== targetYear) return
+    annualUse.value = updated
     revisionPreview.value = null
     correctionReason.value = ''
-    await loadAnnualUse(selectedAsset.value)
+    await loadAnnualUse(asset)
     await load()
-  } catch (e) { annualError.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) {
+    if (selectedAsset.value === asset && year.value === targetYear) showWriteError(e)
+  }
   finally { annualBusy.value = false }
 }
 onMounted(() => void load())
@@ -286,6 +321,7 @@ watch(year, () => void load())
             <n-text>{{ t('fixedAssets.inServiceDate') }}: {{ selectedAsset.in_service_date ?? t('fixedAssets.pendingInService') }} · {{ t('fixedAssets.useStatus') }}: {{ selectedAsset.use_type === 'MIXED_USE' ? annualUseStatus : `${selectedAsset.business_percentage}%` }}</n-text>
             <n-text v-if="detail">{{ year }} · {{ t('fixedAssets.completedPnl') }}: {{ detail.fixed_asset_depreciation }} · {{ t('fixedAssets.fullYearPlan') }}: {{ detail.planned_fixed_asset_depreciation }} · {{ t('fixedAssets.cumulative') }}: {{ detail.cumulative_depreciation }} · {{ t('fixedAssets.bookValue') }}: {{ detail.opening_book_value }} → {{ detail.closing_book_value }} · {{ t('fixedAssets.plannedBookValue') }}: {{ detail.planned_opening_book_value }} → {{ detail.planned_closing_book_value }}</n-text>
             <n-alert v-if="selectedAsset.use_type === 'MIXED_USE'" :type="annualUse?.provisional === false ? 'success' : 'warning'">{{ t('fixedAssets.useStatus') }}: {{ annualUseStatus }} · {{ t('fixedAssets.realized') }}: {{ annualUse?.full_depreciation ?? '—' }} · {{ t('fixedAssets.privateUseReduction') }}: {{ annualUse?.private_use_reduction ?? '—' }} · {{ t('fixedAssets.netPnl') }}: {{ annualUse?.net_pnl_effect ?? '—' }}</n-alert>
+            <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" />
             <n-alert v-if="annualError" type="error">{{ annualError }}</n-alert>
             <n-space v-if="selectedAsset.pending_in_service" align="center">
               <n-date-picker

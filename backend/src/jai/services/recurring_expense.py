@@ -31,6 +31,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from jai.db import set_rls_company
 from jai.models._enums import PaidBy, PlCostBasis, RecurringFrequency
 from jai.models.company import Company
 from jai.models.dictionary import ExpenseCategory
@@ -43,11 +44,13 @@ from jai.schemas.recurring_expense import (
     RecurringExpenseRead,
     RunNowResponse,
 )
+from jai.services.book_guard import begin_write, guard_years
 from jai.services.expense import (
     _load_vat_rate,
     _load_vat_treatment,
     compute_expense_amounts,
     compute_stored_cost_preview,
+    expense_pl_years,
     resolve_deductible,
 )
 
@@ -161,7 +164,7 @@ async def _load_recurring_expense(
     stmt = select(RecurringExpense).where(
         RecurringExpense.id == recurring_id,
         RecurringExpense.company_id == company_id,
-    )
+    ).execution_options(populate_existing=True)
     result = await session.execute(stmt)
     rec = result.scalar_one_or_none()
     if rec is None:
@@ -309,6 +312,7 @@ async def create_recurring_expense(
     creator_id: uuid.UUID | None,
 ) -> RecurringExpenseRead:
     """Create a new recurring expense template."""
+    await begin_write(session, company_id)
     rec = RecurringExpense()
     rec.occurrences_generated = 0
     rec.last_generated_at = None
@@ -343,6 +347,7 @@ async def update_recurring_expense(
     ``next_run_date`` is reset to the new ``start_date``).
     Also supports toggling ``active`` to pause/resume.
     """
+    await begin_write(session, company_id)
     rec = await _load_recurring_expense(session, recurring_id, company_id)
 
     old_start = rec.start_date
@@ -368,7 +373,17 @@ async def delete_recurring_expense(
     column is set to NULL by the DB ON DELETE SET NULL constraint so they
     remain as independent accounting records (D3).
     """
+    await begin_write(session, company_id)
     rec = await _load_recurring_expense(session, recurring_id, company_id)
+    postings = await session.scalars(select(Expense).where(
+        Expense.company_id == company_id, Expense.recurring_expense_id == rec.id,
+        Expense.is_draft.is_(False),
+    ))
+    affected = set()
+    for posting in postings:
+        affected.add(posting.expense_date.year)
+        affected.update(expense_pl_years(posting))
+    await guard_years(session, *affected)
     await session.delete(rec)
     await session.commit()
 
@@ -534,6 +549,7 @@ async def _generate_one(
     exp.base_net_amount = rec.net_amount
     exp.base_vat_amount = rec.vat_amount
     exp.base_gross_amount = rec.gross_amount
+    await guard_years(session, exp.expense_date.year, *expense_pl_years(exp))
 
     session.add(exp)
 
@@ -577,17 +593,26 @@ async def generate_due_recurring_expenses_all(
         )
         .order_by(RecurringExpense.next_run_date.asc())
     )
-    result = await session.execute(stmt)
-    templates = list(result.scalars().all())
-
+    # Discover candidates without reading mutable template state into the ORM.
+    # All company locks precede row reads and are taken in stable order.
+    company_ids = sorted(set(await session.scalars(
+        stmt.with_only_columns(RecurringExpense.company_id).order_by(None)
+    )))
+    for company_id in company_ids:
+        await begin_write(session, company_id)
     company_currencies: dict[uuid.UUID, str] = {}
     total_generated = 0
-    for rec in templates:
-        generated = await _generate_one(
-            session, rec, today, company_currencies=company_currencies
-        )
-        if generated:
-            total_generated += 1
+    async with session.begin_nested():
+        for company_id in company_ids:
+            await set_rls_company(session, company_id)
+            templates = await session.scalars(
+                stmt.where(RecurringExpense.company_id == company_id)
+                .execution_options(populate_existing=True)
+            )
+            for rec in templates:
+                total_generated += await _generate_one(
+                    session, rec, today, company_currencies=company_currencies,
+                )
 
     return total_generated
 
@@ -612,17 +637,13 @@ async def generate_due_for_template(
         ``generated`` = count of draft expenses created; ``next_run_date``
         = the template's next_run_date after the run.
     """
-    rec = await _load_recurring_expense(session, recurring_id, company_id)
-    today = date.today()
-
-    company_currencies: dict[uuid.UUID, str] = {}
-    total_generated = 0
-    generated = await _generate_one(
-        session, rec, today, company_currencies=company_currencies
-    )
-    if generated:
-        total_generated += 1
-
-    await session.commit()
+    try:
+        await begin_write(session, company_id)
+        rec = await _load_recurring_expense(session, recurring_id, company_id)
+        generated = await _generate_one(session, rec, date.today(), company_currencies={})
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
     await session.refresh(rec)
-    return RunNowResponse(generated=total_generated, next_run_date=rec.next_run_date)
+    return RunNowResponse(generated=int(generated), next_run_date=rec.next_run_date)

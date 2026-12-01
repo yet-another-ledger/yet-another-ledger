@@ -36,6 +36,7 @@ from jai.schemas.battery import (
     BatteryConflictResponse,
     BatteryEvidenceRead,
 )
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.services import battery
 from jai.services.battery import BatteryConflict
 from jai.services.storage import ReceiptValidationError, get_storage
@@ -108,7 +109,7 @@ async def preview_asset(
     response_model=BatteryAssetRead,
     status_code=201,
     responses={
-        409: {"model": BatteryConflictResponse},
+        409: {"model": BatteryConflictResponse | ClosedBookYearConflictResponse},
         422: {"model": BatteryConflictResponse},
     },
 )
@@ -165,7 +166,10 @@ async def preview_asset_revision(
 @router.post(
     "/{asset_id}/revisions",
     response_model=BatteryAssetRead,
-    responses={409: {"model": BatteryConflictResponse}, 422: {"model": BatteryConflictResponse}},
+    responses={
+        409: {"model": BatteryConflictResponse | ClosedBookYearConflictResponse},
+        422: {"model": BatteryConflictResponse},
+    },
 )
 async def revise_asset(
     asset_id: uuid.UUID,
@@ -214,7 +218,7 @@ async def get_annual_use(
     "/{asset_id}/annual-use/{year}",
     response_model=BatteryAnnualUseRead,
     responses={
-        409: {"model": BatteryConflictResponse},
+        409: {"model": BatteryConflictResponse | ClosedBookYearConflictResponse},
         422: {"model": BatteryConflictResponse},
     },
 )
@@ -282,7 +286,10 @@ async def preview_annual_revision(
 @router.post(
     "/{asset_id}/annual-use/{year}/revisions",
     response_model=BatteryAnnualUseRead,
-    responses={409: {"model": BatteryConflictResponse}, 422: {"model": BatteryConflictResponse}},
+    responses={
+        409: {"model": BatteryConflictResponse | ClosedBookYearConflictResponse},
+        422: {"model": BatteryConflictResponse},
+    },
 )
 async def revise_annual_use(
     asset_id: uuid.UUID,
@@ -321,7 +328,7 @@ async def get_annual_revisions(
     "/{asset_id}/annual-use/{year}/confirm",
     response_model=BatteryAnnualUseRead,
     responses={
-        409: {"model": BatteryConflictResponse},
+        409: {"model": BatteryConflictResponse | ClosedBookYearConflictResponse},
         422: {"model": BatteryConflictResponse},
     },
 )

@@ -66,6 +66,7 @@ from jai.schemas.agent_tools import (
     UpdateQuoteDraftInput,
     VatOptionsOutput,
 )
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.customer import CustomerWrite
 from jai.schemas.invoice import InvoiceWrite
 from jai.schemas.quote import QuoteWrite
@@ -110,6 +111,7 @@ from jai.services.agent_receipts import (
     submit_receipt as submit_receipt_service,
 )
 from jai.services.agent_tokens import AgentPrincipal, authenticate_token, require_agent_scope
+from jai.services.book_guard import BookYearWriteConflict
 from jai.services.storage import get_storage
 
 _ALLOWED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
@@ -443,6 +445,13 @@ _TOOL_INPUT_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+class _BookYearToolError(ToolError):
+    """A safe, typed close conflict to retain through MCP's text error channel."""
+
+    def __init__(self, conflict: BookYearWriteConflict) -> None:
+        super().__init__(ClosedBookYearConflictResponse(detail=conflict.detail).model_dump_json())
+
+
 class SafeMCPServer(MCPServer):
     """Map SDK argument validation text to a fixed error before it can echo input."""
 
@@ -461,6 +470,10 @@ class SafeMCPServer(MCPServer):
             return await super().call_tool(name, arguments, context)
         except ToolError as exc:
             cause = exc.__cause__
+            if isinstance(exc, _BookYearToolError):
+                raise
+            if isinstance(cause, _BookYearToolError):
+                raise cause from None
             direct_code = str(exc)
             safe_code = (
                 direct_code
@@ -919,6 +932,8 @@ async def create_mileage_expense_tool(
             preview_token=preview_token,
         )
         return await create_mileage_expense_service(get_session_maker(), principal, request)
+    except BookYearWriteConflict as exc:
+        raise _BookYearToolError(exc) from None
     except HTTPException as exc:
         detail = exc.detail
         code = detail.get("code") if isinstance(detail, dict) else None

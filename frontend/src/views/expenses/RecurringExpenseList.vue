@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, computed, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import {
   NButton, NSpace, NDataTable, NAlert, NSpin,
   NPagination, NSelect, NTag, NPopconfirm, NModal, NForm,
@@ -28,6 +30,7 @@ type VatRateListResponse = components['schemas']['VatRateListResponse']
 
 const { t } = useI18n()
 const store = useRecurringExpensesStore()
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 
 const categories = ref<ExpenseCategoryRead[]>([])
 const vatTreatments = ref<VatTreatmentRead[]>([])
@@ -226,13 +229,15 @@ async function handleSaveModal() {
 async function handleRunNow(id: string) {
   runningId.value = id
   runResult.value = null
+  closedYear.value = null
   try {
     const res = await store.runNow(id)
     runResult.value = t('recurring.runNowResult', { generated: res.generated, next: res.next_run_date })
     void store.fetchRecurringExpenses()
     // Also refresh expenses list if it's open
   } catch (e: unknown) {
-    runResult.value = e instanceof ApiError ? e.message : String(e)
+    closedYear.value = readClosedBookYearConflict(e)
+    if (!closedYear.value) runResult.value = e instanceof ApiError ? e.message : String(e)
   } finally {
     runningId.value = null
   }
@@ -240,11 +245,13 @@ async function handleRunNow(id: string) {
 
 async function handleDelete(id: string) {
   deletingId.value = id
+  closedYear.value = null
+  runResult.value = null
   try {
     await store.deleteRecurringExpense(id)
     void store.fetchRecurringExpenses()
-  } catch {
-    // error in store
+  } catch (e) {
+    closedYear.value = readClosedBookYearConflict(e)
   } finally {
     deletingId.value = null
   }
@@ -421,7 +428,8 @@ const columns = computed(() => [
             </n-space>
           </div>
 
-          <n-alert v-if="store.error" type="error" style="margin-bottom: 16px">{{ store.error }}</n-alert>
+          <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" style="margin-bottom: 16px" />
+          <n-alert v-else-if="store.error" type="error" style="margin-bottom: 16px">{{ store.error }}</n-alert>
           <n-alert v-if="runResult" type="info" closable style="margin-bottom: 16px" @close="runResult = null">
             {{ runResult }}
           </n-alert>

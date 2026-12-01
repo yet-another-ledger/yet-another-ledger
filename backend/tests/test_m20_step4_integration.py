@@ -123,9 +123,11 @@ def test_optional_asset_contract_is_additive_and_uses_d1_defaults() -> None:
 def test_expense_submission_conflict_is_declared_in_openapi() -> None:
     operation = app.openapi()["paths"]["/api/v1/expenses"]["post"]
     conflict = operation["responses"]["409"]
-    assert conflict["content"]["application/json"]["schema"]["$ref"].endswith(
-        "/ExpenseConflictRead"
-    )
+    variants = conflict["content"]["application/json"]["schema"]["anyOf"]
+    assert {item["$ref"] for item in variants} == {
+        "#/components/schemas/ExpenseConflictRead",
+        "#/components/schemas/ClosedBookYearConflictResponse",
+    }
     assert app.openapi()["components"]["schemas"]["ExpenseConflictRead"]["properties"] == {
         "detail": {"title": "Detail", "type": "string"}
     }

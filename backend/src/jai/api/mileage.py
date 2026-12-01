@@ -12,6 +12,7 @@ from jai.api.expenses import _owner_only, _require_company_id
 from jai.auth.deps import current_mfa_user
 from jai.db import get_session
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse, StatusConflictResponse
 from jai.schemas.mileage import (
     MileageCalculationRead,
     MileageCalculationRequest,
@@ -192,7 +193,8 @@ async def update_mileage_transport_type(
 
 
 @router.delete(
-    "/mileage-transport-types/{transport_type_id}", status_code=status.HTTP_204_NO_CONTENT
+    "/mileage-transport-types/{transport_type_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def delete_mileage_transport_type(
     transport_type_id: uuid.UUID,
@@ -263,7 +265,10 @@ async def update_mileage_rate(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-@router.delete("/mileage-rates/{rate_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/mileage-rates/{rate_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": ClosedBookYearConflictResponse}},
+)
 async def delete_mileage_rate(
     rate_id: uuid.UUID,
     user: User = Depends(current_mfa_user),
@@ -297,7 +302,8 @@ async def calculate_mileage_expense(
 
 
 @router.post(
-    "/mileage-expenses", response_model=MileageExpenseRead, status_code=status.HTTP_201_CREATED
+    "/mileage-expenses", response_model=MileageExpenseRead, status_code=status.HTTP_201_CREATED,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def create_mileage_expense(
     body: MileageExpenseWrite,
@@ -366,7 +372,8 @@ async def preview_mileage_rate_recalculation(
 
 
 @router.post(
-    "/mileage-expenses/rate-recalculation/apply", response_model=MileageRecalculationApplyRead
+    "/mileage-expenses/rate-recalculation/apply", response_model=MileageRecalculationApplyRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
 )
 async def apply_mileage_rate_recalculation(
     body: MileageRecalculationApplyRequest,
@@ -399,7 +406,10 @@ async def get_mileage_expense(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-@router.put("/mileage-expenses/{trip_id}", response_model=MileageExpenseRead)
+@router.put(
+    "/mileage-expenses/{trip_id}", response_model=MileageExpenseRead,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
+)
 async def update_mileage_expense(
     trip_id: uuid.UUID,
     body: MileageExpenseWrite,
@@ -421,7 +431,10 @@ async def update_mileage_expense(
         ) from exc
 
 
-@router.delete("/mileage-expenses/{trip_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/mileage-expenses/{trip_id}", status_code=status.HTTP_204_NO_CONTENT,
+    responses={409: {"model": StatusConflictResponse | ClosedBookYearConflictResponse}},
+)
 async def delete_mileage_expense(
     trip_id: uuid.UUID,
     user: User = Depends(current_mfa_user),

@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models.dictionary import ExpenseCategory, PaymentMethod, Unit
+from jai.models.expense import Expense
 from jai.schemas.dictionary import (
     ExpenseCategoryListResponse,
     ExpenseCategoryRead,
@@ -40,6 +41,8 @@ from jai.schemas.dictionary import (
     UnitRead,
     UnitWrite,
 )
+from jai.services.book_guard import begin_write, guard_years
+from jai.services.expense import expense_pl_years
 
 # ---------------------------------------------------------------------------
 # Seed data
@@ -262,6 +265,7 @@ async def create_expense_category(
     data: ExpenseCategoryWrite,
     company_id: uuid.UUID,
 ) -> ExpenseCategoryRead:
+    await begin_write(session, company_id)
     await _check_ec_name_unique(session, company_id, data.name)
     obj = ExpenseCategory(
         company_id=company_id,
@@ -284,9 +288,14 @@ async def create_expense_category(
 
 async def update_expense_category(
     session: AsyncSession,
-    obj: ExpenseCategory,
+    category_id: uuid.UUID,
+    company_id: uuid.UUID,
     data: ExpenseCategoryWrite,
 ) -> ExpenseCategoryRead:
+    await begin_write(session, company_id)
+    obj = await get_expense_category(session, category_id, company_id)
+    if obj is None:
+        raise LookupError("Expense category not found.")
     await _check_ec_name_unique(session, obj.company_id, data.name, exclude_id=obj.id)
     obj.name = data.name
     obj.description = data.description
@@ -303,7 +312,22 @@ async def update_expense_category(
     return _ec_to_read(obj)
 
 
-async def delete_expense_category(session: AsyncSession, obj: ExpenseCategory) -> None:
+async def delete_expense_category(
+    session: AsyncSession, category_id: uuid.UUID, company_id: uuid.UUID,
+) -> None:
+    await begin_write(session, company_id)
+    obj = await get_expense_category(session, category_id, company_id)
+    if obj is None:
+        raise LookupError("Expense category not found.")
+    expenses = await session.scalars(select(Expense).where(
+        Expense.company_id == company_id, Expense.category_id == obj.id,
+        Expense.is_draft.is_(False),
+    ))
+    affected: set[int] = set()
+    for expense in expenses:
+        affected.add(expense.expense_date.year)
+        affected.update(expense_pl_years(expense))
+    await guard_years(session, *affected)
     await session.delete(obj)
     await session.flush()
 

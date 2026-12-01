@@ -17,6 +17,8 @@
 import { ref, onBeforeUnmount, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { localDateStr, localDateTimestamp } from '../../utils/date'
 import { secureUuid } from '../../utils/uuid'
 import { useExpenseCostPreview } from '../../composables/useExpenseCostPreview'
@@ -65,6 +67,7 @@ const assetReportBusinessPercentage = computed(() =>
 const assetPreview = ref<FixedAssetPreviewResult | null>(null)
 const assetPreviewLoading = ref(false)
 const assetPreviewError = ref<string | null>(null)
+const assetClosedYear = ref<ClosedBookYearConflict | null>(null)
 const recognizedProduct = ref<{ name: string | null; brand: string | null; model: string | null }>({ name: null, brand: null, model: null })
 const recognizedProductVersion = ref(0)
 const residualEstimateCostInputs = computed<components['schemas']['ExpenseCostPreviewRequest'] | null>(() => {
@@ -158,6 +161,7 @@ function invalidateAssetPreview() {
   assetPreviewVersion += 1
   assetPreview.value = null
   assetPreviewError.value = null
+  assetClosedYear.value = null
   assetPreviewLoading.value = false
 }
 
@@ -197,6 +201,7 @@ watch(assetUseType, (value, previous) => {
 const loading = ref(false)
 const saving = ref(false)
 const pageError = ref<string | null>(null)
+const expenseClosedYear = ref<ClosedBookYearConflict | null>(null)
 const saveSuccess = ref(false)
 
 // ---- Attachment state ----
@@ -204,6 +209,7 @@ const attachments = ref<ExpenseAttachmentRead[]>([])
 const attachLoading = ref(false)
 const attachUploading = ref(false)
 const attachError = ref<string | null>(null)
+const attachmentClosedYear = ref<ClosedBookYearConflict | null>(null)
 const deletingAttachId = ref<string | null>(null)
 const uncertainAttachmentId = ref<string | null>(null)
 const recheckingAttachments = ref(false)
@@ -263,6 +269,7 @@ async function previewFixedAsset() {
   const requestVersion = ++assetPreviewVersion
   assetPreviewLoading.value = true
   assetPreviewError.value = null
+  assetClosedYear.value = null
   try {
     const result = await post<FixedAssetPreviewResult>(
       `/api/v1/fixed-assets/expenses/${expenseId.value}/conversion-preview`,
@@ -292,6 +299,8 @@ async function confirmFixedAssetConversion() {
   const version = pageVersion
   const requestVersion = ++assetConversionVersion
   assetConversionLoading.value = true
+  assetPreviewError.value = null
+  assetClosedYear.value = null
   try {
     const converted = await post<components['schemas']['FixedAssetRead']>('/api/v1/fixed-assets/expenses/' + targetId + '/convert', {
       asset_name: assetName.value,
@@ -310,7 +319,8 @@ async function confirmFixedAssetConversion() {
     }
   } catch (error: unknown) {
     if (version === pageVersion && targetId === expenseId.value && requestVersion === assetConversionVersion) {
-      assetPreviewError.value = error instanceof ApiError ? error.message : String(error)
+      assetClosedYear.value = readClosedBookYearConflict(error)
+      if (!assetClosedYear.value) assetPreviewError.value = error instanceof ApiError ? error.message : String(error)
     }
   } finally {
     if (version === pageVersion && targetId === expenseId.value && requestVersion === assetConversionVersion) {
@@ -425,6 +435,8 @@ watch(expenseId, (targetId, previousId) => {
   savedExpenseDate.value = null
   const version = ++pageVersion
   ++aiRequestVersion; clearTreatmentSuggestion(); invalidateVatPreview()
+  expenseClosedYear.value = null
+  attachmentClosedYear.value = null
   pageError.value = null; saveSuccess.value = false; saving.value = false; attachLoading.value = false; attachUploading.value = false; attachments.value = []; lastAiAttachmentId.value = null; lastAiExtractedAttachmentId.value = null; lastAiSuccessfulAttachmentId.value = null
   recognizedProduct.value = { name: null, brand: null, model: null }; recognizedProductVersion.value++
   expenseDate.value = localDateStr(new Date()); categoryId.value = null; supplierName.value = ''; vatTreatmentId.value = null; vatRateId.value = null
@@ -473,6 +485,7 @@ onBeforeUnmount(() => {
 // ---- Save ----
 async function handleSave() {
   if (deletingAttachmentHasAiValues.value) return
+  expenseClosedYear.value = null
   if (isReverseCharge.value && vatAmount.value === null) {
     pageError.value = t('expenses.ai.reverseVatRequired')
     return
@@ -489,7 +502,6 @@ async function handleSave() {
     pageError.value = t('expenses.validationError')
     return
   }
-  resetCostPreview()
   const version = pageVersion
   const targetId = expenseId.value
   ++aiRequestVersion
@@ -569,8 +581,15 @@ async function handleSave() {
     }
   } catch (e: unknown) {
     if (version === pageVersion) {
-      pageError.value = e instanceof ApiError ? e.message : String(e)
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 409) uncertainAssetSubmission.value = null
+      expenseClosedYear.value = readClosedBookYearConflict(e)
+      if (expenseClosedYear.value) {
+        uncertainAssetSubmission.value = null
+        clientSubmissionId.value = null
+      } else {
+        resetCostPreview()
+        pageError.value = e instanceof ApiError ? e.message : String(e)
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 409) uncertainAssetSubmission.value = null
+      }
     }
   } finally {
     if (version === pageVersion) saving.value = false
@@ -617,6 +636,8 @@ async function handleDeleteAttachment(id: string) {
   if (attachmentListBusy.value) return
   const version = pageVersion, targetExpense = expenseId.value
   deletingAttachId.value = id
+  attachmentClosedYear.value = null
+  attachError.value = null
   try {
     await store.deleteAttachment(id)
     if (version !== pageVersion || targetExpense !== expenseId.value) return
@@ -624,6 +645,8 @@ async function handleDeleteAttachment(id: string) {
     withdrawAttachmentValues(id)
   } catch (e: unknown) {
     if (version === pageVersion && targetExpense === expenseId.value) {
+      attachmentClosedYear.value = readClosedBookYearConflict(e)
+      if (attachmentClosedYear.value) return
       // A transport error, server error, or 404 does not prove that deletion
       // failed: the server may have committed before the response was lost.
       try {
@@ -954,6 +977,7 @@ async function handleAiExtract(attachmentId: string) {
           </div>
 
           <n-spin :show="loading">
+            <BookYearClosedAlert v-if="expenseClosedYear" :conflict="expenseClosedYear" style="margin-bottom: 16px" />
             <n-alert v-if="pageError" type="error" closable style="margin-bottom: 16px">{{ pageError }}</n-alert>
             <n-alert v-if="saveSuccess" type="success" closable style="margin-bottom: 16px">{{ t('expenses.saveSuccess') }}</n-alert>
 
@@ -1224,6 +1248,7 @@ async function handleAiExtract(attachmentId: string) {
                       <n-button secondary attr-type="submit" :loading="assetPreviewLoading" @click.prevent="previewFixedAsset">
                         {{ t('fixedAssets.previewButton') }}
                       </n-button>
+                      <BookYearClosedAlert v-if="assetClosedYear" :conflict="assetClosedYear" />
                       <n-alert v-if="assetPreviewError" type="error" :show-icon="false">{{ assetPreviewError }}</n-alert>
                       <template v-if="assetPreview">
                         <n-text>{{ t('fixedAssets.acquisitionCost') }}: {{ assetPreview.acquisition_cost }}</n-text>
@@ -1285,6 +1310,7 @@ async function handleAiExtract(attachmentId: string) {
                     </n-button>
                   </n-upload>
 
+                  <BookYearClosedAlert v-if="attachmentClosedYear" :conflict="attachmentClosedYear" style="margin-bottom: 8px" />
                   <n-alert v-if="attachError" type="error" size="small" closable style="margin-bottom: 8px">
                     {{ attachError }}
                   </n-alert>

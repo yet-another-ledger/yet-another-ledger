@@ -77,8 +77,6 @@ from jai.models._enums import (
     ExpenseKind,
     InvoiceDocumentKind,
     InvoiceStatus,
-    PlCostBasis,
-    VatTreatmentEffect,
 )
 from jai.models.document import InvoiceCorrection
 from jai.models.expense import Expense
@@ -88,7 +86,8 @@ from jai.models.invoice import Invoice
 from jai.models.mileage import MileageTrip
 from jai.schemas.income_tax import IncomeTaxSourceKind
 from jai.schemas.report import ExternalSaleReportReference, ProfitLossReport, ProfitLossSeriesItem
-from jai.services.expense import compute_annual_pl_cost, compute_pl_cost_basis
+from jai.services.expense import expense_pl_slice as _annual_slice
+from jai.services.expense import expense_pl_years
 from jai.services.money import quantize_to_minor_unit
 
 # ---------------------------------------------------------------------------
@@ -145,33 +144,6 @@ def _anniversary_date(expense_date: date, year: int) -> date:
     if month == 2 and day == 29 and not isleap(year):
         day = 28
     return date(year, month, day)
-
-
-def _annual_slice(expense: Expense) -> Decimal:
-    """Compute the annual depreciation slice for one expense, rounded to cents.
-
-    annual_slice = base_net_amount × (business_percentage / 100) ÷ depreciation_years
-
-    The result is immediately quantised to the currency's minor unit (EUR = 2 dp,
-    ROUND_HALF_UP) so that every per-expense slice entering the accumulation
-    buckets is already at "to-the-cent" precision (M7.5 / D6).
-    """
-    if ExpenseKind(expense.kind) == ExpenseKind.MILEAGE:
-        net = Decimal(str(expense.base_net_amount))
-    else:
-        net = compute_pl_cost_basis(
-            Decimal(str(expense.base_net_amount)),
-            Decimal(str(expense.base_vat_amount)),
-            VatTreatmentEffect(expense.vat_treatment_effect),
-            expense.deductible,
-            PlCostBasis(expense.pl_cost_basis),
-            expense.vat_treatment_code,
-            Decimal(str(expense.base_gross_amount)),
-        )
-    biz_pct = Decimal(str(expense.business_percentage))
-    return compute_annual_pl_cost(
-        net, biz_pct, int(expense.depreciation_years), expense.include_in_pl
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -364,9 +336,7 @@ async def read_profit_loss_contributions(
         kind: IncomeTaxSourceKind = (
             "mileage" if ExpenseKind(expense.kind) == ExpenseKind.MILEAGE else "expense"
         )
-        for year in range(expense.expense_date.year, expense.expense_date.year + int(
-            expense.depreciation_years
-        )):
+        for year in expense_pl_years(expense):
             anniversary = _anniversary_date(expense.expense_date, year)
             if date_from <= anniversary <= date_to:
                 contributions.append(ProfitLossContribution(

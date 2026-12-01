@@ -3051,6 +3051,15 @@
     "evidenceAtClose": "关账时的证据",
     "noEvidenceAtClose": "此版本关账时未保存来源证据。",
     "bookRowEvidence": "账簿行来源",
+    "expenseAttachments": "费用原件",
+    "downloadAttachment": "下载 {filename}",
+    "attachmentExpense": "费用",
+    "attachmentFileDetails": "{mime} · {bytes} 字节",
+    "attachmentSource": {
+      "expense_upload": "直接上传至费用",
+      "receipt_inbox": "收据收件箱"
+    },
+    "attachmentDownloadFailed": "无法下载费用原件。",
     "accrualEvidence": "权责发生制来源",
     "assetRegisterVersion": "资产登记版本",
     "assetAcquisitionDate": "购置日期",

@@ -4419,6 +4419,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/book-years/{year}/versions/{version}/attachments/{attachment_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Book Close Attachment
+         * @description Download the original expense attachment retained by this exact close version.
+         */
+        get: operations["download_book_close_attachment_api_v1_book_years__year__versions__version__attachments__attachment_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/receipt-inbox": {
         parameters: {
             query?: never;
@@ -7686,6 +7706,27 @@ export interface components {
             /** Provisional */
             provisional: boolean;
         };
+        /** BookCloseAttachmentError */
+        BookCloseAttachmentError: {
+            detail: components["schemas"]["BookCloseAttachmentErrorDetail"];
+        };
+        /** BookCloseAttachmentErrorDetail */
+        BookCloseAttachmentErrorDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "book_close_attachment_not_found";
+            /** Year */
+            year: number;
+            /** Version */
+            version: number;
+            /**
+             * Attachment Id
+             * Format: uuid
+             */
+            attachment_id: string;
+        };
         /** BookCloseBankCoverage */
         BookCloseBankCoverage: {
             /**
@@ -7749,6 +7790,41 @@ export interface components {
             owner_movements?: components["schemas"]["BankOwnerMovementRead"][];
             /** Fixed Assets */
             fixed_assets?: components["schemas"]["BookCloseFixedAssetEvidence"][];
+            /** Expense Attachments */
+            expense_attachments?: components["schemas"]["BookCloseExpenseAttachment"][];
+        };
+        /** BookCloseExpenseAttachment */
+        BookCloseExpenseAttachment: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /** Filename */
+            filename: string | null;
+            /** Mime Type */
+            mime_type: string;
+            /** Byte Size */
+            byte_size: number;
+            /** Actor Id */
+            actor_id: string | null;
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "expense_upload" | "receipt_inbox";
+            /** Receipt Inbox Id */
+            receipt_inbox_id: string | null;
         };
         /** BookCloseFixedAssetEvidence */
         BookCloseFixedAssetEvidence: {
@@ -7888,6 +7964,47 @@ export interface components {
             /** Link Revision */
             link_revision?: number | null;
         };
+        /** BookCloseSubsequentExpenseAttachment */
+        BookCloseSubsequentExpenseAttachment: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /** Filename */
+            filename: string | null;
+            /** Mime Type */
+            mime_type: string;
+            /** Byte Size */
+            byte_size: number;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "expense_upload" | "receipt_inbox";
+            /** Receipt Inbox Id */
+            receipt_inbox_id: string | null;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "expense_attachment";
+        };
         /** BookCloseVersionDetail */
         BookCloseVersionDetail: {
             book_year: components["schemas"]["BookYearIdentity"];
@@ -7897,7 +8014,7 @@ export interface components {
             coverage: components["schemas"]["BookCloseBankCoverage"][];
             at_close_evidence: components["schemas"]["BookCloseEvidence"];
             /** Subsequent Evidence */
-            subsequent_evidence: components["schemas"]["BookCloseSubsequentEvidence"][];
+            subsequent_evidence: (components["schemas"]["BookCloseSubsequentEvidence"] | components["schemas"]["BookCloseSubsequentExpenseAttachment"])[];
         };
         /** BookCloseVersionError */
         BookCloseVersionError: {
@@ -10546,6 +10663,13 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ExpenseRecordedConflictRead */
+        ExpenseRecordedConflictRead: {
+            /** Code */
+            code: string;
+            /** Detail */
+            detail: string;
+        };
         /**
          * ExpenseReport
          * @description Response schema for GET /api/v1/reports/expenses.
@@ -10681,6 +10805,10 @@ export interface components {
             code: string;
             /** Reason */
             reason: string;
+        };
+        /** ExpenseWriteConflictRead */
+        ExpenseWriteConflictRead: {
+            detail: components["schemas"]["ExpenseRecordedConflictRead"];
         };
         /** ExternalSaleReportReference */
         ExternalSaleReportReference: {
@@ -16476,6 +16604,14 @@ export interface components {
              */
             status?: "sent";
         };
+        /**
+         * StatusConflictResponse
+         * @description Existing status conflict with a human-readable detail string.
+         */
+        StatusConflictResponse: {
+            /** Detail */
+            detail: string;
+        };
         /** SubmitReceiptOutput */
         SubmitReceiptOutput: {
             /**
@@ -18389,6 +18525,15 @@ export interface operations {
                     "application/json": components["schemas"]["VatRateTiersRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18992,6 +19137,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedBookYearConflictResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -23833,7 +23987,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BatteryConflictResponse"];
+                    "application/json": components["schemas"]["BatteryConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -23986,7 +24140,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BatteryConflictResponse"];
+                    "application/json": components["schemas"]["BatteryConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -24063,7 +24217,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BatteryConflictResponse"];
+                    "application/json": components["schemas"]["BatteryConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -24233,7 +24387,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BatteryConflictResponse"];
+                    "application/json": components["schemas"]["BatteryConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -24278,7 +24432,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BatteryConflictResponse"];
+                    "application/json": components["schemas"]["BatteryConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -25031,7 +25185,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExpenseConflictRead"];
+                    "application/json": components["schemas"]["ExpenseConflictRead"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -25201,6 +25355,15 @@ export interface operations {
                     "application/json": components["schemas"]["FixedAssetRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -25333,6 +25496,15 @@ export interface operations {
                     "application/json": components["schemas"]["FixedAssetAnnualUseRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -25367,6 +25539,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FixedAssetAnnualUseRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -25509,6 +25690,15 @@ export interface operations {
                     "application/json": components["schemas"]["FixedAssetAnnualUseRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -25577,6 +25767,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FixedAssetRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -25742,6 +25941,15 @@ export interface operations {
                     "application/json": components["schemas"]["ExpenseRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseConflictRead"] | components["schemas"]["ExpenseWriteConflictRead"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -25770,6 +25978,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseWriteConflictRead"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -25972,6 +26189,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -26120,6 +26346,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -26223,6 +26458,15 @@ export interface operations {
                     "application/json": components["schemas"]["MileageExpenseRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -26286,6 +26530,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MileageRecalculationApplyRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -26354,6 +26607,15 @@ export interface operations {
                     "application/json": components["schemas"]["MileageExpenseRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -26382,6 +26644,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -26607,6 +26878,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -26636,6 +26916,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunNowResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -26763,6 +27052,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseWriteConflictRead"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -28063,6 +28361,51 @@ export interface operations {
             };
         };
     };
+    download_book_close_attachment_api_v1_book_years__year__versions__version__attachments__attachment_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+                version: number;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                    "image/webp": string;
+                    "application/pdf": string;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookCloseAttachmentError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_receipt_inbox_api_v1_receipt_inbox_get: {
         parameters: {
             query?: {
@@ -28363,7 +28706,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReceiptInboxConflict"];
+                    "application/json": components["schemas"]["ReceiptInboxConflict"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */

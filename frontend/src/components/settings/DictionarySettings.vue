@@ -43,6 +43,8 @@ import {
   useUnitStore,
 } from '../../stores/dictionaries'
 import { ApiError } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import BookYearClosedAlert from '../reports/BookYearClosedAlert.vue'
 import type { components } from '../../api/schema'
 
 type DictKey = 'vatRates' | 'vatTreatments' | 'paymentMethods' | 'expenseCategories' | 'units'
@@ -60,6 +62,7 @@ const dialog = useDialog()
 const vatStore = useVatStore()
 const pmStore = usePaymentMethodStore()
 const ecStore = useExpenseCategoryStore()
+const expenseCategoryClosedYear = ref<ClosedBookYearConflict | null>(null)
 const unitStore = useUnitStore()
 
 // ============================================================================
@@ -411,11 +414,13 @@ function confirmDeleteEc(row: ExpenseCategoryRead) {
     positiveText: t('expenseCategories.delete'),
     negativeText: t('expenseCategories.cancel'),
     onPositiveClick: async () => {
+      expenseCategoryClosedYear.value = null
       try {
         await ecStore.remove(row.id)
         message.success(t('expenseCategories.deleteSuccess'))
-      } catch {
-        message.error(t('expenseCategories.deleteFailed'))
+      } catch (e) {
+        expenseCategoryClosedYear.value = readClosedBookYearConflict(e)
+        if (!expenseCategoryClosedYear.value) message.error(t('expenseCategories.deleteFailed'))
       }
     },
   })
@@ -618,6 +623,7 @@ onMounted(async () => {
           </n-button>
         </div>
         <n-divider style="margin: 8px 0 12px" />
+        <BookYearClosedAlert v-if="expenseCategoryClosedYear" :conflict="expenseCategoryClosedYear" style="margin-bottom: 12px" />
         <n-spin :show="ecStore.loading">
           <n-alert v-if="ecStore.error" type="error" :title="t('expenseCategories.loadFailed')" style="margin-bottom:12px" />
           <n-data-table :columns="ecColumns" :data="ecStore.items" size="small" :bordered="false" :single-line="false" />

@@ -33,11 +33,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models._enums import SettingLevel
+from jai.models.company import Company
 from jai.models.setting import Setting
 
 # Avoid circular import: ``User`` is only used as a type hint for the
 # convenience wrapper.  Import at runtime inside the function body.
 from jai.models.user import User
+from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
+from jai.services.book_guard import begin_write, closed_years, require_open
 
 # Fallback order: most specific first.
 _FALLBACK_ORDER: list[SettingLevel] = [
@@ -267,6 +270,11 @@ async def set_setting(
         If ``level``/``scope_id`` combination is invalid.
     """
     _validate_level_scope(level, scope_id)
+    if key == SETTING_KEY_VAT_RATE_TIERS and level == SettingLevel.COMPANY:
+        assert scope_id is not None
+        await _guard_vat_rate_tiers(session, scope_id, VatRateTiers.model_validate(
+            value.model_dump(),
+        ))
     raw = value.model_dump(mode="json", exclude_unset=exclude_unset)
     stmt = pg_insert(Setting).values(
         level=level,
@@ -283,6 +291,36 @@ async def set_setting(
 
     # Invalidate cache for this slot.
     _cache.pop(_cache_key(level, scope_id, key), None)
+
+
+async def _guard_vat_rate_tiers(
+    session: AsyncSession, company_id: uuid.UUID, proposed: VatRateTiers,
+) -> None:
+    """Undated filing rules may change only if they leave closed reports unchanged."""
+    from jai.services.reporting.btw import compute_vat_return
+
+    await begin_write(session, company_id)
+    closed = await closed_years(session)
+    if not closed:
+        return
+    current = await get_setting(
+        session, SETTING_KEY_VAT_RATE_TIERS, level=SettingLevel.COMPANY, scope_id=company_id,
+        value_type=VatRateTiers, bypass_cache=True,
+    ) or VatRateTiers()
+    if current == proposed:
+        return
+    company = await session.get(Company, company_id, populate_existing=True)
+    if company is None:
+        return
+    affected = set()
+    for year in closed:
+        for quarter in (1, 2, 3, 4):
+            old = await compute_vat_return(session, company, year, quarter, current)
+            new = await compute_vat_return(session, company, year, quarter, proposed)
+            if old != new:
+                affected.add(year)
+                break
+    require_open(closed, affected)
 
 
 # ---------------------------------------------------------------------------

@@ -5,9 +5,11 @@ import { useI18n } from 'vue-i18n'
 import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NFormItem, NInput, NInputNumber, NList, NListItem, NPagination, NSelect, NSpace, NTag, NText, NUpload } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { ApiError, get, post, postFile, put } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import type { components } from '../../api/schema'
 import { localDateStr } from '../../utils/date'
 import BatteryAuditSnapshot from '../../components/battery/BatteryAuditSnapshot.vue'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 
 type Asset = components['schemas']['BatteryAssetRead']
 type AssetPage = components['schemas']['BatteryAssetListRead']
@@ -31,6 +33,7 @@ const listError = ref('')
 const assetPageSize = 100
 const selected = ref<Asset | null>(null)
 const pageError = ref('')
+const closedYear = ref<ClosedBookYearConflict | null>(null)
 const busy = ref(false)
 const serviceDate = ref(localDateStr(new Date()))
 const ownerConfirms = ref(false)
@@ -169,7 +172,7 @@ function resetAnnual() {
   annualRevisions.value = []
   annualRevisionPreview.value = null
   annualRevisionAck.value = false
-  pageError.value = ''
+  clearWriteFeedback()
 }
 
 function annualTarget() {
@@ -184,6 +187,14 @@ function isCurrent(target: AnnualTarget) {
 }
 function annualUrl(target: AnnualTarget) {
   return `/api/v1/battery-assets/${target.assetId}/annual-use/${target.year}`
+}
+function clearWriteFeedback() {
+  closedYear.value = null
+  pageError.value = ''
+}
+function showWriteError(error: unknown) {
+  closedYear.value = readClosedBookYearConflict(error)
+  if (!closedYear.value) showError(error)
 }
 function showError(error: unknown) {
   if (error instanceof ApiError && error.detail && typeof error.detail === 'object'
@@ -274,7 +285,7 @@ async function loadAsset() {
 async function doPreview() {
   if (!registerExpenseId.value) return
   const generation = registrationGeneration
-  pageError.value = ''
+  clearWriteFeedback()
   try {
     const value = await post<Preview>('/api/v1/battery-assets/preview', {
       acquisition_expense_id: registerExpenseId.value,
@@ -289,7 +300,7 @@ async function registerAsset() {
   if (!registerExpenseId.value || busy.value) return
   const generation = registrationGeneration
   busy.value = true
-  pageError.value = ''
+  clearWriteFeedback()
   try {
     const asset = await post<Asset>('/api/v1/battery-assets', {
       acquisition_expense_id: registerExpenseId.value,
@@ -300,7 +311,7 @@ async function registerAsset() {
     if (generation === registrationGeneration) {
       await router.replace(`/battery-assets/${asset.id}?year=${asset.applicable_years[0]}`)
     }
-  } catch (error) { if (generation === registrationGeneration) showError(error) }
+  } catch (error) { if (generation === registrationGeneration) showWriteError(error) }
   finally { if (generation === registrationGeneration) busy.value = false }
 }
 
@@ -333,7 +344,7 @@ async function previewAssetRevision() {
   if (!selected.value || !assetRevisionReason.value.trim()) return
   const generation = assetRevisionGeneration
   const assetId = selected.value.id
-  pageError.value = ''
+  clearWriteFeedback()
   assetRevisionAck.value = false
   try {
     const result = await post<AssetRevisionPreview>(
@@ -349,11 +360,11 @@ async function previewAssetRevision() {
 }
 
 async function confirmAssetRevision() {
-  if (!selected.value || !assetRevisionPreview.value || !assetRevisionAck.value) return
+  if (!selected.value || !assetRevisionPreview.value || !assetRevisionAck.value || busy.value) return
   const id = selected.value.id
   const generation = assetRevisionGeneration
   busy.value = true
-  pageError.value = ''
+  clearWriteFeedback()
   try {
     await post<Asset>(`/api/v1/battery-assets/${id}/revisions`, assetRevisionBody(true))
     if (generation !== assetRevisionGeneration || selected.value?.id !== id) return
@@ -362,9 +373,11 @@ async function confirmAssetRevision() {
     await Promise.all([loadAssets(), loadAsset()])
   } catch (error) {
     if (generation === assetRevisionGeneration && selected.value?.id === id) {
-      assetRevisionPreview.value = null
-      assetRevisionAck.value = false
-      showError(error)
+      showWriteError(error)
+      if (!closedYear.value) {
+        assetRevisionPreview.value = null
+        assetRevisionAck.value = false
+      }
     }
   } finally {
     if (generation === assetRevisionGeneration && selected.value?.id === id) busy.value = false
@@ -396,7 +409,7 @@ async function saveAnnual() {
     basis_note: basisNote.value,
   }
   annualBusy.value = true
-  pageError.value = ''
+  clearWriteFeedback()
   calculation.value = null
   annualRevisionPreview.value = null
   try {
@@ -427,15 +440,15 @@ async function saveAnnual() {
     // is saved. Normal controls are disabled during the operation as well.
     if (revision === editRevision) applyAnnual(value)
     else annual.value = value
-  } catch (error) { if (isCurrent(target)) showError(error) }
+  } catch (error) { if (isCurrent(target)) showWriteError(error) }
   finally { if (isCurrent(target)) annualBusy.value = false }
 }
 
 async function confirmAnnualRevision() {
   const target = annualTarget()
-  if (!target || !annual.value || !annualRevisionPreview.value || !annualRevisionAck.value) return
+  if (!target || !canEdit.value || !annual.value || !annualRevisionPreview.value || !annualRevisionAck.value) return
   annualBusy.value = true
-  pageError.value = ''
+  clearWriteFeedback()
   try {
     const value = await post<AnnualUse>(`${annualUrl(target)}/revisions`, {
       expected_version: annual.value.version,
@@ -449,7 +462,7 @@ async function confirmAnnualRevision() {
       applyAnnual(value)
       await loadAnnualHistory(target.assetId, target.year)
     }
-  } catch (error) { if (isCurrent(target)) showError(error) }
+  } catch (error) { if (isCurrent(target)) showWriteError(error) }
   finally { if (isCurrent(target)) annualBusy.value = false }
 }
 
@@ -458,7 +471,7 @@ async function calculate() {
   if (!target || !canCalculate.value || !annual.value) return
   const revision = editRevision
   annualBusy.value = true
-  pageError.value = ''
+  clearWriteFeedback()
   calculation.value = null
   try {
     const value = await post<AnnualCalc>(`${annualUrl(target)}/calculate`, {
@@ -474,8 +487,7 @@ async function confirmAnnual() {
   const target = annualTarget()
   if (!target || !canCalculate.value || !calculation.value || !annual.value) return
   annualBusy.value = true
-  pageError.value = ''
-  calculation.value = null
+  clearWriteFeedback()
   try {
     const value = await post<AnnualUse>(`${annualUrl(target)}/confirm`, {
       expected_version: annual.value.version,
@@ -484,7 +496,12 @@ async function confirmAnnual() {
     if (!isCurrent(target)) return
     applyAnnual(value)
     calculation.value = null
-  } catch (error) { if (isCurrent(target)) showError(error) }
+  } catch (error) {
+    if (isCurrent(target)) {
+      showWriteError(error)
+      if (!closedYear.value) calculation.value = null
+    }
+  }
   finally { if (isCurrent(target)) annualBusy.value = false }
 }
 
@@ -544,6 +561,7 @@ onBeforeUnmount(() => { assetHistoryGeneration += 1; assetRevisionGeneration += 
 <template>
   <main class="battery-page">
     <h1>{{ t('battery.title') }}</h1>
+    <BookYearClosedAlert v-if="closedYear" :conflict="closedYear" style="margin-bottom: 16px" />
     <n-alert v-if="pageError" type="error" style="margin-bottom: 16px">{{ pageError }}</n-alert>
 
     <n-card v-if="registerExpenseId" :title="t('battery.registerTitle')" style="margin-bottom: 20px">

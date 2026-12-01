@@ -13,6 +13,7 @@ from jai.auth.deps import current_mfa_user
 from jai.config import get_settings
 from jai.db import get_session
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.expense import ReceiptInboxExpenseInput
 from jai.schemas.receipt_inbox import (
     ReceiptInboxConfirmationRead,
@@ -195,7 +196,7 @@ async def extract_receipt_inbox(
     "/{inbox_id}/confirm",
     response_model=ReceiptInboxConfirmationRead,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"model": ReceiptInboxConflict}},
+    responses={409: {"model": ReceiptInboxConflict | ClosedBookYearConflictResponse}},
 )
 async def confirm_receipt_inbox(
     inbox_id: uuid.UUID,

@@ -18,6 +18,7 @@ import pytest
 from jai.models._enums import SettingLevel
 from jai.schemas.company import CompanyRead, CompanyWrite
 from jai.schemas.setting import SETTING_KEY_ONBOARDING_COMPLETED
+from jai.services.book_guard import _COMPANY_WRITE_LOCK
 from jai.services.company import company_to_read, get_company, upsert_company
 
 # ---------------------------------------------------------------------------
@@ -286,6 +287,7 @@ class TestUpsertCompany:
         result_mock = MagicMock()
         result_mock.scalar_one_or_none.return_value = existing
         session.execute.return_value = result_mock
+        session.scalar.return_value = "read committed"
 
         owner = _make_owner()
         data = CompanyWrite(name="New Name", base_currency="USD")
@@ -294,6 +296,7 @@ class TestUpsertCompany:
             result = await upsert_company(session, data, owner)
 
         mock_set.assert_not_called()
+        session.execute.assert_any_await(_COMPANY_WRITE_LOCK, {"key": f"book-write:{existing.id}"})
         assert result.name == "New Name"
         # owner.company_id unchanged.
         assert owner.company_id is None
@@ -307,6 +310,7 @@ class TestUpsertCompany:
         result_mock = MagicMock()
         result_mock.scalar_one_or_none.return_value = existing
         session.execute.return_value = result_mock
+        session.scalar.return_value = "read committed"
 
         owner = _make_owner()
         data = CompanyWrite(
@@ -323,6 +327,7 @@ class TestUpsertCompany:
         with patch("jai.services.company.set_setting", new_callable=AsyncMock):
             await upsert_company(session, data, owner)
 
+        session.execute.assert_any_await(_COMPANY_WRITE_LOCK, {"key": f"book-write:{existing.id}"})
         assert existing.name == "New"
         assert existing.base_currency == "USD"
         assert existing.vat_id == "NEW_VAT"
