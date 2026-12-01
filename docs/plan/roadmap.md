@@ -492,7 +492,7 @@ Small improvements use the same implementation-plan structure and quality gates,
 | M18 | Agent mileage intake through MCP | 🟢 Accepted on 2026-11-10 within the author-delegated backend verification scope for v0.14.0. All four steps passed local gates and independent review; real-client MCP and isolated database/report checks passed. Unperformed client/UI paths are recorded in M18. Client-neutral preview/confirmation/idempotent creation. [Design and four atomic task cards](milestones/M18.md) |
 | M19 | Purchase receipt AI recognition and VAT treatment prefill | 🟢 Accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. Three supported purchase types, both purchase entry points, human-choice protection and reverse-charge rate separation. [Acceptance conclusion](milestones/M19.md#acceptance-conclusion) |
 | M20 | Fixed asset register, AI residual value estimates, and AI API protocol selection | 🟢 Accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. All seven steps passed local gates and independent review. Real OpenRouter Responses passed. [Acceptance conclusion](milestones/M20.md#acceptance-conclusion) |
-| M21 | Bank ledger, year-end close and income-tax worksheet | ⬜ Planning decisions recorded, implementation pending. [Plan](milestones/M21.md) |
+| M21 | Bank ledger, year-end close and income-tax worksheet | 🟡 Implementation complete, pending author walkthrough. [Plan](milestones/M21.md) |
 
 Separately numbered improvements:
 
