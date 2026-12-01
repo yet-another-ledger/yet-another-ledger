@@ -11,15 +11,32 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord, BookYear
+from jai.models.book_year import (
+    BookCloseCommandRecord,
+    BookCloseEvidenceRecord,
+    BookCloseVersionRecord,
+    BookYear,
+)
 from jai.models.fixed_asset import FixedAsset, FixedAssetAnnualUse
 from jai.schemas.bank import BankSourceRead
+from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.book_year import (
     BookCloseAccrualSource,
+    BookCloseAccrualSourceChange,
+    BookCloseAmountChange,
+    BookCloseBankAccountChange,
+    BookCloseBankAccountFacts,
+    BookCloseBankCoverage,
+    BookCloseBankEntryChange,
+    BookCloseBankEntryEvidence,
+    BookCloseBankEntryFacts,
+    BookCloseCommand,
     BookCloseEvidence,
     BookCloseFixedAssetEvidence,
     BookCloseIssue,
     BookCloseIssueCode,
+    BookCloseOwnerMovementChange,
+    BookCloseOwnerMovementFacts,
     BookCloseResolution,
     BookCloseResolutionKind,
     BookCloseRowEvidence,
@@ -27,17 +44,29 @@ from jai.schemas.book_year import (
     BookCloseSourceKind,
     BookCloseSubsequentEvidence,
     BookCloseSubsequentExpenseAttachment,
+    BookCloseVersionComparison,
     BookCloseVersionDetail,
     BookCloseVersionHistory,
     BookCloseVersionSummary,
+    BookCoverageBoundary,
+    BookCoverageBoundaryFacts,
+    BookCoveragePeriod,
+    BookCoveragePeriodFacts,
+    BookReopenAudit,
+    BookReopenCommand,
+    BookReopenResult,
     BookYearPreview,
+    BookYearTransitionConflictCode,
+    BookYearTransitionConflictDetail,
 )
 from jai.schemas.income_tax import (
     AnnualIncomeTaxWorksheet,
     BookAmount,
+    BookBalanceTotals,
     BookPosition,
     BookRowId,
     BookYearIdentity,
+    IncomeTaxSourceKind,
 )
 from jai.services import book_guard
 from jai.services.reporting import book_balance, filing, income_tax
@@ -77,6 +106,12 @@ class BookCloseNotReady(ValueError):
         self.preview = preview
 
 
+class BookYearTransitionRejected(ValueError):
+    def __init__(self, detail: BookYearTransitionConflictDetail) -> None:
+        super().__init__(detail.code)
+        self.detail = detail
+
+
 @dataclass(slots=True)
 class BookYearEvaluation:
     preview: BookYearPreview
@@ -97,6 +132,25 @@ def _amsterdam_time(now: datetime) -> datetime:
 
 async def _year_record(session: AsyncSession, identity: BookYearIdentity) -> BookYear | None:
     return (await session.scalars(select(BookYear).where(BookYear.id == identity.id))).one_or_none()
+
+
+def _reopen_audit(record: BookCloseCommandRecord) -> BookReopenAudit:
+    assert record.kind == "reopen" and record.reason is not None
+    return BookReopenAudit(
+        reason=record.reason, actor_id=record.actor_id, reopened_at=record.recorded_at,
+    )
+
+
+async def _reopen_audits(
+    session: AsyncSession, identity: BookYearIdentity, *versions: int,
+) -> dict[int, BookReopenAudit]:
+    statement = select(BookCloseCommandRecord).where(
+        BookCloseCommandRecord.book_year_id == identity.id,
+        BookCloseCommandRecord.kind == "reopen",
+    )
+    if versions:
+        statement = statement.where(BookCloseCommandRecord.version.in_(versions))
+    return {row.version: _reopen_audit(row) for row in await session.scalars(statement)}
 
 
 async def read_prior_close_basis(
@@ -123,6 +177,8 @@ async def read_version_history(
     identity = book_balance.identify_book_year(company_id, year)
     record = await _year_record(session, identity)
     active_version = record.active_close_version if record is not None else None
+    latest_version = record.close_version_counter if record is not None else 0
+    audits = await _reopen_audits(session, identity)
     rows = await session.scalars(
         select(BookCloseVersionRecord)
         .where(BookCloseVersionRecord.book_year_id == identity.id)
@@ -130,7 +186,11 @@ async def read_version_history(
     )
     return BookCloseVersionHistory(
         book_year=identity, state="closed" if active_version is not None else "open",
-        active_version=active_version, versions=[version_summary(year, row) for row in rows],
+        active_version=active_version, latest_version=latest_version,
+        versions=[
+            version_summary(year, row).model_copy(update={"reopened": audits.get(row.version)})
+            for row in rows
+        ],
     )
 
 
@@ -141,6 +201,7 @@ async def read_version_detail(
     identity = book_balance.identify_book_year(company_id, year)
     record = await read_version_record(session, identity, version)
     snapshot = FrozenBooks.model_validate(record.payload)
+    audits = await _reopen_audits(session, identity, version)
     later_evidence = await session.scalars(
         select(BookCloseEvidenceRecord)
         .where(
@@ -162,9 +223,276 @@ async def read_version_detail(
                 {**metadata.model_dump(), "kind": "expense_attachment"},
             ))
     return BookCloseVersionDetail(
-        book_year=identity, metadata=version_summary(year, record), worksheet=snapshot.worksheet,
+        book_year=identity,
+        metadata=version_summary(year, record).model_copy(update={"reopened": audits.get(version)}),
+        worksheet=snapshot.worksheet,
         coverage=snapshot.coverage, at_close_evidence=snapshot.at_close_evidence,
         subsequent_evidence=sorted(subsequent, key=lambda item: (item.added_at, item.id)),
+    )
+
+
+type _ComparisonKey = tuple[
+    Literal["native_profit_loss", "profit_loss", "balance_sheet", "totals"],
+    str,
+    BookPosition | None,
+]
+
+
+def _comparison_amounts(
+    worksheet: AnnualIncomeTaxWorksheet, *, filing_rows_comparable: bool,
+) -> dict[_ComparisonKey, Decimal | None]:
+    amounts: dict[_ComparisonKey, Decimal | None] = {}
+    if profit_loss := worksheet.profit_loss:
+        amounts.update({
+            ("native_profit_loss", "revenue", "period"): profit_loss.revenue,
+            ("native_profit_loss", "expenses", "period"): profit_loss.expenses,
+            ("native_profit_loss", "profit", "period"): profit_loss.profit,
+            ("native_profit_loss", "fixed_asset_depreciation", "period"):
+                profit_loss.fixed_asset_depreciation,
+        })
+    if filing_rows_comparable:
+        amounts.update({
+            ("profit_loss", row.id, "period"): row.amount
+            for row in worksheet.rows if row.section == "profit_loss"
+        })
+    amounts.update({
+        ("balance_sheet", row_id, position): cell.amount
+        for row_id, position, cell in _cells(worksheet)
+    })
+    sheet = worksheet.balance_sheet
+    totals_by_position: dict[BookPosition, BookBalanceTotals] = {
+        "opening": sheet.opening_totals,
+        "closing": sheet.closing_totals,
+    }
+    for position, totals in totals_by_position.items():
+        amounts["totals", "assets", position] = totals.assets
+        amounts["totals", "liabilities", position] = totals.liabilities
+        amounts["totals", "equity", position] = totals.equity
+        amounts["totals", "liabilities_and_equity", position] = totals.liabilities_and_equity
+    amounts["totals", "book_profit", "period"] = sheet.equity_check.book_profit
+    return amounts
+
+
+def _accrual_source_key(
+    source: BookCloseAccrualSource,
+) -> tuple[IncomeTaxSourceKind, UUID, date | None]:
+    # One asset contributes once per month. Other documents contribute once per book year.
+    period = (
+        source.recognized_on.replace(day=1) if source.kind == "fixed_asset_depreciation" else None
+    )
+    return source.kind, source.document_id, period
+
+
+def _accrual_source_facts(
+    source: BookCloseAccrualSource,
+) -> tuple[date, Decimal, UUID | None, str | None]:
+    return source.recognized_on, source.amount, source.related_document_id, source.currency
+
+
+def _accrual_source_changes(
+    before: list[BookCloseAccrualSource], after: list[BookCloseAccrualSource],
+) -> list[BookCloseAccrualSourceChange]:
+    previous_sources = {_accrual_source_key(source): source for source in before}
+    current_sources = {_accrual_source_key(source): source for source in after}
+    changes = []
+    for key in dict.fromkeys([*previous_sources, *current_sources]):
+        previous = previous_sources.get(key)
+        current = current_sources.get(key)
+        if (
+            previous is None or current is None
+            or _accrual_source_facts(previous) != _accrual_source_facts(current)
+        ):
+            changes.append(BookCloseAccrualSourceChange(previous=previous, current=current))
+    return changes
+
+
+def _bank_accounting_facts(entry: BookCloseBankEntryEvidence) -> tuple[object, ...]:
+    decision = entry.classification_revision
+    return (
+        entry.source_id, entry.amount, entry.booking_on, entry.accounting_year,
+        entry.classification,
+        decision.recognized_date if decision else None,
+        decision.manual_movement_id if decision else None,
+        decision.counterpart_entry_id if decision else None,
+    )
+
+
+def _bank_entry_facts(
+    entry: BookCloseBankEntryEvidence | None, account_labels: dict[UUID, str],
+) -> BookCloseBankEntryFacts | None:
+    if entry is None:
+        return None
+    return BookCloseBankEntryFacts(
+        source_id=entry.source_id, account_label=account_labels.get(entry.source_id),
+        amount=entry.amount, booking_on=entry.booking_on, accounting_year=entry.accounting_year,
+        classification=entry.classification, classification_version=entry.classification_version,
+        classification_revision=entry.classification_revision,
+    )
+
+
+def _bank_entry_changes(before: FrozenBooks, after: FrozenBooks) -> list[BookCloseBankEntryChange]:
+    previous_entries = {entry.entry_id: entry for entry in before.at_close_evidence.bank_entries}
+    current_entries = {entry.entry_id: entry for entry in after.at_close_evidence.bank_entries}
+    previous_accounts = {account.source_id: account.label for account in before.coverage}
+    current_accounts = {account.source_id: account.label for account in after.coverage}
+    changes = []
+    for entry_id in dict.fromkeys([*previous_entries, *current_entries]):
+        previous = previous_entries.get(entry_id)
+        current = current_entries.get(entry_id)
+        if (
+            previous is None or current is None
+            or _bank_accounting_facts(previous) != _bank_accounting_facts(current)
+        ):
+            changes.append(BookCloseBankEntryChange(
+                entry_id=entry_id, previous=_bank_entry_facts(previous, previous_accounts),
+                current=_bank_entry_facts(current, current_accounts),
+            ))
+    return changes
+
+
+def _coverage_period_facts(periods: list[BookCoveragePeriod]) -> list[BookCoveragePeriodFacts]:
+    # Different statement files can prove the same interval. Join overlapping
+    # and adjacent ranges of equal status before comparing the coverage itself.
+    merged: list[BookCoveragePeriodFacts] = []
+    for period in sorted(periods, key=lambda item: (item.status, item.start, item.end)):
+        if (
+            merged and merged[-1].status == period.status
+            and (period.start - merged[-1].end).days <= 1
+        ):
+            merged[-1].end = max(merged[-1].end, period.end)
+        else:
+            merged.append(BookCoveragePeriodFacts(
+                start=period.start, end=period.end, status=period.status,
+            ))
+    return sorted(merged, key=lambda item: (item.start, item.end, item.status))
+
+
+def _coverage_boundary_facts(boundary: BookCoverageBoundary) -> BookCoverageBoundaryFacts:
+    return BookCoverageBoundaryFacts(
+        status=boundary.status, signed_balance=boundary.signed_balance,
+        asset_amount=boundary.asset_amount, overdraft_amount=boundary.overdraft_amount,
+    )
+
+
+def _bank_account_facts(account: BookCloseBankCoverage) -> BookCloseBankAccountFacts:
+    return BookCloseBankAccountFacts(
+        label=account.label, opening_revision=account.opening_revision,
+        closed_on=account.account_closure.closed_on if account.account_closure else None,
+        opening=_coverage_boundary_facts(account.opening),
+        closing=_coverage_boundary_facts(account.closing),
+        periods=_coverage_period_facts(account.periods),
+    )
+
+
+def _bank_account_changes(
+    before: list[BookCloseBankCoverage], after: list[BookCloseBankCoverage],
+) -> list[BookCloseBankAccountChange]:
+    previous_accounts = {account.source_id: _bank_account_facts(account) for account in before}
+    current_accounts = {account.source_id: _bank_account_facts(account) for account in after}
+    display_fields = {"label", "opening_revision"}
+    changes = []
+    for source_id in sorted(previous_accounts.keys() | current_accounts.keys()):
+        previous = previous_accounts.get(source_id)
+        current = current_accounts.get(source_id)
+        if (
+            previous is None or current is None
+            or previous.model_dump(exclude=display_fields)
+            != current.model_dump(exclude=display_fields)
+        ):
+            changes.append(BookCloseBankAccountChange(
+                source_id=source_id, previous=previous, current=current,
+            ))
+    return changes
+
+
+def _owner_movement_changes(
+    before: list[BankOwnerMovementRead], after: list[BankOwnerMovementRead],
+) -> list[BookCloseOwnerMovementChange]:
+    previous_movements = {
+        movement.id: BookCloseOwnerMovementFacts.model_validate(movement, from_attributes=True)
+        for movement in before
+    }
+    current_movements = {
+        movement.id: BookCloseOwnerMovementFacts.model_validate(movement, from_attributes=True)
+        for movement in after
+    }
+    changes = []
+    for movement_id in sorted(previous_movements.keys() | current_movements.keys()):
+        previous = previous_movements.get(movement_id)
+        current = current_movements.get(movement_id)
+        if (
+            (previous is None or previous.status == "VOID")
+            and (current is None or current.status == "VOID")
+        ):
+            continue
+        if (
+            previous is None or current is None
+            or previous.model_dump(exclude={"version"}) != current.model_dump(exclude={"version"})
+        ):
+            changes.append(BookCloseOwnerMovementChange(
+                movement_id=movement_id, previous=previous, current=current,
+            ))
+    return changes
+
+
+async def compare_versions(
+    session: AsyncSession, company_id: UUID, year: int, version: int, previous_version: int,
+) -> BookCloseVersionComparison:
+    await book_balance._begin(session, company_id)
+    identity = book_balance.identify_book_year(company_id, year)
+    current = await read_version_record(session, identity, version)
+    previous = await read_version_record(session, identity, previous_version)
+    audits = await _reopen_audits(session, identity, version, previous_version)
+    previous_summary = version_summary(year, previous)
+    current_summary = version_summary(year, current)
+    filing_rows_comparable = (
+        previous_summary.edition is not None and previous_summary.edition == current_summary.edition
+    )
+    previous_books = FrozenBooks.model_validate(previous.payload)
+    current_books = FrozenBooks.model_validate(current.payload)
+    before = _comparison_amounts(
+        previous_books.worksheet, filing_rows_comparable=filing_rows_comparable,
+    )
+    after = _comparison_amounts(
+        current_books.worksheet, filing_rows_comparable=filing_rows_comparable,
+    )
+    filing_labels = {
+        row.id: row.label
+        for books in (previous_books, current_books)
+        for row in books.worksheet.rows if row.section == "profit_loss"
+    }
+    changes = []
+    for key in dict.fromkeys([*before, *after]):
+        previous_amount, amount = before.get(key), after.get(key)
+        if previous_amount != amount:
+            section, row_id, position = key
+            changes.append(BookCloseAmountChange(
+                section=section, row_id=row_id, position=position,
+                previous_amount=previous_amount, amount=amount,
+                label=filing_labels.get(row_id) if section == "profit_loss" else None,
+                delta=(
+                    amount - previous_amount
+                    if amount is not None and previous_amount is not None else None
+                ),
+            ))
+    return BookCloseVersionComparison(
+        book_year=identity,
+        previous=previous_summary.model_copy(
+            update={"reopened": audits.get(previous_version)},
+        ),
+        current=current_summary.model_copy(update={"reopened": audits.get(version)}),
+        filing_rows_comparable=filing_rows_comparable,
+        changes=changes,
+        source_changes=_accrual_source_changes(
+            previous_books.at_close_evidence.accrual_sources,
+            current_books.at_close_evidence.accrual_sources,
+        ),
+        bank_changes=_bank_entry_changes(previous_books, current_books),
+        account_changes=_bank_account_changes(previous_books.coverage, current_books.coverage),
+        owner_movement_changes=_owner_movement_changes(
+            previous_books.at_close_evidence.owner_movements,
+            current_books.at_close_evidence.owner_movements,
+        ),
     )
 
 
@@ -445,7 +773,8 @@ def _basis(
     ]
     contributions = [
         (
-            source.id, str(source.amount), source.currency, source.provisional,
+            source.id, source.recognized_on.isoformat(), str(source.amount), source.currency,
+            source.provisional,
             str(source.category_id), str(source.related_document_id),
         )
         for source in sorted(projection.contributions, key=lambda source: source.id)
@@ -475,17 +804,18 @@ async def evaluate_book_year_on_snapshot(
     *,
     now: datetime,
 ) -> BookYearEvaluation:
-    """Evaluate the same facts in a read-only preview or a future guarded close."""
+    """Evaluate the same facts in a read-only preview or a guarded close."""
     local_time = _amsterdam_time(now)
     year = identity.year
     earliest = datetime(year + 1, 1, 1, tzinfo=CLOSE_TIMEZONE)
     year_record = await _year_record(session, identity)
     active = year_record.active_close_version if year_record is not None else None
+    latest = year_record.close_version_counter if year_record is not None else 0
     if active is not None:
         record = await read_version_record(session, identity, active)
         frozen = FrozenBooks.model_validate(record.payload)
         return BookYearEvaluation(BookYearPreview(
-            book_year=identity, state="closed", active_version=active,
+            book_year=identity, state="closed", active_version=active, latest_version=latest,
             basis_version=record.basis_version, earliest_close_at=earliest, ready=False,
             issues=[_issue(identity, "already_closed", target="book_year")],
             coverage=frozen.coverage, worksheet=frozen.worksheet,
@@ -509,7 +839,7 @@ async def evaluate_book_year_on_snapshot(
         issues.insert(0, _issue(identity, "too_early", target="book_year"))
     issues.sort(key=lambda issue: issue.severity != "blocker")
     return BookYearEvaluation(BookYearPreview(
-        book_year=identity, state="open", active_version=None,
+        book_year=identity, state="open", active_version=None, latest_version=latest,
         basis_version=_basis(projection, bank, issues, assets), earliest_close_at=earliest,
         ready=not any(issue.severity == "blocker" for issue in issues),
         issues=issues, coverage=bank.coverage, worksheet=worksheet,
@@ -584,6 +914,139 @@ async def _capture_evidence(
             if worksheet.edition is not None
         ],
         owner_movements=projection.owner_movements, fixed_assets=assets,
+    )
+
+
+def _transition_conflict(
+    code: BookYearTransitionConflictCode,
+    identity: BookYearIdentity,
+    *,
+    latest: int,
+    active: int | None,
+    preview: BookYearPreview | None = None,
+    successor: int | None = None,
+) -> BookYearTransitionRejected:
+    return BookYearTransitionRejected(BookYearTransitionConflictDetail(
+        code=code, year=identity.year, current_version=latest, active_version=active,
+        preview=preview, successor_year=successor,
+    ))
+
+
+async def _accepted_command(
+    session: AsyncSession, command_id: UUID,
+) -> BookCloseCommandRecord | None:
+    return (await session.scalars(select(BookCloseCommandRecord).where(
+        BookCloseCommandRecord.command_id == command_id,
+    ))).one_or_none()
+
+
+async def close_book_year_on_snapshot(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    year: int,
+    command: BookCloseCommand,
+    *,
+    now: datetime,
+) -> BookCloseVersionSummary:
+    """Freeze the reviewed basis on the caller's company-locked transaction."""
+    identity = book_balance.identify_book_year(company_id, year)
+    recorded = await _accepted_command(session, command.command_id)
+    if (
+        recorded is not None
+        and recorded.kind == "close"
+        and recorded.actor_id == actor_id
+        and recorded.book_year_id == identity.id
+        and recorded.version == command.expected_version + 1
+    ):
+        frozen = await read_version_record(session, identity, recorded.version)
+        if frozen.basis_version == command.expected_basis:
+            return version_summary(year, frozen)
+
+    evaluation = await evaluate_book_year_on_snapshot(session, identity, now=now)
+    preview = evaluation.preview
+    code: BookYearTransitionConflictCode | None = None
+    if recorded is not None:
+        code = "command_id_conflict"
+    elif preview.latest_version != command.expected_version:
+        code = "version_conflict"
+    elif preview.basis_version != command.expected_basis:
+        code = "basis_conflict"
+    elif not preview.ready:
+        code = "book_close_not_ready"
+    if code is not None:
+        raise _transition_conflict(
+            code, identity, latest=preview.latest_version, active=preview.active_version,
+            preview=preview,
+        )
+
+    stamp = now.astimezone(UTC)
+    closed = await _store_book_close(session, evaluation, actor_id, stamp)
+    session.add(BookCloseCommandRecord(
+        company_id=company_id, book_year_id=identity.id, version=closed.version,
+        command_id=command.command_id, kind="close", actor_id=actor_id, recorded_at=stamp,
+    ))
+    await session.flush()
+    return closed
+
+
+async def reopen_book_year_on_snapshot(
+    session: AsyncSession,
+    company_id: UUID,
+    actor_id: UUID,
+    year: int,
+    command: BookReopenCommand,
+    *,
+    now: datetime,
+) -> BookReopenResult:
+    """Retain the exact version and reason while reopening under the company lock."""
+    identity = book_balance.identify_book_year(company_id, year)
+    recorded = await _accepted_command(session, command.command_id)
+    if (
+        recorded is not None
+        and recorded.kind == "reopen"
+        and recorded.actor_id == actor_id
+        and recorded.book_year_id == identity.id
+        and recorded.version == command.expected_version
+        and recorded.reason == command.reason
+    ):
+        return BookReopenResult(
+            book_year=identity, version=recorded.version, reopened=_reopen_audit(recorded),
+        )
+
+    books = await _year_record(session, identity)
+    active = books.active_close_version if books is not None else None
+    latest = books.close_version_counter if books is not None else 0
+    code: BookYearTransitionConflictCode | None = None
+    if recorded is not None:
+        code = "command_id_conflict"
+    elif latest != command.expected_version:
+        code = "version_conflict"
+    elif active is None:
+        code = "book_year_not_closed"
+    if code is not None:
+        raise _transition_conflict(code, identity, latest=latest, active=active)
+
+    successor = await session.scalar(select(BookYear.year).where(
+        BookYear.year > year, BookYear.active_close_version.is_not(None),
+    ).order_by(BookYear.year.desc()).limit(1))
+    if successor is not None:
+        raise _transition_conflict(
+            "reopen_successor_first", identity, latest=latest, active=active, successor=successor,
+        )
+
+    audit = BookCloseCommandRecord(
+        company_id=company_id, book_year_id=identity.id, version=command.expected_version,
+        command_id=command.command_id, kind="reopen", actor_id=actor_id,
+        recorded_at=_amsterdam_time(now).astimezone(UTC), reason=command.reason,
+    )
+    session.add(audit)
+    await session.flush()
+    await session.execute(update(BookYear).where(
+        BookYear.id == identity.id, BookYear.active_close_version == command.expected_version,
+    ).values(active_close_version=None))
+    return BookReopenResult(
+        book_year=identity, version=command.expected_version, reopened=_reopen_audit(audit),
     )
 
 

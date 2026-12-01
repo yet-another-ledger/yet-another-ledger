@@ -27,6 +27,10 @@ from jai.schemas.income_tax import (
 class BookCloseNotFound(LookupError):
     """No close version exists for the selected company and year."""
 
+    def __init__(self, version: int) -> None:
+        self.version = version
+        super().__init__(f"Book close version {version} was not found.")
+
 
 class FrozenBooks(BaseModel):
     worksheet: AnnualIncomeTaxWorksheet
@@ -43,7 +47,7 @@ async def read_version_record(
         BookCloseVersionRecord.version == version,
     ))
     if record is None:
-        raise BookCloseNotFound
+        raise BookCloseNotFound(version)
     return record
 
 

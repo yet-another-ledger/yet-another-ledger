@@ -2,7 +2,7 @@
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import type { BookCloseBankCoverage } from '../../api/bookYears'
-import { bankImportLink } from './bookYearNavigation'
+import { bankImportLink, bookBankAccountAnchor } from './bookYearNavigation'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import { bankAccountLink } from './useBookBankAccountDisplay'
 
@@ -16,7 +16,10 @@ const amounts = ['signed_balance', 'asset_amount', 'overdraft_amount'] as const
   <section class="bank-coverage" aria-labelledby="book-coverage-heading">
     <h2 id="book-coverage-heading">{{ t('bookYear.coverage.title') }}</h2>
     <p v-if="!coverage.length">{{ t('bookYear.coverage.empty') }}</p>
-    <article v-for="account in coverage" :key="account.source_id" :data-coverage-source="account.source_id">
+    <article
+      v-for="account in coverage" :key="account.source_id"
+      :id="bookBankAccountAnchor(account.source_id)" :data-coverage-source="account.source_id" tabindex="-1"
+    >
       <h3>
         <RouterLink :to="bankAccountLink(account.source_id)">{{ account.label }} · {{ account.iban ?? account.source_id }}</RouterLink>
       </h3>

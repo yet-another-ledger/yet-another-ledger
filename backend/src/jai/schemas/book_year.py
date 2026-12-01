@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from jai.schemas.bank import BankAccountClosure
 from jai.schemas.bank_links import BankBusinessLinkRevisionRead
@@ -15,6 +15,8 @@ from jai.schemas.bank_owner import (
     BankClassification,
     BankClassificationObservation,
     BankClassificationRevisionRead,
+    BankEffect,
+    BankOwnerDirection,
     BankOwnerMovementRead,
 )
 from jai.schemas.income_tax import (
@@ -27,10 +29,15 @@ from jai.schemas.income_tax import (
     IncomeTaxAllocationRevision,
     IncomeTaxAvailability,
     IncomeTaxEdition,
+    IncomeTaxReferenceText,
     IncomeTaxSourceKind,
 )
 
 type BookYearState = Literal["open", "closed"]
+BookYearTransitionConflictCode = Literal[
+    "version_conflict", "basis_conflict", "book_close_not_ready", "book_year_not_closed",
+    "reopen_successor_first", "command_id_conflict",
+]
 type BookCloseIssueCode = Literal[
     "too_early", "already_closed", "opening_undocumented", "predecessor_not_closed",
     "bank_boundary_missing",
@@ -84,20 +91,26 @@ class BookCloseIssue(BaseModel):
     period_end: date | None = None
 
 
-class BookCoveragePeriod(BaseModel):
+class BookCoveragePeriodFacts(BaseModel):
     start: date
     end: date
     status: Literal["verified", "documented", "closed", "unresolved"]
+
+
+class BookCoveragePeriod(BookCoveragePeriodFacts):
     statement_id: UUID | None = None
     import_id: UUID | None = None
     review_version: int | None = None
 
 
-class BookCoverageBoundary(BaseModel):
+class BookCoverageBoundaryFacts(BaseModel):
     status: BookBankCoverageStatus
     signed_balance: Decimal | None
     asset_amount: Decimal | None
     overdraft_amount: Decimal | None
+
+
+class BookCoverageBoundary(BookCoverageBoundaryFacts):
     evidence: list[BookEvidence]
 
 
@@ -116,6 +129,7 @@ class BookYearPreview(BaseModel):
     book_year: BookYearIdentity
     state: BookYearState
     active_version: int | None
+    latest_version: int
     basis_version: str
     earliest_close_at: datetime
     close_timezone: Literal["Europe/Amsterdam"] = "Europe/Amsterdam"
@@ -123,6 +137,12 @@ class BookYearPreview(BaseModel):
     issues: list[BookCloseIssue]
     coverage: list[BookCloseBankCoverage]
     worksheet: AnnualIncomeTaxWorksheet
+
+
+class BookReopenAudit(BaseModel):
+    reason: str
+    actor_id: UUID
+    reopened_at: datetime
 
 
 class BookCloseVersionSummary(BaseModel):
@@ -135,13 +155,64 @@ class BookCloseVersionSummary(BaseModel):
     availability: IncomeTaxAvailability
     availability_key: str
     edition: IncomeTaxEdition | None
+    reopened: BookReopenAudit | None = None
 
 
 class BookCloseVersionHistory(BaseModel):
     book_year: BookYearIdentity
     state: BookYearState
     active_version: int | None
+    latest_version: int
     versions: list[BookCloseVersionSummary]
+
+
+class BookCloseCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command_id: UUID
+    expected_version: Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
+    expected_basis: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class BookReopenCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command_id: UUID
+    expected_version: Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
+    reason: IncomeTaxReferenceText
+
+
+class BookReopenResult(BaseModel):
+    book_year: BookYearIdentity
+    version: int
+    reopened: BookReopenAudit
+
+
+class BookYearTransitionConflictDetail(BaseModel):
+    code: BookYearTransitionConflictCode
+    year: int
+    current_version: int
+    active_version: int | None
+    preview: BookYearPreview | None
+    successor_year: int | None
+
+
+class BookYearTransitionConflict(BaseModel):
+    detail: BookYearTransitionConflictDetail
+
+
+class BookYearAccessError(BaseModel):
+    detail: str
+
+
+class BookCloseAmountChange(BaseModel):
+    section: Literal["native_profit_loss", "profit_loss", "balance_sheet", "totals"]
+    row_id: str
+    position: BookPosition | None
+    previous_amount: Decimal | None
+    amount: Decimal | None
+    delta: Decimal | None
+    label: str | None = Field(default=None, description="Filing row label captured at close.")
 
 
 class BookCloseRowEvidence(BaseModel):
@@ -161,6 +232,74 @@ class BookCloseAccrualSource(BaseModel):
     side: Literal["income", "expense"]
     currency: str | None
     provisional: bool
+
+
+class BookCloseAccrualSourceChange(BaseModel):
+    previous: BookCloseAccrualSource | None
+    current: BookCloseAccrualSource | None
+
+
+class BookCloseBankEntryFacts(BaseModel):
+    source_id: UUID
+    account_label: str | None
+    amount: Decimal
+    booking_on: date | None
+    accounting_year: int | None
+    classification: BankClassification | None
+    classification_version: int | None
+    classification_revision: BankClassificationRevisionRead | None
+
+
+class BookCloseBankEntryChange(BaseModel):
+    entry_id: UUID
+    previous: BookCloseBankEntryFacts | None
+    current: BookCloseBankEntryFacts | None
+
+
+class BookCloseBankAccountFacts(BaseModel):
+    label: str
+    opening_revision: int | None
+    closed_on: date | None
+    opening: BookCoverageBoundaryFacts
+    closing: BookCoverageBoundaryFacts
+    periods: list[BookCoveragePeriodFacts]
+
+
+class BookCloseBankAccountChange(BaseModel):
+    source_id: UUID
+    previous: BookCloseBankAccountFacts | None
+    current: BookCloseBankAccountFacts | None
+
+
+class BookCloseOwnerMovementFacts(BaseModel):
+    version: int
+    origin: Literal["MANUAL", "BANK"]
+    status: Literal["ACTIVE", "VOID"]
+    movement_date: date
+    direction: BankOwnerDirection
+    amount: Decimal
+    bank_entry_id: UUID | None
+    bank_effect: BankEffect | None
+
+
+class BookCloseOwnerMovementChange(BaseModel):
+    movement_id: UUID
+    previous: BookCloseOwnerMovementFacts | None
+    current: BookCloseOwnerMovementFacts | None
+
+
+class BookCloseVersionComparison(BaseModel):
+    book_year: BookYearIdentity
+    previous: BookCloseVersionSummary
+    current: BookCloseVersionSummary
+    filing_rows_comparable: bool = Field(
+        description="Both snapshots use the same published filing edition.",
+    )
+    changes: list[BookCloseAmountChange]
+    source_changes: list[BookCloseAccrualSourceChange]
+    bank_changes: list[BookCloseBankEntryChange] = Field(default_factory=list)
+    account_changes: list[BookCloseBankAccountChange] = Field(default_factory=list)
+    owner_movement_changes: list[BookCloseOwnerMovementChange] = Field(default_factory=list)
 
 
 class BookCloseBankEntryEvidence(BaseModel):

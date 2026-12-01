@@ -31,7 +31,7 @@ const payout = {
 } satisfies S['BookCloseIssue']
 
 export const readyPreview = {
-  book_year: closeYear, state: 'open', active_version: null, basis_version: bookBasis,
+  book_year: closeYear, state: 'open', active_version: null, latest_version: 0, basis_version: bookBasis,
   earliest_close_at: '2027-01-01T00:00:00+01:00', close_timezone: 'Europe/Amsterdam',
   ready: true, issues: [payout], worksheet,
   coverage: [{
@@ -114,9 +114,10 @@ export const newerVersion = {
 } satisfies S['BookCloseVersionDetail']
 
 export const emptyHistory = {
-  book_year: closeYear, state: 'open', active_version: null, versions: [],
+  book_year: closeYear, state: 'open', active_version: null, latest_version: 0, versions: [],
 } satisfies S['BookCloseVersionHistory']
 
 export const history = {
-  book_year: closeYear, state: 'closed', active_version: 2, versions: [newerVersion.metadata, savedVersion.metadata],
+  book_year: closeYear, state: 'closed', active_version: 2, latest_version: 2,
+  versions: [newerVersion.metadata, savedVersion.metadata],
 } satisfies S['BookCloseVersionHistory']

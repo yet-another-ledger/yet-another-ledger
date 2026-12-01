@@ -173,6 +173,37 @@ class BookCloseVersionRecord(Base):
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)
 
 
+class BookCloseCommandRecord(Base):
+    """The accepted request for a close or reopen of one immutable version."""
+
+    __tablename__ = "book_close_command"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            _REVISION_KEY,
+            [f"book_close_version.{column}" for column in _REVISION_KEY],
+            name="fk_book_close_command_version", ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            *_REVISION_KEY, "kind", name="uq_book_close_command_version_kind",
+        ),
+        CheckConstraint(
+            "(kind = 'close' AND reason IS NULL) OR "
+            "(kind = 'reopen' AND reason IS NOT NULL AND length(reason) <= 4000 "
+            "AND reason ~ '[^[:space:]]')",
+            name="ck_book_close_command_kind_reason",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    command_id: Mapped[UUID] = mapped_column(primary_key=True)
+    book_year_id: Mapped[UUID]
+    version: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(6))
+    actor_id: Mapped[UUID]
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
 class BookCloseEvidenceRecord(Base):
     __tablename__ = "book_close_evidence"
     __table_args__ = (

@@ -4,7 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import type { BookCloseVersionDetail } from '../../api/bookYears'
 import BankOwnerMovementFacts from '../../views/bank/BankOwnerMovementFacts.vue'
-import { bankEntryLink, bankImportLink } from './bookYearNavigation'
+import {
+  bankEntryLink, bankImportLink, bookAccrualSourceAnchor, bookBankEntryAnchor, bookOwnerMovementAnchor,
+} from './bookYearNavigation'
 import BookYearBankEntryEvidence from './BookYearBankEntryEvidence.vue'
 import BookYearDecision from './BookYearDecision.vue'
 import BookYearExpenseAttachment from './BookYearExpenseAttachment.vue'
@@ -52,7 +54,10 @@ function bookLabel(id: string) {
     <details v-if="captured.accrual_sources.length" :data-captured-evidence="'accrual-sources'">
       <summary>{{ t('bookYear.accrualEvidence') }} ({{ captured.accrual_sources.length }})</summary>
       <ul>
-        <li v-for="source in captured.accrual_sources" :key="source.id" :data-captured-source="source.id">
+        <li
+          v-for="source in captured.accrual_sources" :key="source.id"
+          :id="bookAccrualSourceAnchor(source.id)" :data-captured-source="source.id" tabindex="-1"
+        >
           <strong>{{ source.document_reference ?? source.document_id }}</strong>
           · {{ t(`incomeTax.sourceKind.${source.kind}`) }} · {{ t(`incomeTax.side.${source.side}`) }}
           · <time :datetime="source.recognized_on">{{ source.recognized_on }}</time>
@@ -116,7 +121,10 @@ function bookLabel(id: string) {
     <details v-if="captured.bank_entries.length" :data-captured-evidence="'bank-entries'">
       <summary>{{ t('bookYear.bankEntryEvidence') }} ({{ captured.bank_entries.length }})</summary>
       <ul>
-        <li v-for="entry in captured.bank_entries" :key="entry.entry_id" :data-captured-source="entry.entry_id">
+        <li
+          v-for="entry in captured.bank_entries" :key="entry.entry_id"
+          :id="bookBankEntryAnchor(entry.entry_id)" :data-captured-source="entry.entry_id" tabindex="-1"
+        >
           <BookYearBankEntryEvidence :entry="entry" :account-label="bankLabels.get(entry.source_id) ?? entry.source_id" />
         </li>
       </ul>
@@ -125,7 +133,10 @@ function bookLabel(id: string) {
     <details v-if="captured.owner_movements?.length" :data-captured-evidence="'owner-movements'">
       <summary>{{ t('bankDecision.ownerMovements') }} ({{ captured.owner_movements.length }})</summary>
       <ul>
-        <li v-for="movement in captured.owner_movements" :key="movement.id" :data-captured-source="movement.id">
+        <li
+          v-for="movement in captured.owner_movements" :key="movement.id"
+          :id="bookOwnerMovementAnchor(movement.id)" :data-captured-source="movement.id" tabindex="-1"
+        >
           <RouterLink :to="{ name: 'bank-ledger', query: { movement: movement.id } }">
             {{ t('bankDecision.movementId', { id: movement.id }) }}
           </RouterLink>

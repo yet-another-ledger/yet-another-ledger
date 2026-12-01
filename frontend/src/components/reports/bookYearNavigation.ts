@@ -14,6 +14,38 @@ export function filingRevisionLink(year: number, version: number): RouteLocation
   return { name: 'report-income-tax-filing-revision', params: { year, version } }
 }
 
+export function bookVersionLink(year: number, version: number, hash?: string): RouteLocationRaw {
+  return { name: 'report-book-year-version', params: { year, version }, hash }
+}
+
+export const bookAccrualSourceAnchorPrefix = 'accrual-source-'
+
+export function bookAccrualSourceAnchor(id: string): string {
+  return bookAccrualSourceAnchorPrefix + id
+}
+
+export const bookBankEntryAnchorPrefix = 'bank-entry-'
+
+export function bookBankEntryAnchor(id: string): string {
+  return bookBankEntryAnchorPrefix + id
+}
+
+export const bookBankAccountAnchorPrefix = 'bank-account-'
+
+export function bookBankAccountAnchor(id: string): string {
+  return bookBankAccountAnchorPrefix + id
+}
+
+export const bookOwnerMovementAnchorPrefix = 'owner-movement-'
+
+export function bookOwnerMovementAnchor(id: string): string {
+  return bookOwnerMovementAnchorPrefix + id
+}
+
+export function bookComparisonLink(year: number, version: number, previousVersion: number): RouteLocationRaw {
+  return { name: 'report-book-year-comparison', params: { year, version, previousVersion } }
+}
+
 export function bankImportLink(id: string): RouteLocationRaw {
   return { name: 'bank-import-preview', params: { id } }
 }

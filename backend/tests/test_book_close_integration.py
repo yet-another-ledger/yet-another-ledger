@@ -132,7 +132,8 @@ async def test_empty_concurrent_preview_and_history_leave_no_book_year(
     assert closing["bank"]["amount"] is None and closing["bank"]["status"] == "unknown"
     assert closing["equipment"]["amount"] == "0.00"
     assert _read(await db_client.get(_VERSIONS)) == {
-        "book_year": blank["book_year"], "state": "open", "active_version": None, "versions": [],
+        "book_year": blank["book_year"], "state": "open", "active_version": None,
+        "latest_version": 0, "versions": [],
     }
     missing = _read(await db_client.get(f"{_VERSIONS}/1"), 404)
     assert missing == {
@@ -140,8 +141,8 @@ async def test_empty_concurrent_preview_and_history_leave_no_book_year(
     }
     assert (await db_client.get(f"{_VERSIONS}/0")).status_code == 422
     assert (await db_client.get(f"{_YEARS}/1999/preview")).status_code == 422
-    assert (await db_client.post(f"{_YEARS}/2026/close", json={})).status_code in {404, 405}
-    assert (await db_client.post(f"{_YEARS}/2026/reopen", json={})).status_code in {404, 405}
+    assert (await db_client.post(f"{_YEARS}/2026/close", json={})).status_code == 422
+    assert (await db_client.post(f"{_YEARS}/2026/reopen", json={})).status_code == 422
     async with runtime_session_maker() as session:
         await set_rls_company(session, company_id)
         assert not (await session.scalars(select(BookYear))).all()

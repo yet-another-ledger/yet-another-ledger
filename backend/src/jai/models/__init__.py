@@ -37,6 +37,7 @@ from jai.models.battery import (  # noqa: F401
 )
 from jai.models.binary_asset import BinaryAsset  # noqa: F401
 from jai.models.book_year import (  # noqa: F401
+    BookCloseCommandRecord,
     BookCloseEvidenceRecord,
     BookCloseExpenseAttachmentRecord,
     BookCloseVersionRecord,

@@ -170,7 +170,8 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert reopened["state"] == "draft" and reopened["applied_version"] is None
     assert reopened["reference_revision"]["version"] == closed_saved["version"]
     assert reopened["projection"]["totals"]["complete_fiscal_profit"] is None
-    assert _read(await db_client.get(_CLOSE_PREVIEW)) == before
+    reopened_preview = {**before, "latest_version": sealed.version}
+    assert _read(await db_client.get(_CLOSE_PREVIEW)) == reopened_preview
 
     carry = _request(reopened)
     carried_preview = _read(await db_client.post(f"{_FILING}/preview", json=carry))
@@ -180,7 +181,7 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert carried_preview["projection"]["totals"]["complete_fiscal_profit"] == "80.00"
     assert carried_preview["projection"]["totals"]["unknown_row_ids"] == []
     assert _read(await db_client.get(_FILING)) == reopened
-    assert _read(await db_client.get(_CLOSE_PREVIEW)) == before
+    assert _read(await db_client.get(_CLOSE_PREVIEW)) == reopened_preview
 
     reason = "Rechecked the prior filing evidence on the reopened books"
     carried = _read(await db_client.put(_FILING, json={
@@ -195,7 +196,7 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert _read(await db_client.get(f"{_HISTORY}/{carried['version']}")) == carried
     assert _read(await db_client.get(f"{_HISTORY}/{closed_saved['version']}")) == closed_saved
     assert _read(await db_client.get(_CLOSE_PREVIEW)) == {
-        **before,
+        **reopened_preview,
         "issues": [issue for issue in before["issues"] if issue["code"] != _FILING_PENDING],
     }
     no_change = _read(await db_client.post(f"{_FILING}/preview", json=_request(current)), 400)

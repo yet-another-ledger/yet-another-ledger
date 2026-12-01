@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
+import { useAuthStore } from '../../src/stores/auth'
 import BookYearClose from '../../src/views/reports/BookYearClose.vue'
 import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
 import { bankAccountId, bankEntryId, bankImportId, carriedBook, withBook } from '../fixtures/bookBalance'
@@ -33,17 +35,35 @@ function respond(url: string, body: unknown, status = 200) {
   })
 }
 
-function pending(url: string) {
+function pending(url: string, method = 'GET') {
   let release!: (response: Response) => void
   const response = new Promise<Response>(resolve => { release = resolve })
-  fetchMock.mockImplementationOnce(async input => {
+  fetchMock.mockImplementationOnce(async (input, init) => {
     expect(input).toBe(url)
+    expect(init?.method ?? 'GET').toBe(method)
     return response
   })
   return (body: unknown, status = 200) => release(reply(body, status))
 }
 
-async function open(path: string) {
+function commandBodies<T>(action: 'close' | 'reopen'): T[] {
+  return fetchMock.mock.calls.flatMap(([input, init]) => {
+    if (input !== `${api}/${action}` || init?.method !== 'POST') return []
+    return [JSON.parse(String(init.body)) as T]
+  })
+}
+
+function button(view: VueWrapper, name: string) {
+  const found = view.findAll('button').find(item => item.text() === name)
+  if (!found) throw new Error(`Missing button ${name}`)
+  return found
+}
+
+function hasButton(view: VueWrapper, name: string) {
+  return view.findAll('button').some(item => item.text() === name)
+}
+
+async function open(path: string, role = 'owner') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -52,6 +72,10 @@ async function open(path: string) {
       { name: 'report-book-year-preview', path: `${report}/:year/pre-close`, component: BookYearClose },
       { name: 'report-book-year-versions', path: `${report}/:year/book-versions`, component: BookYearClose },
       { name: 'report-book-year-version', path: `${report}/:year/book-versions/:version`, component: BookYearClose },
+      {
+        name: 'report-book-year-comparison', path: `${report}/:year/book-versions/:version/compare/:previousVersion`,
+        component: BookYearClose,
+      },
       { name: 'fixed-asset-register', path: '/fixed-assets', component: placeholder },
       { name: 'bank-ledger', path: '/bank-ledger', component: placeholder },
       { name: 'bank-imports', path: '/bank-ledger/imports', component: placeholder },
@@ -62,8 +86,10 @@ async function open(path: string) {
     ],
   })
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
+  const pinia = createPinia()
+  useAuthStore(pinia).user = { id: savedVersion.metadata.actor_id, email: 'synthetic@example.test', role }
   await router.push(path)
-  const view = mount(RouterView, { attachTo: document.body, global: { plugins: [router, i18n] } })
+  const view = mount(RouterView, { attachTo: document.body, global: { plugins: [router, i18n, pinia] } })
   wrapper = view
   await flushPromises()
   return { view, router, i18n }
@@ -221,6 +247,517 @@ describe('annual book pre-close checks', () => {
     expect(view.get('h1').text()).toBe('Pre-close checks · 2027')
     expect(view.get('[data-close-status="ready"]').exists()).toBe(true)
     expect(view.find('[data-close-issue="closing_balance_difference"]').exists()).toBe(false)
+  })
+})
+
+describe('formal book close and reasoned reopen', () => {
+  const reasonSelector = '#book-year-reopen-reason'
+  const commandPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const closedPreview: S['BookYearPreview'] = {
+    ...readyPreview, ready: false, state: 'closed', latest_version: 1, active_version: 1,
+  }
+  const closedHistory: S['BookCloseVersionHistory'] = {
+    ...history, active_version: 1, latest_version: 1, versions: [savedVersion.metadata],
+  }
+  const audit: S['BookReopenAudit'] = {
+    reason: 'Correct the supplier bill after reviewing the original.',
+    actor_id: savedVersion.metadata.actor_id,
+    reopened_at: '2027-01-03T19:00:00Z',
+  }
+  const reopenedHistory: S['BookCloseVersionHistory'] = {
+    ...closedHistory, state: 'open', active_version: null,
+    versions: [{ ...savedVersion.metadata, reopened: audit }],
+  }
+  const conflict = (code: S['BookYearTransitionConflictDetail']['code'], fields: Partial<S['BookYearTransitionConflictDetail']> = {}) => ({
+    detail: { code, year: 2026, current_version: 0, active_version: null, preview: null, successor_year: null, ...fields },
+  })
+
+  it('requires an explicit owner confirmation and blocks duplicate submits while saving', async () => {
+    respond(`${api}/preview`, readyPreview)
+    const { view } = await open(preview)
+    await button(view, 'Close year').trigger('click')
+    expect(view.get('form').text()).toContain('Close 2026 books')
+    expect(commandBodies('close')).toHaveLength(0)
+    const resolve = pending(`${api}/close`, 'POST')
+    await button(view, 'Confirm close').trigger('click')
+    expect(button(view, 'Confirm close').attributes('disabled')).toBeDefined()
+    await view.get('form').trigger('submit')
+    const commands = commandBodies<S['BookCloseCommand']>('close')
+    expect(commands).toEqual([{
+      command_id: expect.stringMatching(commandPattern), expected_version: 0, expected_basis: readyPreview.basis_version,
+    }])
+
+    respond(`${api}/preview`, closedPreview)
+    resolve(savedVersion.metadata)
+    await flushPromises()
+    expect(view.text()).toContain('Book version 1 was saved.')
+    expect(view.get('[data-close-status="closed"]').exists()).toBe(true)
+    expect(view.get(`a[href="${versions}/1"]`).text()).toBe('Book version 1')
+    expect(view.get(`a[href="${versions}"]`).text()).toBe('Book version history')
+    expect(view.get('a[href="/bank-ledger/imports"]').text()).toBe('Upload bank evidence')
+    expect(hasButton(view, 'Reopen year')).toBe(true)
+  })
+
+  it('uses the server preview after stale basis and requires a separate confirmation with a new UUID', async () => {
+    respond(`${api}/preview`, readyPreview)
+    const { view, i18n } = await open(preview)
+    const fresh = {
+      ...readyPreview, basis_version: 'c'.repeat(64),
+      coverage: [{ ...readyPreview.coverage[0]!, label: 'Newly reviewed bank evidence' }],
+    } satisfies S['BookYearPreview']
+    const resolve = pending(`${api}/close`, 'POST')
+    await button(view, 'Close year').trigger('click')
+    await button(view, 'Confirm close').trigger('click')
+    resolve(conflict('basis_conflict', { preview: fresh }), 409)
+    await flushPromises()
+    const warning = view.get('[data-close-conflict="basis_conflict"]')
+    expect(warning.text()).toContain('Review the updated pre-close checks and confirm again.')
+    expect(view.text()).toContain('Newly reviewed bank evidence')
+    expect(hasButton(view, 'Confirm close')).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(warning.text()).toContain('请检查更新后的关账预检并重新确认。')
+    await button(view, '年度关账').trigger('click')
+    expect(commandBodies('close')).toHaveLength(1)
+    const resolveAgain = pending(`${api}/close`, 'POST')
+    await button(view, '确认关账').trigger('click')
+    const [old, latest] = commandBodies<S['BookCloseCommand']>('close')
+    expect(latest).toEqual({
+      command_id: expect.stringMatching(commandPattern), expected_version: 0, expected_basis: fresh.basis_version,
+    })
+    expect(latest!.command_id).not.toBe(old!.command_id)
+    resolveAgain(conflict('book_close_not_ready', { preview: blockedPreview }), 409)
+    await flushPromises()
+    expect(view.get('[data-close-issue="closing_balance_difference"]').text()).toContain('1.00')
+    expect(view.get('[data-close-status="blocked"]').text()).toBe('存在关账阻碍')
+    expect(hasButton(view, '年度关账')).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries a lost close response with the same UUID and refreshes the actual active version', async () => {
+    respond(`${api}/preview`, readyPreview)
+    const { view } = await open(preview)
+    fetchMock.mockRejectedValueOnce(new TypeError('Simulated network failure'))
+    await button(view, 'Close year').trigger('click')
+    await button(view, 'Confirm close').trigger('click')
+    await flushPromises()
+    expect(view.get('[data-close-error="retry"]').text()).toContain('The result could not be confirmed.')
+    expect(commandBodies('close')).toHaveLength(1)
+
+    const replay = pending(`${api}/close`, 'POST')
+    await button(view, 'Retry').trigger('click')
+    respond(`${api}/preview`, { ...closedPreview, latest_version: 2, active_version: 2 })
+    replay(savedVersion.metadata)
+    await flushPromises()
+    const [first, second] = commandBodies<S['BookCloseCommand']>('close')
+    expect(second).toEqual(first)
+    expect(view.get(`a[href="${versions}/2"]`).exists()).toBe(true)
+    expect(view.find(`a[href="${versions}/1"]`).exists()).toBe(false)
+  })
+
+  it('leaves the newly selected year alone when a previous close finishes after navigation', async () => {
+    respond(`${api}/preview`, readyPreview)
+    const { view, router } = await open(preview)
+    await button(view, 'Close year').trigger('click')
+    const close = pending(`${api}/close`, 'POST')
+    await button(view, 'Confirm close').trigger('click')
+    const bookYear = { ...readyPreview.book_year, year: 2027 }
+    respond('/api/v1/book-years/2027/preview', {
+      ...readyPreview, book_year: bookYear, coverage: [], issues: [],
+      worksheet: withBook({ ...worksheet, year: 2027 }),
+    })
+    await router.push(`${report}/2027/pre-close`)
+    await flushPromises()
+    close(savedVersion.metadata)
+    await flushPromises()
+    expect(view.get('h1').text()).toBe('Pre-close checks · 2027')
+    expect(hasButton(view, 'Close year')).toBe(true)
+    expect(view.text()).not.toContain('Book version 1 was saved.')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('links to the closed successor, retains the reopen reason and shows the saved audit in both languages', async () => {
+    respond(`${api}/versions`, closedHistory)
+    const { view, i18n } = await open(versions)
+    await button(view, 'Reopen year').trigger('click')
+    const reason = view.get<HTMLTextAreaElement>(reasonSelector)
+    expect(view.get(`label[for="${reasonSelector.slice(1)}"]`).text()).toBe('Reopen reason')
+    expect(button(view, 'Confirm reopen').attributes('disabled')).toBeDefined()
+    await reason.setValue('   ')
+    expect(button(view, 'Confirm reopen').attributes('disabled')).toBeDefined()
+    await reason.setValue(`  ${audit.reason}  `)
+    const resolve = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Confirm reopen').trigger('click')
+    resolve(conflict('reopen_successor_first', { current_version: 1, active_version: 1, successor_year: 2027 }), 409)
+    await flushPromises()
+    const warning = view.get('[data-close-conflict="reopen_successor_first"]')
+    const successor = warning.get('a')
+    expect(warning.text()).toContain('Reopen 2027 first.')
+    expect(successor.text()).toBe('Open 2027 year history')
+    expect(successor.attributes('href')).toBe(`${report}/2027/book-versions`)
+    expect(successor.attributes('target')).toBe('_blank')
+    expect(reason.element.value).toBe(`  ${audit.reason}  `)
+    expect(commandBodies('reopen')).toHaveLength(1)
+
+    const reopen = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Confirm reopen').trigger('click')
+    respond(`${api}/versions`, reopenedHistory)
+    reopen({ book_year: readyPreview.book_year, version: 1, reopened: audit })
+    await flushPromises()
+    const [first, second] = commandBodies<S['BookReopenCommand']>('reopen')
+    expect(second).toEqual({ command_id: expect.stringMatching(commandPattern), expected_version: 1, reason: audit.reason })
+    expect(second!.command_id).not.toBe(first!.command_id)
+    const savedAudit = view.get('[data-reopen-audit]')
+    expect(savedAudit.text()).toContain('Reopened by')
+    expect(savedAudit.text()).toContain(audit.reason)
+    expect(savedAudit.get('time').attributes('datetime')).toBe(audit.reopened_at)
+    expect(view.get('[data-history-version="1"]').text()).not.toContain('Active')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(view.text()).toContain('已重开账簿版本 1。')
+    expect(savedAudit.text()).toContain('重开原因')
+    expect(savedAudit.text()).toContain(audit.reason)
+  })
+
+  it('retains the reopen UUID across failures and replaces it when the reason is edited', async () => {
+    respond(`${api}/versions`, closedHistory)
+    const { view } = await open(versions)
+    await button(view, 'Reopen year').trigger('click')
+    await view.get(reasonSelector).setValue(audit.reason)
+    fetchMock.mockRejectedValueOnce(new TypeError('Simulated network failure'))
+    await button(view, 'Confirm reopen').trigger('click')
+    await flushPromises()
+    const retry = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Retry').trigger('click')
+    retry({}, 503)
+    await flushPromises()
+    expect(view.get<HTMLTextAreaElement>(reasonSelector).element.value).toBe(audit.reason)
+    const [first, second] = commandBodies<S['BookReopenCommand']>('reopen')
+    expect(first).toEqual(second)
+
+    const editedReason = 'Amended supplier record'
+    await view.get(reasonSelector).setValue(editedReason)
+    const closeAgain = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Confirm reopen').trigger('click')
+    const correctedAudit = { ...audit, reason: editedReason }
+    respond(`${api}/versions`, { ...history, versions: [newerVersion.metadata, { ...savedVersion.metadata, reopened: correctedAudit }] })
+    closeAgain({ book_year: readyPreview.book_year, version: 1, reopened: correctedAudit })
+    await flushPromises()
+    const third = commandBodies<S['BookReopenCommand']>('reopen')[2]!
+    expect(third.command_id).not.toBe(second!.command_id)
+    expect(third.reason).toBe(editedReason)
+    expect(view.get('[data-history-version="2"]').text()).toContain('Active')
+    expect(view.get('[data-history-version="1"] [data-reopen-audit]').text()).toContain(editedReason)
+  })
+
+  it('refreshes a stale reopen version while retaining the reason for explicit confirmation', async () => {
+    respond(`${api}/versions`, closedHistory)
+    const { view } = await open(versions)
+    await button(view, 'Reopen year').trigger('click')
+    await view.get(reasonSelector).setValue(audit.reason)
+    const resolve = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Confirm reopen').trigger('click')
+    respond(`${api}/versions`, history)
+    resolve(conflict('version_conflict', { current_version: 2, active_version: 2 }), 409)
+    await flushPromises()
+    expect(view.get('[data-close-conflict="version_conflict"]').text()).toContain('Latest saved version 2')
+    expect(commandBodies('reopen')).toHaveLength(1)
+    await button(view, 'Reopen year').trigger('click')
+    expect(view.get('form').text()).toContain('keeps book version 2 in the history')
+    expect(view.get<HTMLTextAreaElement>(reasonSelector).element.value).toBe(audit.reason)
+    const confirm = pending(`${api}/reopen`, 'POST')
+    await button(view, 'Confirm reopen').trigger('click')
+    const [first, second] = commandBodies<S['BookReopenCommand']>('reopen')
+    expect(second!.expected_version).toBe(2)
+    expect(second!.command_id).not.toBe(first!.command_id)
+    respond(`${api}/versions`, { ...history, state: 'open', active_version: null })
+    confirm({ book_year: readyPreview.book_year, version: 2, reopened: audit })
+    await flushPromises()
+  })
+
+  it('keeps the annual books pre-close view read-only for a non-owner', async () => {
+    respond(`${api}/preview`, readyPreview)
+    const { view } = await open(preview, 'reader')
+    expect(view.get('[data-close-status="ready"]').exists()).toBe(true)
+    expect(hasButton(view, 'Close year')).toBe(false)
+    expect(commandBodies('close')).toHaveLength(0)
+  })
+})
+
+describe('saved annual book comparison', () => {
+  it('uses signed server amount strings and unknowns in both display languages', async () => {
+    respond(`${api}/versions`, history)
+    const { view, i18n } = await open(versions)
+    const link = view.get(`a[href="${versions}/2/compare/1"]`)
+    expect(link.text()).toBe('Compare with version 1')
+    respond(`${api}/versions/2/compare/1`, {
+      book_year: readyPreview.book_year, previous: savedVersion.metadata,
+      current: { ...savedVersion.metadata, id: newerVersion.metadata.id, version: 2 },
+      filing_rows_comparable: true, source_changes: [],
+      changes: [
+        { section: 'totals', row_id: 'book_profit', position: 'period', previous_amount: '88.000', amount: '78.000', delta: '-10.000' },
+        { section: 'balance_sheet', row_id: 'trade_creditors', position: 'closing', previous_amount: '30.00', amount: '40.00', delta: '10.00' },
+        { section: 'profit_loss', row_id: 'sales', label: 'Omzet', position: 'period', previous_amount: '240.00', amount: '360.00', delta: '120.00' },
+        {
+          section: 'profit_loss', row_id: 'future-worksheet-row', label: 'Toekomstig veld', position: 'period',
+          previous_amount: null, amount: '0.00', delta: null,
+        },
+      ],
+    } satisfies S['BookCloseVersionComparison'])
+    await link.trigger('click')
+    await flushPromises()
+    expect(view.get('h1').text()).toBe('Book version 2 compared with version 1')
+    const amounts = view.get('[data-comparison-section="amounts"]')
+    expect(amounts.get('h2').text()).toBe('Amount changes')
+    expect(view.get(`a[href="${versions}/1"]`).text()).toBe('Book version 1')
+    expect(view.get(`a[href="${versions}/2"]`).text()).toBe('Book version 2')
+    const profit = view.get('[data-comparison-row="book_profit"]')
+    expect(profit.get('th').text()).toBe('Book profit')
+    expect(profit.findAll('[data-comparison-amount]').map(cell => cell.text())).toEqual(['88.000', '78.000', '-10.000'])
+    const supplier = view.get('[data-comparison-row="trade_creditors"]')
+    expect(supplier.get('th').text()).toBe('Trade payables')
+    expect(supplier.findAll('[data-comparison-amount]').map(cell => cell.text())).toEqual(['30.00', '40.00', '10.00'])
+    const sales = view.get('[data-comparison-row="sales"]')
+    expect(sales.get('th').text()).toBe('Omzet')
+    expect(sales.get('th').attributes('lang')).toBe('nl')
+    expect(sales.findAll('[data-comparison-amount]').map(cell => cell.text())).toEqual(['240.00', '360.00', '120.00'])
+    const unknown = view.get('[data-comparison-row="future-worksheet-row"]')
+    expect(unknown.get('th').text()).toBe('Toekomstig veld')
+    expect(unknown.findAll('[data-comparison-amount]').map(cell => cell.text())).toEqual(['—', '0.00', '—'])
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(view.get('h1').text()).toBe('账簿版本 2 与版本 1 的比较')
+    expect(amounts.get('h2').text()).toBe('金额变更')
+    expect(profit.get('th').text()).toBe('账面利润')
+    expect(profit.get('[data-comparison-amount="delta"]').text()).toBe('-10.000')
+    expect(supplier.get('th').text()).toBe('应付账款')
+    expect(sales.get('th').text()).toBe('Omzet')
+    expect(unknown.get('th').text()).toBe('Toekomstig veld')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows both recorded filing bases and empty comparisons when only availability changes', async () => {
+    respond(`${api}/versions/2/compare/1`, {
+      book_year: readyPreview.book_year, previous: savedVersion.metadata,
+      current: { ...newerVersion.metadata, edition: null, availability: 'unsupported_country' },
+      filing_rows_comparable: false, changes: [], source_changes: [],
+    } satisfies S['BookCloseVersionComparison'])
+    const { view, i18n } = await open(`${versions}/2/compare/1`)
+    const previous = view.get('[data-comparison-version="1"]')
+    const current = view.get('[data-comparison-version="2"]')
+    expect(previous.get('[data-comparison-country]').text()).toBe('NL')
+    expect(previous.get('[data-comparison-edition]').text()).toContain('NL · 2026')
+    expect(previous.get('[data-comparison-availability="supported"]').text()).toBe('Available')
+    expect(current.get('[data-comparison-country]').text()).toBe('BE')
+    expect(current.get('[data-comparison-edition]').text()).toBe('None')
+    expect(current.get('[data-comparison-availability="unsupported_country"]').text()).toBe('No edition for this country')
+    expect(view.get('[data-comparison-section="amounts"]').text()).toContain('There are no amount changes')
+    expect(view.get('[data-comparison-section="sources"]').text()).toContain('There are no accrual source changes')
+    expect(view.get('[data-comparison-section="bank"]').text()).toContain('There are no bank entry changes')
+    expect(view.find('[data-comparison-row]').exists()).toBe(false)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(current.get('[data-comparison-availability]').text()).toBe('该国家暂无申报版次')
+    expect(view.get('[data-comparison-section="sources"]').text()).toContain('没有权责发生制来源变更')
+  })
+
+  it('shows both saved dates for an amount-neutral correction and opens its exact frozen source', async () => {
+    const corrected = { ...expense, id: expense.id.replace('2026-12-29', '2026-12-30'), recognized_on: '2026-12-30' }
+    respond(`${api}/versions/2/compare/1`, {
+      book_year: readyPreview.book_year, previous: savedVersion.metadata,
+      current: { ...savedVersion.metadata, id: newerVersion.metadata.id, version: 2 },
+      filing_rows_comparable: true, changes: [],
+      source_changes: [{ previous: expense, current: corrected }],
+    } satisfies S['BookCloseVersionComparison'])
+    const { view, i18n } = await open(`${versions}/2/compare/1`)
+    const source = view.get(`[data-comparison-source="${expense.document_id}"]`)
+    const previous = source.get('[data-comparison-source-side="previous"]')
+    const current = source.get('[data-comparison-source-side="current"]')
+    expect(previous.get('time').attributes('datetime')).toBe('2026-12-29')
+    expect(current.get('time').attributes('datetime')).toBe('2026-12-30')
+    expect(previous.text()).toContain('30.00')
+    expect(current.text()).toContain('30.00')
+    expect(view.get('[data-comparison-section="amounts"]').text()).toContain('There are no amount changes')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(view.get('[data-comparison-section="sources"] h2').text()).toBe('权责发生制来源变更')
+    const link = previous.get('a')
+    expect(link.text()).toBe('查看关账时的来源')
+    expect(link.attributes('href')).toBe(`${versions}/1#accrual-source-${expense.id}`)
+
+    respond(`${api}/versions/1`, savedVersion)
+    await link.trigger('click')
+    await flushPromises()
+    const captured = view.get(`[data-captured-source="${expense.id}"]`)
+    expect(captured.get('time').attributes('datetime')).toBe('2026-12-29')
+    expect(captured.element.closest('details')?.open).toBe(true)
+    expect(document.activeElement).toBe(captured.element)
+  })
+
+  it('shows both frozen bank classifications and opens the exact source in each version', async () => {
+    const previousEntry = savedVersion.at_close_evidence.bank_entries[0]!
+    const currentEntry = {
+      ...previousEntry, classification: 'BUSINESS_PAYMENT', classification_version: 4,
+      classification_revision: {
+        ...previousEntry.classification_revision, version: 4, classification: 'BUSINESS_PAYMENT',
+        reason: 'Corrected from the original bank memo', changed_at: '2027-01-03T11:00:00+01:00',
+      },
+    } satisfies S['BookCloseBankEntryEvidence']
+    const currentVersion = {
+      ...savedVersion, metadata: { ...savedVersion.metadata, id: newerVersion.metadata.id, version: 2 },
+      at_close_evidence: { ...savedVersion.at_close_evidence, bank_entries: [currentEntry] },
+    } satisfies S['BookCloseVersionDetail']
+    const account_label = savedVersion.coverage[0]!.label
+    const comparison = {
+      book_year: readyPreview.book_year, previous: savedVersion.metadata, current: currentVersion.metadata,
+      filing_rows_comparable: true, changes: [], source_changes: [],
+      bank_changes: [{
+        entry_id: bankEntryId,
+        previous: { ...previousEntry, account_label }, current: { ...currentEntry, account_label },
+      }],
+    } satisfies S['BookCloseVersionComparison']
+    const comparisonUrl = `${versions}/2/compare/1`
+    respond(`${api}/versions/2/compare/1`, comparison)
+    const { view, i18n, router } = await open(comparisonUrl)
+    const row = () => view.get(`[data-comparison-bank-entry="${bankEntryId}"]`)
+    const previous = row().get('[data-comparison-bank-side="previous"]')
+    const current = row().get('[data-comparison-bank-side="current"]')
+    expect(view.get('[data-comparison-section="bank"] h2').text()).toBe('Bank entry changes')
+    expect(previous.get('[data-comparison-bank-classification="PLATFORM_SETTLEMENT"]').text()).toContain('Platform settlement')
+    expect(current.get('[data-comparison-bank-classification="BUSINESS_PAYMENT"]').text()).toContain('Business payment')
+    expect(previous.text()).toContain('118.00')
+    expect(current.text()).toContain('118.00')
+    expect(current.text()).toContain('Corrected from the original bank memo')
+    expect(current.text()).toContain(currentEntry.classification_revision.actor_id)
+    expect(current.get('time[datetime="2027-01-03T11:00:00+01:00"]').text()).toContain('Jan 3, 2027')
+    expect(view.get('[data-comparison-section="amounts"]').text()).toContain('There are no amount changes')
+
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(view.get('[data-comparison-section="bank"] h2').text()).toBe('银行交易变更')
+    expect(previous.text()).toContain('平台结算')
+    expect(current.text()).toContain('业务收付款')
+    for (const [side, detail, classification] of [
+      ['previous', savedVersion, '平台结算'], ['current', currentVersion, '业务收付款'],
+    ] as const) {
+      const version = detail.metadata.version
+      const link = row().get(`[data-comparison-bank-side="${side}"] a`)
+      expect(link.text()).toBe('查看关账时的来源')
+      expect(link.attributes('href')).toBe(`${versions}/${version}#bank-entry-${bankEntryId}`)
+      respond(`${api}/versions/${version}`, detail)
+      await link.trigger('click')
+      await flushPromises()
+      const captured = view.get(`#bank-entry-${bankEntryId}`)
+      expect(captured.text()).toContain(classification)
+      expect(captured.element.closest('details')?.open).toBe(true)
+      expect(document.activeElement).toBe(captured.element)
+      if (side === 'previous') {
+        respond(`${api}/versions/2/compare/1`, comparison)
+        await router.push(comparisonUrl)
+        await flushPromises()
+      }
+    }
+  })
+  it('compares a year-end account closure and owner date with zero amount changes in both languages', async () => {
+    const closedOn = '2026-12-31'
+    const previousOn = '2026-02-14'
+    const currentOn = '2026-02-13'
+    const cutoff = {
+      status: 'verified', signed_balance: '0.00', asset_amount: '0.00', overdraft_amount: '0.00',
+    } satisfies S['BookCoverageBoundaryFacts']
+    const periods = [
+      { start: '2026-01-01', end: closedOn, status: 'verified' },
+    ] satisfies S['BookCoveragePeriodFacts'][]
+    const opening = { ...cutoff, evidence: [] }
+    const account = { ...readyPreview.coverage[0]!, opening, closing: opening, periods }
+    const closure = { closed_on: closedOn, source_reference: 'SYNTHETIC ACCOUNT CLOSURE' }
+    const closedAccount = { ...account, account_closure: closure, opening_revision: 2 }
+    const movement = {
+      ...savedVersion.at_close_evidence.owner_movements[0]!, movement_date: previousOn, amount: '10.00',
+    }
+    const datedMovement = { ...movement, version: 2, movement_date: currentOn }
+    const previousVersion = {
+      ...savedVersion, coverage: [account],
+      at_close_evidence: { ...savedVersion.at_close_evidence, owner_movements: [movement] },
+    } satisfies S['BookCloseVersionDetail']
+    const currentVersion = {
+      ...previousVersion, metadata: { ...previousVersion.metadata, id: newerVersion.metadata.id, version: 2 },
+      coverage: [closedAccount],
+      at_close_evidence: { ...savedVersion.at_close_evidence, owner_movements: [datedMovement] },
+    } satisfies S['BookCloseVersionDetail']
+    const accountFacts = { ...account, opening: cutoff, closing: cutoff, closed_on: null }
+    const comparison = {
+      book_year: readyPreview.book_year, previous: previousVersion.metadata, current: currentVersion.metadata,
+      filing_rows_comparable: true, changes: [], source_changes: [], bank_changes: [],
+      account_changes: [{
+        source_id: bankAccountId, previous: accountFacts,
+        current: { ...accountFacts, closed_on: closedOn, opening_revision: 2 },
+      }],
+      owner_movement_changes: [{
+        movement_id: manualMovementId, previous: movement, current: datedMovement,
+      }],
+    } satisfies S['BookCloseVersionComparison']
+    const comparisonUrl = `${versions}/2/compare/1`
+    const compareApi = `${api}/versions/2/compare/1`
+    respond(compareApi, comparison)
+    const { view, i18n, router } = await open(comparisonUrl)
+    const accountRow = () => view.get(`[data-comparison-account="${bankAccountId}"]`)
+    const ownerRow = () => view.get(`[data-comparison-owner-movement="${manualMovementId}"]`)
+    const accountHeading = () => view.get('[data-comparison-section="accounts"] h2').text()
+    const ownerHeading = () => view.get('[data-comparison-section="owner-movements"] h2').text()
+    expect(accountHeading()).toBe('Bank account coverage changes')
+    expect(ownerHeading()).toBe('Owner movement changes')
+    expect(accountRow().get('[data-comparison-account-closure="none"]').text()).toBe('No closure recorded')
+    expect(accountRow().get(`[data-comparison-account-closure="${closedOn}"] time`).text()).toBe(closedOn)
+    for (const [side, version, date] of [
+      ['previous', 1, previousOn], ['current', 2, currentOn],
+    ] as const) {
+      const accountSide = accountRow().get(`[data-comparison-account-side="${side}"]`)
+      const ownerSide = ownerRow().get(`[data-comparison-owner-side="${side}"]`)
+      expect(accountSide.text()).toContain(`Opening balance version ${version}`)
+      expect(accountSide.get('[data-comparison-account-cutoff="closing"]').text()).toMatch(/Verified\s*·\s*0\.00/)
+      expect(ownerSide.get('time').attributes('datetime')).toBe(date)
+      expect(ownerSide.get('[data-comparison-owner-status="ACTIVE"]').text()).toContain(`Version ${version}`)
+      expect(ownerSide.text()).toContain('Contribution')
+      expect(ownerSide.text()).toContain('10.00')
+    }
+    expect(view.get('[data-comparison-section="amounts"]').text()).toContain('There are no amount changes')
+
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(accountHeading()).toBe('银行账户覆盖变更')
+    expect(ownerHeading()).toBe('业主往来变更')
+    expect(accountRow().get('[data-comparison-account-closure="none"]').text()).toBe('无终止记录')
+    expect(accountRow().text()).toContain('最后存续日（含当日）')
+    expect(ownerRow().text()).toContain('注资')
+    for (const [side, detail, date] of [
+      ['previous', previousVersion, previousOn], ['current', currentVersion, currentOn],
+    ] as const) {
+      const version = detail.metadata.version
+      for (const [row, cells, id] of [
+        [accountRow, 'account', `bank-account-${bankAccountId}`],
+        [ownerRow, 'owner', `owner-movement-${manualMovementId}`],
+      ] as const) {
+        const link = row().get(`[data-comparison-${cells}-side="${side}"] a`)
+        expect(link.text()).toBe('查看关账时的来源')
+        expect(link.attributes('href')).toBe(`${versions}/${version}#${id}`)
+        respond(`${api}/versions/${version}`, detail)
+        await link.trigger('click')
+        await flushPromises()
+        const captured = view.get(`#${id}`)
+        expect(document.activeElement).toBe(captured.element)
+        if (cells === 'owner') {
+          expect(captured.get('time').attributes('datetime')).toBe(date)
+          expect(captured.element.closest('details')?.open).toBe(true)
+        } else {
+          expect(captured.text().includes(closure.source_reference)).toBe(side === 'current')
+        }
+        respond(compareApi, comparison)
+        await router.push(comparisonUrl)
+        await flushPromises()
+      }
+    }
   })
 })
 
