@@ -8,12 +8,14 @@ import {
   NListItem, NModal, NSelect, NSpace, NSpin, NTag, NText,
 } from 'naive-ui'
 import { del, get, post, postFile, put, downloadBlob, ApiError } from '../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../api/bookYears'
 import type { components } from '../api/schema'
 import { formatDateTime, localDateStr } from '../utils/date'
 import { advanceIntent, availableAction, creditIntent, type CreditIntentRow, uniqueTimelineNodes } from '../utils/lifecycleWorkflow'
 import { invoiceDocumentKindLabelKey } from '../utils/documentKind'
 import PdfPreviewDialog from './PdfPreviewDialog.vue'
 import DocumentSendDialog from './DocumentSendDialog.vue'
+import BookYearClosedAlert from './reports/BookYearClosedAlert.vue'
 import { useSettingsPanel } from '../composables/useSettingsPanel'
 
 type Chain = components['schemas']['DocumentChainRead']
@@ -99,8 +101,10 @@ const refundMethodId = ref<string | null>(null)
 const refundReference = ref<string | null>(null)
 const refundNote = ref<string | null>(null)
 const editingRefund = ref<PaymentRead | null>(null)
+const deletingRefund = ref<PaymentRead | null>(null)
 const pendingRefundAction = ref<'create' | 'update' | 'delete' | null>(null)
 const showRefundConfirm = ref(false)
+const refundClosedYear = ref<ClosedBookYearConflict | null>(null)
 const pendingFollowup = ref<'replacement' | 'compensating-invoice' | null>(null)
 const showFollowupConfirm = ref(false)
 const showCancellationConfirm = ref(false)
@@ -366,7 +370,8 @@ function resetWorkflowState(invoice: InvoiceRead | null | undefined): void {
   finalDate.value = localDateStr(new Date())
   cancellationPreview.value = null; cancellationPreviewRequest.value = null; cancellationPreviewSignature.value = null
   refundAmount.value = ''; refundDate.value = localDateStr(new Date()); refundMethodId.value = null; refundReference.value = null; refundNote.value = null
-  editingRefund.value = null; pendingRefundAction.value = null
+  editingRefund.value = null; deletingRefund.value = null; pendingRefundAction.value = null
+  refundClosedYear.value = null
   refundSendId.value = null; refundSendShow.value = false; refundPreviewShow.value = false; refundPreviewSrc.value = null
   pendingFollowup.value = null; showFollowupConfirm.value = false; showRefundConfirm.value = false; showCancellationConfirm.value = false
   showAdvance.value = false; showFinal.value = false; showCredit.value = false; showCancellation.value = false
@@ -639,6 +644,7 @@ async function createCancellation(): Promise<boolean> {
 }
 async function recordRefund(): Promise<void> {
   if (!invoiceId.value || !refundAmount.value.trim() || busy.value) return
+  refundClosedYear.value = null
   pendingRefundAction.value = editingRefund.value ? 'update' : 'create'
   showRefundConfirm.value = true
 }
@@ -646,23 +652,49 @@ function refundPayload(): PaymentInput {
   return { payment_date: refundDate.value, amount: refundAmount.value, payment_method_id: refundMethodId.value, reference: refundReference.value, note: refundNote.value }
 }
 async function confirmRefund(): Promise<boolean> {
-  if (!invoiceId.value || !pendingRefundAction.value || busy.value) return false
+  const creditId = invoiceId.value
+  const action = pendingRefundAction.value
+  if (!creditId || !action || busy.value) return false
+  const paymentId = action === 'delete' ? deletingRefund.value?.id : editingRefund.value?.id
+  if (action !== 'create' && !paymentId) return false
+  const context = contextGeneration
   busy.value = true; error.value = null
+  refundClosedYear.value = null
   try {
-    if (pendingRefundAction.value === 'delete' && editingRefund.value) await del<PaymentMutationResponse>(`/api/v1/payments/${editingRefund.value.id}`)
-    else if (pendingRefundAction.value === 'update' && editingRefund.value) await put<PaymentMutationResponse>(`/api/v1/payments/${editingRefund.value.id}`, refundPayload())
-    else refund.value = await post<RefundCollectionRead>(`/api/v1/credit-notes/${invoiceId.value}/refunds`, refundPayload())
+    if (action === 'delete') {
+      await del<PaymentMutationResponse>(`/api/v1/payments/${paymentId}`)
+    } else if (action === 'update') {
+      await put<PaymentMutationResponse>(`/api/v1/payments/${paymentId}`, refundPayload())
+    } else {
+      const collection = await post<RefundCollectionRead>(`/api/v1/credit-notes/${creditId}/refunds`, refundPayload())
+      if (context === contextGeneration) refund.value = collection
+    }
+    if (context !== contextGeneration) return false
     refundAmount.value = ''; refundMethodId.value = null; refundReference.value = null; refundNote.value = null
-    editingRefund.value = null; pendingRefundAction.value = null; showRefundConfirm.value = false
+    editingRefund.value = null; deletingRefund.value = null; pendingRefundAction.value = null; showRefundConfirm.value = false
     emit('changed'); await load()
     return true
-  } catch (cause) { error.value = errorText(cause); return false } finally { busy.value = false }
+  } catch (cause) {
+    if (context === contextGeneration) {
+      refundClosedYear.value = readClosedBookYearConflict(cause)
+      if (!refundClosedYear.value) error.value = errorText(cause)
+    }
+    return false
+  } finally {
+    if (context === contextGeneration) busy.value = false
+  }
 }
 function editRefund(item: PaymentRead): void {
+  refundClosedYear.value = null
   editingRefund.value = item; refundAmount.value = String(item.amount); refundDate.value = item.payment_date
   refundMethodId.value = item.payment_method_id ?? null; refundReference.value = item.reference ?? null; refundNote.value = item.note ?? null
 }
-function deleteRefund(item: PaymentRead): void { editingRefund.value = item; pendingRefundAction.value = 'delete'; showRefundConfirm.value = true }
+function deleteRefund(item: PaymentRead): void {
+  refundClosedYear.value = null
+  deletingRefund.value = item
+  pendingRefundAction.value = 'delete'
+  showRefundConfirm.value = true
+}
 function previewRefundConfirmation(paymentId: string): void {
   refundPreviewSrc.value = `/api/v1/payments/${paymentId}/refund-confirmation/preview`
   refundPreviewShow.value = true
@@ -773,10 +805,11 @@ async function downloadRefundArtifact(paymentId: string, artifactId: string, fil
         </template>
           <template v-if="isCredit && refund">
           <n-divider>{{ t('workflow.refunds') }}</n-divider>
+          <BookYearClosedAlert v-if="refundClosedYear && !showRefundConfirm" :conflict="refundClosedYear" />
           <n-descriptions :column="2" size="small"><n-descriptions-item :label="t('workflow.entitlement')">{{ refund.remaining_entitlement }}</n-descriptions-item><n-descriptions-item :label="t('workflow.refundDue')">{{ refund.chain_refund_due_amount }}</n-descriptions-item></n-descriptions>
           <n-form class="workflow-form" inline @submit.prevent="recordRefund"><n-form-item :label="t('workflow.amount')"><n-input v-model:value="refundAmount" /></n-form-item><n-form-item :label="t('workflow.date')"><n-date-picker v-model:formatted-value="refundDate" value-format="yyyy-MM-dd" type="date" /></n-form-item><n-form-item :label="t('payments.paymentMethod')"><n-select v-model:value="refundMethodId" :options="paymentMethodOptions" clearable @focus="loadPaymentMethods" /></n-form-item><n-form-item :label="t('payments.reference')"><n-input v-model:value="refundReference" /></n-form-item><n-form-item :label="t('payments.note')"><n-input v-model:value="refundNote" /></n-form-item><n-button type="primary" attr-type="submit" :loading="busy">{{ editingRefund ? t('common.save') : t('workflow.recordRefund') }}</n-button></n-form>
           <n-empty v-if="!refund.items?.length" :description="t('workflow.noRefunds')" size="small" />
-          <n-list v-if="refund.items?.length" bordered class="workflow-scroll"><n-list-item v-for="item in refund.items" :key="item.id">{{ item.payment_date }} · {{ item.amount }} · {{ item.reference ?? '—' }} <n-space inline><n-button text @click="editRefund(item)">{{ t('common.edit') }}</n-button><n-button text type="error" @click="deleteRefund(item)">{{ t('common.delete') }}</n-button><n-button text @click="previewRefundConfirmation(item.id)">{{ t('pdf.preview') }}</n-button><n-button text :disabled="busy" @click="downloadRefundConfirmation(item.id)">{{ t('pdf.download') }}</n-button><n-button text type="primary" :disabled="busy" @click="openRefundSend(item.id)">{{ t('sendDialog.title') }}</n-button></n-space><n-list v-if="refundArtifacts[item.id]?.items.length" bordered style="margin-top:8px"><n-list-item v-for="artifact in refundArtifacts[item.id].items" :key="artifact.id">{{ artifact.filename }} · {{ artifactReasonText(artifact.creation_reason) }} · {{ formatDateTime(artifact.created_at, true) }} <n-button text :disabled="busy" @click="downloadRefundArtifact(item.id, artifact.id, artifact.filename)">{{ t('workflow.historicalDownload') }}</n-button></n-list-item></n-list><n-empty v-else :description="t('workflow.noArtifacts')" size="small" /></n-list-item></n-list>
+          <n-list v-if="refund.items?.length" bordered class="workflow-scroll"><n-list-item v-for="item in refund.items" :key="item.id">{{ item.payment_date }} · {{ item.amount }} · {{ item.reference ?? '—' }} <n-space inline><n-button text @click="editRefund(item)">{{ t('payments.edit') }}</n-button><n-button text type="error" @click="deleteRefund(item)">{{ t('common.delete') }}</n-button><n-button text @click="previewRefundConfirmation(item.id)">{{ t('pdf.preview') }}</n-button><n-button text :disabled="busy" @click="downloadRefundConfirmation(item.id)">{{ t('pdf.download') }}</n-button><n-button text type="primary" :disabled="busy" @click="openRefundSend(item.id)">{{ t('sendDialog.title') }}</n-button></n-space><n-list v-if="refundArtifacts[item.id]?.items.length" bordered style="margin-top:8px"><n-list-item v-for="artifact in refundArtifacts[item.id].items" :key="artifact.id">{{ artifact.filename }} · {{ artifactReasonText(artifact.creation_reason) }} · {{ formatDateTime(artifact.created_at, true) }} <n-button text :disabled="busy" @click="downloadRefundArtifact(item.id, artifact.id, artifact.filename)">{{ t('workflow.historicalDownload') }}</n-button></n-list-item></n-list><n-empty v-else :description="t('workflow.noArtifacts')" size="small" /></n-list-item></n-list>
         </template>
         <template v-if="artifacts">
           <n-divider>{{ t('workflow.artifacts') }}</n-divider>
@@ -804,7 +837,11 @@ async function downloadRefundArtifact(paymentId: string, artifactId: string, fil
   </n-modal>
   <n-modal v-model:show="showFinal" preset="dialog" class="workflow-modal" :title="t('workflow.finalTitle')" :positive-text="t('workflow.createDraft')" :negative-text="t('common.cancel')" :loading="busy" @positive-click="createFinal"><n-alert v-if="error" type="error">{{ error }}</n-alert><n-form-item :label="t('workflow.date')"><n-date-picker v-model:formatted-value="finalDate" value-format="yyyy-MM-dd" type="date" /></n-form-item><n-text>{{ t('workflow.finalHint') }}</n-text></n-modal>
   <n-modal v-model:show="showCredit" preset="card" :title="t('workflow.creditTitle')" class="workflow-modal" style="max-width: 620px"><n-form><n-form-item><n-button :type="creditFull ? 'primary' : 'default'" @click="chooseCreditMode(true)">{{ t('workflow.fullRemaining') }}</n-button><n-button :type="!creditFull ? 'primary' : 'default'" style="margin-left: 8px" @click="chooseCreditMode(false)">{{ t('workflow.selectLines') }}</n-button></n-form-item><n-form-item :label="t('invoices.invoiceDate')"><n-date-picker v-model:formatted-value="creditDate" value-format="yyyy-MM-dd" type="date" /></n-form-item><n-form-item :label="t('invoices.supplyOrAdvanceDate')"><n-date-picker v-model:formatted-value="creditSupplyDate" value-format="yyyy-MM-dd" type="date" clearable /></n-form-item><n-form-item :label="t('invoices.dueDate')"><n-date-picker v-model:formatted-value="creditDueDate" value-format="yyyy-MM-dd" type="date" clearable /></n-form-item><n-form-item :label="t('invoices.referenceNumber')"><n-input v-model:value="creditReference" /></n-form-item><template v-if="!creditFull"><n-alert type="info">{{ t('workflow.creditIntentHint') }}</n-alert><n-spin :show="busy"><n-space v-for="(_, index) in creditRows" :key="index" wrap style="margin-top: 8px"><n-select v-model:value="creditRows[index].source_basis_line_id" :options="(creditSourcePreview?.lines ?? []).map(line => ({ label: `${line.name} · ${line.quantity} · ${line.gross_amount}`, value: line.source_basis_line_id }))" :placeholder="t('workflow.basisLine')" style="min-width:220px" /><n-select v-model:value="creditRows[index].input_mode" :options="[{label: t('workflow.quantity'), value: 'QUANTITY'}, {label: t('workflow.gross'), value: 'GROSS_AMOUNT'}]" style="width: 150px" /><n-input v-model:value="creditRows[index].raw" :placeholder="t('workflow.rawInput')" /><n-button :aria-label="t('common.delete')" @click="creditRows.splice(index, 1)">×</n-button></n-space></n-spin><n-button style="margin-top: 8px" @click="creditRows.push({ source_basis_line_id: '', input_mode: 'QUANTITY', raw: '' })">{{ t('workflow.addSelection') }}</n-button></template><n-button style="margin-top: 12px" :disabled="busy" @click="calculateCredit">{{ t('workflow.calculate') }}</n-button><n-alert v-if="creditPreview" type="info" style="margin-top: 12px">{{ t('workflow.backendPreview') }}: {{ creditPreview.gross_amount }} · {{ t('workflow.remaining') }} {{ creditPreview.remaining_gross_amount }}</n-alert><n-button v-if="creditPreview" type="primary" :disabled="busy" style="margin-top: 12px" @click="createCredit">{{ t('workflow.createDraft') }}</n-button></n-form></n-modal>
-  <n-modal v-model:show="showRefundConfirm" preset="dialog" class="workflow-modal" :title="t('workflow.refundConfirmTitle')" :positive-text="t('common.confirm')" :negative-text="t('common.cancel')" :loading="busy" @positive-click="confirmRefund"><n-alert v-if="error" type="error">{{ error }}</n-alert><n-text>{{ t('workflow.creditTitle') }}: {{ invoice?.invoice_number ?? invoice?.id }} · {{ t('workflow.basisLine') }}: {{ sourceLabel }} · {{ pendingRefundAction === 'delete' ? `${editingRefund?.payment_date ?? ''} · ${editingRefund?.amount ?? ''} · ${t('workflow.refundDeleteConfirm')}` : `${refundDate} · ${refundAmount}` }}</n-text></n-modal>
+  <n-modal v-model:show="showRefundConfirm" preset="dialog" class="workflow-modal" :title="t('workflow.refundConfirmTitle')" :positive-text="t('common.confirm')" :negative-text="t('common.cancel')" :loading="busy" @positive-click="confirmRefund">
+    <n-alert v-if="error" type="error">{{ error }}</n-alert>
+    <BookYearClosedAlert v-if="refundClosedYear" :conflict="refundClosedYear" />
+    <n-text>{{ t('workflow.creditTitle') }}: {{ invoice?.invoice_number ?? invoice?.id }} · {{ t('workflow.basisLine') }}: {{ sourceLabel }} · {{ pendingRefundAction === 'delete' ? `${deletingRefund?.payment_date ?? ''} · ${deletingRefund?.amount ?? ''} · ${t('workflow.refundDeleteConfirm')}` : `${refundDate} · ${refundAmount}` }}</n-text>
+  </n-modal>
   <n-modal v-model:show="showFollowupConfirm" preset="dialog" class="workflow-modal" :title="t('workflow.followupConfirmTitle')" :positive-text="t('common.confirm')" :negative-text="t('common.cancel')" :loading="busy" @positive-click="createFollowup"><n-alert v-if="error" type="error">{{ error }}</n-alert><n-text>{{ t('workflow.creditTitle') }}: {{ invoice?.invoice_number ?? invoice?.id }} · {{ t('workflow.basisLine') }}: {{ nodeLabels.get(followupContext?.source_invoice_id ?? '') ?? sourceLabel }} · {{ t(`workflow.relations.${followupContext?.relation_type ?? ''}`, followupContext?.relation_type ?? '—') }} · {{ followupContext ? t(invoiceDocumentKindLabelKey(followupContext.target_document_kind)) : '—' }} · {{ followupContext?.gross_amount ?? '—' }}</n-text></n-modal>
   <n-modal v-model:show="showCancellation" preset="card" class="workflow-modal" :title="t('workflow.cancellationTitle')" style="max-width: 520px"><n-button :loading="busy" @click="previewCancellation">{{ t('workflow.previewCancellation') }}</n-button><n-list v-if="cancellationPreview" bordered class="workflow-scroll" style="margin-top: 12px"><n-list-item v-for="source in cancellationPreview.sources" :key="source.source_invoice_id">{{ source.source_invoice_number }} · {{ source.remaining_gross_amount }}</n-list-item></n-list><n-button v-if="cancellationPreview" type="error" :disabled="busy" style="margin-top: 12px" @click="requestCancellation">{{ t('workflow.createCancellationDrafts') }}</n-button></n-modal>
   <n-modal v-model:show="showCancellationConfirm" preset="dialog" class="workflow-modal" :title="t('workflow.cancellationConfirmTitle')" :positive-text="t('common.confirm')" :negative-text="t('common.cancel')" :loading="busy" @positive-click="createCancellation"><n-alert v-if="error" type="error">{{ error }}</n-alert><n-text>{{ t('workflow.cancellationConfirm') }}</n-text><n-list v-if="cancellationPreview" bordered style="margin-top:8px"><n-list-item v-for="source in cancellationPreview.sources" :key="source.source_invoice_id">{{ source.source_invoice_number }} · {{ t(invoiceDocumentKindLabelKey(source.document_kind)) }} · {{ source.remaining_net_amount }} + {{ source.remaining_vat_amount }} = {{ source.remaining_gross_amount }}</n-list-item></n-list></n-modal>

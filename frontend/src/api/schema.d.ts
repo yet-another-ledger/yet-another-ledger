@@ -13286,6 +13286,15 @@ export interface components {
             /** Lines */
             lines?: components["schemas"]["InvoiceRevisionLineInput"][] | null;
         };
+        /** InvoiceRevisionConflictDetail */
+        InvoiceRevisionConflictDetail: {
+            /** Code */
+            code: string;
+        };
+        /** InvoiceRevisionConflictResponse */
+        InvoiceRevisionConflictResponse: {
+            detail: components["schemas"]["InvoiceRevisionConflictDetail"];
+        };
         /** InvoiceRevisionCreate */
         InvoiceRevisionCreate: {
             /**
@@ -13669,6 +13678,17 @@ export interface components {
          * @enum {string}
          */
         InvoiceStatus: "DRAFT" | "SENT" | "COMPLETED" | "CANCELLED";
+        /** InvoiceStatusConflictDetail */
+        InvoiceStatusConflictDetail: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** InvoiceStatusConflictResponse */
+        InvoiceStatusConflictResponse: {
+            detail: components["schemas"]["InvoiceStatusConflictDetail"];
+        };
         /**
          * InvoiceStatusWrite
          * @description Request body for ``POST /api/v1/invoices/{id}/status``.
@@ -20042,6 +20062,15 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceRead"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvoiceRevisionConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -20141,6 +20170,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvoiceRead"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvoiceStatusConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22226,7 +22264,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExternalSalesConflict"];
+                    "application/json": components["schemas"]["ExternalSalesConflict"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22348,7 +22386,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExternalSalesConflict"];
+                    "application/json": components["schemas"]["ExternalSalesConflict"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -22392,7 +22430,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExternalSalesConflict"];
+                    "application/json": components["schemas"]["ExternalSalesConflict"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -24387,6 +24425,15 @@ export interface operations {
                     "application/json": components["schemas"]["InvoicePaymentsResponse"];
                 };
             };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentInputErrorResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -24451,6 +24498,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuotePaymentsResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaymentInputErrorResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -24534,7 +24590,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PaymentInputErrorResponse"];
+                    "application/json": components["schemas"]["PaymentInputErrorResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -24814,7 +24870,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PaymentInputErrorResponse"];
+                    "application/json": components["schemas"]["PaymentInputErrorResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -24854,7 +24910,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PaymentInputErrorResponse"];
+                    "application/json": components["schemas"]["PaymentInputErrorResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Unprocessable Entity */

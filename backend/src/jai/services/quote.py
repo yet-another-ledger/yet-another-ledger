@@ -78,6 +78,7 @@ from jai.schemas.setting import (
     QuoteDefaultValidDaysRead,
     QuoteNumberingConfig,
 )
+from jai.services import book_guard
 from jai.services.document_chain import (
     append_document_chain_event,
     compute_document_chain_totals,
@@ -1249,7 +1250,7 @@ async def convert_to_invoice(
     - Quote is set to ACCEPTED + ``converted_invoice_id`` as a single commit.
     Returns None if the quote is not found.
     """
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     # Row-lock the quote so concurrent Convert requests serialise and the
     # second sees converted_invoice_id != NULL (preventing duplicate invoices).
     stmt = (

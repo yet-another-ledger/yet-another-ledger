@@ -245,7 +245,7 @@ def _tax_totals(items: list[dict]) -> dict[Decimal, tuple[Decimal, Decimal, Deci
 async def _payment_tax_ids(
     session_maker: async_sessionmaker[AsyncSession], payment_ids: list[str]
 ) -> dict[str, set[str]]:
-    """Read child IDs to prove a mutation replaces every snapshot row."""
+    """Read snapshot identities independently of the public payment amounts."""
     async with session_maker() as session:
         result = await session.execute(
             select(PaymentTax.payment_id, PaymentTax.id).where(
@@ -341,12 +341,12 @@ class TestQuotePaymentCrud:
         assert response.json()["deleted"] is True
         assert response.json()["quote"]["items"] == []
 
-    async def test_mutations_reallocate_every_remaining_payment(
+    async def test_mutations_reallocate_every_remaining_payment_and_retain_identical_snapshots(
         self,
         db_client: AsyncClient,
         db_session_maker: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Changing order/amounts rebuilds all quote payment-tax snapshots."""
+        """Changing order/amounts recalculates each row and preserves identical snapshots."""
         await _full_auth(db_client)
         seeds = await _setup_company(db_client)
         customer_id = await _create_customer(db_client)
@@ -398,9 +398,13 @@ class TestQuotePaymentCrud:
             taxable, vat, gross = _tax_amounts(item)
             assert taxable + vat == gross == Decimal(item["amount"])
         post_edit_ids = await _payment_tax_ids(db_session_maker, [first_id, second_id, third_id])
-        for payment_id in (first_id, second_id, third_id):
+        for item in third["items"]:
+            payment_id = item["id"]
             assert post_edit_ids[payment_id]
-            assert post_edit_ids[payment_id].isdisjoint(pre_edit_ids[payment_id])
+            if _tax_by_rate(item) == expected_after_edit[payment_id]:
+                assert post_edit_ids[payment_id] == pre_edit_ids[payment_id]
+            else:
+                assert post_edit_ids[payment_id].isdisjoint(pre_edit_ids[payment_id])
 
         deleted = await db_client.delete(f"/api/v1/payments/{second_id}")
         assert deleted.status_code == 200, deleted.text
@@ -421,7 +425,7 @@ class TestQuotePaymentCrud:
         post_delete_ids = await _payment_tax_ids(db_session_maker, [first_id, third_id])
         for payment_id in (first_id, third_id):
             assert post_delete_ids[payment_id]
-            assert post_delete_ids[payment_id].isdisjoint(post_edit_ids[payment_id])
+            assert post_delete_ids[payment_id] == post_edit_ids[payment_id]
 
     async def test_quote_payment_guards(self, db_client: AsyncClient) -> None:
         await _full_auth(db_client)

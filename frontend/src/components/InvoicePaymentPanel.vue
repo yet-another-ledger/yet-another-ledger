@@ -27,8 +27,10 @@ import { AddOutline, CreateOutline, TrashOutline, DownloadOutline, EyeOutline, S
 import { usePaymentsStore } from '../stores/payments'
 import type { InvoicePaymentsResponse, PaymentRead } from '../stores/payments'
 import { get, downloadBlob } from '../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../api/bookYears'
 import PdfPreviewDialog from './PdfPreviewDialog.vue'
 import DocumentSendDialog from './DocumentSendDialog.vue'
+import BookYearClosedAlert from './reports/BookYearClosedAlert.vue'
 import type { components } from '../api/schema'
 import { localDateStr, formatDate } from '../utils/date'
 import { isPaymentMutationBusy } from '../utils/quotePaymentPanelState'
@@ -61,6 +63,12 @@ const aggregate = ref<InvoicePaymentsResponse | null>(null)
 const panelLoading = ref(false)
 const aggregateError = ref(false)
 const paymentMethods = ref<PaymentMethodRead[]>([])
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
+
+function showMutationError(error: unknown, fallback: string) {
+  closedYearConflict.value = readClosedBookYearConflict(error)
+  if (!closedYearConflict.value) message.error(error instanceof Error ? error.message : fallback)
+}
 
 // Form fields – only raw inputs per M7 design
 const formDate = ref(localDateStr(new Date()))
@@ -214,7 +222,10 @@ async function loadAggregate() {
 }
 
 watch(() => [props.invoiceId, props.invoiceVersion] as const, ([id], previous) => {
-  if (previous && id !== previous[0]) aggregate.value = null
+  if (previous && id !== previous[0]) {
+    aggregate.value = null
+    closedYearConflict.value = null
+  }
   void loadAggregate()
 })
 
@@ -225,6 +236,7 @@ onMounted(async () => {
 // ---- record payment ----
 function openForm() {
   if (!canRecord.value) return
+  closedYearConflict.value = null
   formDate.value = localDateStr(new Date())
   formAmount.value = null
   formMethodId.value = null
@@ -235,6 +247,7 @@ function openForm() {
 
 function cancelForm() {
   showForm.value = false
+  closedYearConflict.value = null
 }
 
 async function handleRecord() {
@@ -244,6 +257,7 @@ async function handleRecord() {
     return
   }
   recordSaving.value = true
+  closedYearConflict.value = null
   try {
     const result = await store.recordPayment(props.invoiceId, {
       payment_date: formDate.value,
@@ -257,7 +271,7 @@ async function handleRecord() {
     showForm.value = false
     message.success(t('payments.recordSuccess'))
   } catch (e: unknown) {
-    message.error(e instanceof Error ? e.message : t('payments.recordFailed'))
+    showMutationError(e, t('payments.recordFailed'))
   } finally {
     recordSaving.value = false
   }
@@ -266,6 +280,7 @@ async function handleRecord() {
 // ---- edit payment ----
 function openEdit(payment: PaymentRead) {
   if (!canManage(payment)) return
+  closedYearConflict.value = null
   editingPayment.value = payment
   editDate.value = payment.payment_date
   editAmount.value = Number(payment.amount)
@@ -276,6 +291,7 @@ function openEdit(payment: PaymentRead) {
 
 function cancelEdit() {
   editingPayment.value = null
+  closedYearConflict.value = null
 }
 
 async function handleEdit() {
@@ -286,6 +302,7 @@ async function handleEdit() {
     return
   }
   editSaving.value = true
+  closedYearConflict.value = null
   try {
     const result = await store.updatePayment(payment.id, {
       payment_date: editDate.value,
@@ -300,7 +317,7 @@ async function handleEdit() {
     editingPayment.value = null
     message.success(t('payments.updateSuccess'))
   } catch (e: unknown) {
-    message.error(e instanceof Error ? e.message : t('payments.updateFailed'))
+    showMutationError(e, t('payments.updateFailed'))
   } finally {
     editSaving.value = false
   }
@@ -317,6 +334,7 @@ function handleDelete(payment: PaymentRead) {
     onPositiveClick: async () => {
       if (!canManage(payment)) return
       deleteSaving.value = payment.id
+      closedYearConflict.value = null
       try {
         const result = await store.deletePayment(payment.id)
         if (!result.invoice) throw new Error(t('payments.missingInvoiceAggregate'))
@@ -324,7 +342,7 @@ function handleDelete(payment: PaymentRead) {
         emit('paymentsChanged', result.invoice)
         message.success(t('payments.deleteSuccess'))
       } catch (e: unknown) {
-        message.error(e instanceof Error ? e.message : t('payments.deleteFailed'))
+        showMutationError(e, t('payments.deleteFailed'))
       } finally {
         deleteSaving.value = null
       }
@@ -334,11 +352,12 @@ function handleDelete(payment: PaymentRead) {
 </script>
 
 <template>
-  <n-card :title="t('payments.panelTitle')" style="margin-bottom: 16px">
+  <n-card :title="t('payments.panelTitle')" data-testid="invoice-payment-panel" style="margin-bottom: 16px">
     <n-alert v-if="aggregateError" type="warning" style="margin-bottom: 12px">
       {{ t('payments.aggregateRefreshFailed') }}
       <n-button text type="primary" :loading="panelLoading" :disabled="panelLoading" @click="loadAggregate">{{ t('chain.retry') }}</n-button>
     </n-alert>
+    <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" style="margin-bottom: 12px" />
     <!-- Panel header: aggregate badges -->
     <template #header-extra>
       <n-space v-if="aggregate" align="center" size="small">
@@ -375,7 +394,7 @@ function handleDelete(payment: PaymentRead) {
         >
           <!-- Edit mode for this row -->
           <template v-if="editingPayment && editingPayment.id === payment.id">
-            <n-form label-placement="left" label-width="90px" style="margin: 8px 0">
+            <n-form data-testid="invoice-payment-edit-form" label-placement="left" label-width="90px" style="margin: 8px 0">
               <n-form-item :label="t('payments.paymentDate')">
                 <n-date-picker
                   v-model:formatted-value="editDate"
@@ -547,7 +566,7 @@ function handleDelete(payment: PaymentRead) {
       <template v-if="invoiceAllowsRecording">
         <template v-if="showForm && !editingPayment">
           <n-divider style="margin: 12px 0" />
-          <n-form label-placement="left" label-width="90px">
+          <n-form data-testid="invoice-payment-record-form" label-placement="left" label-width="90px">
             <n-form-item :label="t('payments.paymentDate')" required>
               <n-date-picker
                 v-model:formatted-value="formDate"

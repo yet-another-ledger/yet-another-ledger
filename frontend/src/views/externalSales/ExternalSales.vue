@@ -5,7 +5,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NForm, NFormItem, NInput, NModal, NSelect, NUpload, useMessage } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { ApiError, del, get, post, put } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import ExternalSaleSnapshot from '../../components/externalSales/ExternalSaleSnapshot.vue'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import type { components } from '../../api/schema'
 
 type Source = components['schemas']['ExternalSalesSourceRead']
@@ -72,6 +74,7 @@ let extractionGeneration = 0
 const extractionBusy = ref(false)
 const fileMutationBusy = ref(false)
 const error = ref('')
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const pickedFiles = ref<File[]>([])
 const uploadKey = ref(0)
 const manuallyEdited = new Set<string>()
@@ -121,6 +124,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : t('externalSales.error')
 }
 
+function showMutationError(error: unknown) {
+  closedYearConflict.value = readClosedBookYearConflict(error)
+  if (!closedYearConflict.value) message.error(errorMessage(error))
+}
+
 function blankTax(): TaxDraft { return { treatment_id: null, rate_id: null, net_amount: null, vat_amount: null } }
 function invalidateExtraction() {
   extractionGeneration++
@@ -153,6 +161,7 @@ function resetDraft() {
   revisionHistoryTotal.value = 0
   revisionHistoryOffset.value = 0
   voidReason.value = ''
+  closedYearConflict.value = null
 }
 function loadDraft(sale: Sale) {
   invalidateExtraction()
@@ -376,19 +385,21 @@ async function saveRevision() {
   if (!editorReady.value || !current.value || !revisionPreview.value || revisionPreview.value.expected_version !== current.value.version) return
   const generation = refreshGeneration
   postingBusy.value = true
+  closedYearConflict.value = null
   try {
     const result = await post<Sale>(`/api/v1/external-sales/${current.value.id}/revisions`, revisionPayload())
     if (generation === refreshGeneration) { loadDraft(result); revisionMode.value = false; revisionPreview.value = null; await loadRevisionHistory(result.id, 0); message.success(t('externalSales.revised')) }
-  } catch (e) { if (generation === refreshGeneration) message.error(errorMessage(e)) }
+  } catch (e) { if (generation === refreshGeneration) showMutationError(e) }
   finally { if (generation === refreshGeneration) postingBusy.value = false }
 }
 async function voidSale() {
   if (!editorReady.value || !current.value || isVoided.value || !voidReason.value.trim() || !window.confirm(t('externalSales.confirmVoid'))) return
   const generation = refreshGeneration
+  closedYearConflict.value = null
   try {
     const result = await post<Sale>(`/api/v1/external-sales/${current.value.id}/void`, { expected_version: current.value.version, reason: voidReason.value.trim() })
     if (generation === refreshGeneration) { loadDraft(result); revisionMode.value = false; await loadRevisionHistory(result.id, 0); message.success(t('externalSales.voidedSuccess')) }
-  } catch (e) { if (generation === refreshGeneration) message.error(errorMessage(e)) }
+  } catch (e) { if (generation === refreshGeneration) showMutationError(e) }
 }
 async function saveDraft() {
   if (!editorReady.value || isPosted.value) return
@@ -524,6 +535,7 @@ async function confirmPosting() {
   if (calculation.value.expected_version !== current.value.version) { calculation.value = null; return }
   const generation = refreshGeneration
   postingBusy.value = true
+  closedYearConflict.value = null
   try {
     const request: ConfirmRequest = {
       expected_version: calculation.value.expected_version,
@@ -535,7 +547,7 @@ async function confirmPosting() {
     loadDraft(result)
     message.success(t('externalSales.posted'))
   } catch (e) {
-    if (generation === refreshGeneration) message.error(errorMessage(e))
+    if (generation === refreshGeneration) showMutationError(e)
   } finally {
     if (generation === refreshGeneration) postingBusy.value = false
   }
@@ -567,6 +579,7 @@ async function confirmPosting() {
       </n-card>
     </template>
     <n-card v-else class="section">
+      <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
       <n-alert v-if="isPosted && !isVoided" type="success" :show-icon="true">
         {{ t('externalSales.posted') }} · {{ current?.posted_at }} · {{ current?.posted_source_name }} ·
         {{ current?.original_number }}

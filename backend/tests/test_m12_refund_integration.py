@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -30,6 +31,7 @@ from test_quote_payment_integration import (
 )
 
 from jai.db import set_rls_company
+from jai.services import book_guard
 from jai.services import invoice as invoice_service
 from jai.services.reporting import dashboard as dashboard_service
 
@@ -1521,28 +1523,78 @@ async def test_concurrent_refunds_and_incoming_delete_are_serialized(
         assert incoming_read.status_code == 404
 
 
+async def test_refund_post_acquires_company_lock_before_reading_settlement(
+    db_client: AsyncClient,
+    runtime_db_engine: AsyncEngine,
+) -> None:
+    seeds, source = await _bootstrap(db_client)
+    await _pay(db_client, source["id"], "121")
+    credit = await _issue_full_credit(db_client, source["id"])
+    key = f"book-write:{seeds['company_id']}"
+    operations: list[str] = []
+
+    def record(
+        _conn: object, _cursor: object, statement: str, parameters: tuple[object, ...],
+        *_args: object,
+    ) -> None:
+        if "pg_advisory_xact_lock" in statement and key in parameters:
+            operations.append("company lock")
+        elif re.search(
+            r"\b(?:FROM|JOIN)\s+(?:invoice|invoice_correction|payment|quote)\b",
+            statement,
+            re.IGNORECASE,
+        ):
+            operations.append("settlement read")
+
+    engine = runtime_db_engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = await db_client.post(
+            f"/api/v1/credit-notes/{credit['id']}/refunds",
+            json={"payment_date": "2026-02-04", "amount": "121"},
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert response.status_code == 201, response.text
+    assert operations[:2] == ["company lock", "settlement read"], operations
+
+
 async def test_two_concurrent_full_refunds_have_one_winner_and_no_partial_write(
     db_client: AsyncClient,
+    runtime_session_maker: async_sessionmaker[AsyncSession],
 ) -> None:
-    _, source = await _bootstrap(db_client)
+    seeds, source = await _bootstrap(db_client)
     await _pay(db_client, source["id"], "121")
     credit = await _issue_full_credit(db_client, source["id"])
     url = f"/api/v1/credit-notes/{credit['id']}/refunds"
-    first, second = await asyncio.gather(
-        db_client.post(
-            url,
-            json={"payment_date": "2026-02-04", "amount": "121", "note": "one"},
-        ),
-        db_client.post(
-            url,
-            json={"payment_date": "2026-02-04", "amount": "121", "note": "two"},
-        ),
+    queued = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
     )
-    assert sum(item.status_code == 201 for item in (first, second)) == 1
-    assert sum(item.status_code in {409, 422} for item in (first, second)) == 1
-    winner = first if first.status_code == 201 else second
+    async with runtime_session_maker() as holder, asyncio.TaskGroup() as tasks:
+        await book_guard.begin_write(holder, uuid.UUID(seeds["company_id"]))
+        pending = [
+            tasks.create_task(db_client.post(url, json={
+                "payment_date": "2026-02-04", "amount": "121", "note": note,
+            }))
+            for note in ("one", "two")
+        ]
+        async with asyncio.timeout(10):
+            while await holder.scalar(queued) != len(pending):  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        await holder.commit()
+    winner, loser = sorted((task.result() for task in pending), key=lambda item: item.status_code)
+    assert winner.status_code == 201, winner.text
+    assert loser.status_code == 422, loser.text
+    assert loser.json()["detail"] == {
+        "code": "REFUND_COVERAGE_EXCEEDED",
+        "message": "Refund exceeds the available Credit Note entitlement or chain refund due.",
+    }
     assert winner.json()["refunded_total"] == "121.000"
-    collection = (await db_client.get(url)).json()
+    read = await db_client.get(url)
+    assert read.status_code == 200, read.text
+    collection = read.json()
     assert collection["refunded_total"] == "121.000"
     assert len(collection["items"]) == 1
     chain = (

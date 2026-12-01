@@ -32,6 +32,7 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import { downloadBlob, get } from '../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../api/bookYears'
 import type { components } from '../api/schema'
 import { usePaymentsStore } from '../stores/payments'
 import type { PaymentRead, QuotePaymentsResponse } from '../stores/payments'
@@ -44,6 +45,7 @@ import {
 import PdfPreviewDialog from './PdfPreviewDialog.vue'
 import DocumentSendDialog from './DocumentSendDialog.vue'
 import PaymentTaxBreakdown from './PaymentTaxBreakdown.vue'
+import BookYearClosedAlert from './reports/BookYearClosedAlert.vue'
 import { openReceiptDialog } from '../utils/receiptEmail'
 
 type PaymentMethodRead = components['schemas']['PaymentMethodRead']
@@ -77,6 +79,7 @@ const aggregateLoaded = ref(false)
 const methodsLoaded = ref(false)
 const aggregateError = ref<string | null>(null)
 const methodsError = ref<string | null>(null)
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const showForm = ref(false)
 const recordSaving = ref(false)
 const editSaving = ref(false)
@@ -137,6 +140,11 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
+function showMutationError(error: unknown, fallback: string) {
+  closedYearConflict.value = readClosedBookYearConflict(error)
+  if (!closedYearConflict.value) message.error(errorText(error, fallback))
+}
+
 function isCurrentContext(quoteId: string, version: number): boolean {
   return isCurrentQuotePaymentContext(quoteId, props.quoteId, version, contextVersion)
 }
@@ -177,6 +185,7 @@ function resetForQuoteChange() {
   aggregate.value = null
   aggregateLoaded.value = false
   aggregateError.value = null
+  closedYearConflict.value = null
   aggregateLoading.value = false
   recordSaving.value = false
   editSaving.value = false
@@ -232,6 +241,7 @@ onMounted(() => {
 
 function openForm() {
   if (!canMutate.value) return
+  closedYearConflict.value = null
   formDate.value = localDateStr(new Date())
   formAmount.value = null
   formMethodId.value = null
@@ -249,6 +259,7 @@ async function recordPayment() {
     return
   }
   recordSaving.value = true
+  closedYearConflict.value = null
   try {
     const result = await store.recordQuotePayment(quoteId, {
       payment_date: formDate.value,
@@ -265,7 +276,7 @@ async function recordPayment() {
     }
   } catch (error: unknown) {
     if (isCurrentContext(quoteId, actionContextVersion)) {
-      message.error(errorText(error, t('payments.recordFailed')))
+      showMutationError(error, t('payments.recordFailed'))
     }
   } finally {
     if (isCurrentContext(quoteId, actionContextVersion)) recordSaving.value = false
@@ -274,6 +285,7 @@ async function recordPayment() {
 
 function openEdit(payment: PaymentRead) {
   if (!canMutate.value || !isCurrentPayment(payment.id)) return
+  closedYearConflict.value = null
   editingPayment.value = payment
   editDate.value = payment.payment_date
   editAmount.value = Number(payment.amount)
@@ -292,6 +304,7 @@ async function updatePayment() {
     return
   }
   editSaving.value = true
+  closedYearConflict.value = null
   try {
     const result = await store.updatePayment(payment.id, {
       payment_date: editDate.value,
@@ -309,7 +322,7 @@ async function updatePayment() {
     }
   } catch (error: unknown) {
     if (isCurrentContext(quoteId, actionContextVersion)) {
-      message.error(errorText(error, t('payments.updateFailed')))
+      showMutationError(error, t('payments.updateFailed'))
     }
   } finally {
     if (isCurrentContext(quoteId, actionContextVersion)) editSaving.value = false
@@ -335,6 +348,7 @@ function deletePayment(payment: PaymentRead) {
         return
       }
       deleteSaving.value = payment.id
+      closedYearConflict.value = null
       try {
         const result = await store.deletePayment(payment.id)
         if (!result.quote) throw new Error(t('payments.missingQuoteAggregate'))
@@ -345,7 +359,7 @@ function deletePayment(payment: PaymentRead) {
         }
       } catch (error: unknown) {
         if (isCurrentContext(quoteId, actionContextVersion)) {
-          message.error(errorText(error, t('payments.deleteFailed')))
+          showMutationError(error, t('payments.deleteFailed'))
         }
       } finally {
         if (isCurrentContext(quoteId, actionContextVersion)) deleteSaving.value = null
@@ -406,6 +420,7 @@ async function downloadReceipt(key: string) {
     </template>
 
     <n-spin :show="panelLoading">
+      <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" style="margin-bottom: 12px" />
       <n-alert
         v-if="aggregateError"
         type="error"
@@ -482,7 +497,7 @@ async function downloadReceipt(key: string) {
               <n-button v-else size="small" type="primary" :disabled="!canMutate" @click="updatePayment">
                 {{ t('payments.save') }}
               </n-button>
-              <n-button size="small" @click="editingPayment = null">{{ t('common.cancel') }}</n-button>
+              <n-button size="small" @click="editingPayment = null; closedYearConflict = null">{{ t('common.cancel') }}</n-button>
             </n-space>
           </template>
           <div v-else class="payment-item">
@@ -583,7 +598,7 @@ async function downloadReceipt(key: string) {
             <n-button v-else size="small" type="primary" :disabled="!canMutate" @click="recordPayment">
               {{ t('payments.record') }}
             </n-button>
-            <n-button size="small" @click="showForm = false">{{ t('common.cancel') }}</n-button>
+            <n-button size="small" @click="showForm = false; closedYearConflict = null">{{ t('common.cancel') }}</n-button>
           </n-space>
         </template>
         <n-button

@@ -52,6 +52,7 @@ from jai.schemas.external_sales import (
     ExternalSalesVoidInput,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
+from jai.services import book_guard
 from jai.services.receipt_inbox import MAX_FILES
 from jai.services.reporting.btw import _classify_rate
 from jai.services.settings import get_setting
@@ -890,9 +891,12 @@ async def confirm_sale(
     body: ExternalSalesConfirmRequest,
     storage: Storage,
 ) -> ExternalSalesRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     row = await _owned_sale(session, company_id, sale_id, lock=True)
     calc = await _calculate_for_posting(session, company_id, row, body.expected_version)
+    assert row.document_date is not None
+    year = row.document_date.year
+    await book_guard.guard_years(session, year, new_history_year=year)
     _validate_original_bytes(row, storage)
     reason = (body.mismatch_ack_reason or "").strip()
     if calc.mismatch and (not body.acknowledge_vat_mismatch or not reason):
@@ -1278,7 +1282,7 @@ async def revise_sale(
     sale_id: uuid.UUID,
     body: ExternalSalesRevisionInput,
 ) -> ExternalSalesRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     row = await _owned_sale(session, company_id, sale_id, lock=True)
     if row.status != "POSTED" or row.version != body.expected_version:
         code = (
@@ -1307,6 +1311,19 @@ async def revise_sale(
     if merged_taxes is not None:
         after["tax_summaries"] = [_tax_snapshot(tax) for tax in merged_taxes]
         after["mismatch_ack_reason"] = mismatch_reason
+    if any(before[field] != after[field] for field in (
+        "document_date", "covered_from", "covered_to", "include_in_pl",
+    )) or (
+        merged_taxes is not None
+        and {tax.id: _tax_snapshot(tax) for tax in merged_taxes}
+        != {tax.id: _tax_snapshot(tax) for tax in row.tax_summaries}
+    ):
+        assert row.document_date is not None
+        new_date = body.document_date or row.document_date
+        old_year, new_year = row.document_date.year, new_date.year
+        await book_guard.guard_years(
+            session, old_year, new_year, new_history_year=new_year if new_year < old_year else None,
+        )
     audit_id = uuid.uuid4()
     await session.execute(
         insert(ExternalSaleRevision).values(
@@ -1376,7 +1393,7 @@ async def void_sale(
     sale_id: uuid.UUID,
     body: ExternalSalesVoidInput,
 ) -> ExternalSalesRead:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     row = await _owned_sale(session, company_id, sale_id, lock=True)
     if row.status != "POSTED" or row.version != body.expected_version:
         code = (
@@ -1385,6 +1402,8 @@ async def void_sale(
             else "EXTERNAL_SALE_NOT_POSTED"
         )
         raise ExternalSalesConflict(code, external_sale_id=row.id, current_version=row.version)
+    assert row.document_date is not None
+    await book_guard.guard_years(session, row.document_date.year)
     before = _business_snapshot(row)
     after = dict(before)
     after["status"] = "VOID"

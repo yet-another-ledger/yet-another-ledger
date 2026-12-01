@@ -14,6 +14,7 @@ from jai.auth.deps import current_mfa_user
 from jai.config import get_settings
 from jai.db import get_session
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.external_sales import (
     ExternalSalesCalculateRequest,
     ExternalSalesCalculation,
@@ -299,7 +300,7 @@ async def post_external_sale_calculation(
 @router.post(
     "/external-sales/{sale_id}/confirm",
     response_model=ExternalSalesRead,
-    responses={409: {"model": ExternalSalesConflict}},
+    responses={409: {"model": ExternalSalesConflict | ClosedBookYearConflictResponse}},
 )
 async def post_external_sale_confirmation(
     sale_id: uuid.UUID,
@@ -333,7 +334,7 @@ async def post_external_sale_revision_preview(
 @router.post(
     "/external-sales/{sale_id}/revisions",
     response_model=ExternalSalesRead,
-    responses={409: {"model": ExternalSalesConflict}},
+    responses={409: {"model": ExternalSalesConflict | ClosedBookYearConflictResponse}},
 )
 async def post_external_sale_revision(
     sale_id: uuid.UUID,
@@ -364,7 +365,7 @@ async def get_external_sale_revisions(
 @router.post(
     "/external-sales/{sale_id}/void",
     response_model=ExternalSalesRead,
-    responses={409: {"model": ExternalSalesConflict}},
+    responses={409: {"model": ExternalSalesConflict | ClosedBookYearConflictResponse}},
 )
 async def post_external_sale_void(
     sale_id: uuid.UUID,

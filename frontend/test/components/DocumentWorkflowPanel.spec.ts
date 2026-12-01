@@ -569,7 +569,7 @@ describe('DocumentWorkflowPanel target action projection', () => {
   it('deletes the selected Refund only through the confirmed payment endpoint', async () => {
     http.del.mockResolvedValueOnce({})
     const wrapper = mount(DocumentWorkflowPanel, { props: { invoice: credit, documentChain: baseChain }, global: { plugins: [i18n], stubs } })
-    Object.assign(wrapper.vm as any, { editingRefund: { id: 'refund-1' }, pendingRefundAction: 'delete' })
+    ;(wrapper.vm as any).deleteRefund({ id: 'refund-1' })
     await (wrapper.vm as any).confirmRefund()
     expect(http.del).toHaveBeenCalledWith('/api/v1/payments/refund-1')
   })

@@ -658,6 +658,7 @@ async def test_revision_lock_serializes_with_waiting_payment(
     db_client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from jai.services import book_guard
     from jai.services import payment as payment_service
 
     await _full_auth(db_client)
@@ -670,23 +671,28 @@ async def test_revision_lock_serializes_with_waiting_payment(
     assert method.status_code == 201, method.text
     current = (await db_client.get(f"/api/v1/invoices/{invoice['id']}")).json()
     original_payment_lock = payment_service.lock_settlement_chain
+    original_company_lock = book_guard.begin_write
     revision_locked = asyncio.Event()
     payment_waiting = asyncio.Event()
     release_revision = asyncio.Event()
 
-    lock_calls = 0
+    company_lock_calls = 0
+
+    async def gate_company_lock(*args: object, **kwargs: object):
+        nonlocal company_lock_calls
+        company_lock_calls += 1
+        if company_lock_calls == 2:
+            payment_waiting.set()
+        await original_company_lock(*args, **kwargs)
 
     async def gate_parent_lock(*args: object, **kwargs: object):
-        nonlocal lock_calls
-        lock_calls += 1
-        if lock_calls == 1:
-            locked = await original_payment_lock(*args, **kwargs)
+        locked = await original_payment_lock(*args, **kwargs)
+        if not revision_locked.is_set():
             revision_locked.set()
             await release_revision.wait()
-            return locked
-        payment_waiting.set()
-        return await original_payment_lock(*args, **kwargs)
+        return locked
 
+    monkeypatch.setattr(book_guard, "begin_write", gate_company_lock)
     monkeypatch.setattr(payment_service, "lock_settlement_chain", gate_parent_lock)
     revision_task = asyncio.create_task(
         db_client.post(

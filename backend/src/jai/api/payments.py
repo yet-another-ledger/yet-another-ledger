@@ -25,6 +25,7 @@ from jai.db import get_session, set_rls_company
 from jai.models._enums import InvoiceDocumentKind, PaymentDirection
 from jai.models.user import User
 from jai.schemas.artifact import DocumentArtifactListResponse, DocumentArtifactRead
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.email_log import DocumentSendRequest, EmailLogRead
 from jai.schemas.payment import (
     InvoicePaymentsResponse,
@@ -54,8 +55,11 @@ from jai.services.payment import (
 
 router = APIRouter(prefix="/api/v1", tags=["payments"])
 
+_PAYMENT_WRITE_CONFLICT: dict[int | str, dict[str, Any]] = {
+    status.HTTP_409_CONFLICT: {"model": PaymentInputErrorResponse | ClosedBookYearConflictResponse},
+}
 _PAYMENT_MUTATION_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
-    status.HTTP_409_CONFLICT: {"model": PaymentInputErrorResponse},
+    **_PAYMENT_WRITE_CONFLICT,
     status.HTTP_422_UNPROCESSABLE_ENTITY: {"model": PaymentInputErrorResponse},
 }
 
@@ -92,6 +96,7 @@ def _refund_error(exc: RefundSettlementError) -> HTTPException:
     "/invoices/{invoice_id}/payments",
     response_model=InvoicePaymentsResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_PAYMENT_WRITE_CONFLICT,
 )
 async def record_payment_endpoint(
     invoice_id: uuid.UUID,
@@ -129,6 +134,7 @@ async def record_payment_endpoint(
     "/quotes/{quote_id}/payments",
     response_model=QuotePaymentsResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=_PAYMENT_WRITE_CONFLICT,
 )
 async def record_quote_payment_endpoint(
     quote_id: uuid.UUID,
@@ -170,7 +176,10 @@ async def record_quote_payment_endpoint(
 @router.get(
     "/credit-notes/{credit_note_id}/refunds",
     response_model=RefundCollectionRead,
-    responses=_PAYMENT_MUTATION_ERROR_RESPONSES,
+    responses={
+        status.HTTP_409_CONFLICT: {"model": PaymentInputErrorResponse},
+        status.HTTP_422_UNPROCESSABLE_ENTITY: {"model": PaymentInputErrorResponse},
+    },
 )
 async def list_credit_refunds_endpoint(
     credit_note_id: uuid.UUID,

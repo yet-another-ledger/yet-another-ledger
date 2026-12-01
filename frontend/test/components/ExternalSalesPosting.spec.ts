@@ -3,7 +3,8 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
-import { ApiError } from '../../src/api/http'
+import { ApiError, http } from '../../src/api/http'
+import type { components } from '../../src/api/schema'
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -16,23 +17,16 @@ const mocks = vi.hoisted(() => ({
   route: { name: 'external-sales-detail', params: { id: 'sale-1' } },
 }))
 
-vi.mock('../../src/api/http', () => ({
+vi.mock('../../src/api/http', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/api/http')>(),
   get: mocks.get,
   post: mocks.post,
   put: mocks.put,
   del: mocks.del,
-  ApiError: class ApiError extends Error {
-    status: number
-    detail: unknown
-    constructor(status: number, detail: unknown, message: string) {
-      super(message)
-      this.status = status
-      this.detail = detail
-    }
-  },
 }))
 
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async importOriginal => ({
+  ...await importOriginal<typeof import('vue-router')>(),
   useRoute: () => mocks.route,
   useRouter: () => ({ push: mocks.push }),
 }))
@@ -42,7 +36,7 @@ vi.mock('naive-ui', () => ({
   NButton: {
     props: ['disabled', 'type', 'size', 'attrType'],
     emits: ['click'],
-    template: '<button :disabled="disabled" @click="$emit(\'click\', $event)"><slot /></button>',
+    template: '<button :type="attrType || \'button\'" :disabled="disabled" @click="$emit(\'click\', $event)"><slot /></button>',
   },
   NCard: { template: '<section><slot /></section>' },
   NCheckbox: {
@@ -124,7 +118,7 @@ function calculation() {
   }
 }
 
-async function render(status: 'PENDING' | 'POSTED' = 'PENDING', current = sale(status), locale = 'en') {
+async function render(status: 'PENDING' | 'POSTED' = 'PENDING', current = sale(status), locale = 'en', attachTo?: HTMLElement) {
   const i18n = createI18n({ legacy: false, locale, messages: { en, zh } })
   mocks.get.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/v1/external-sales-sources')) return { items: [], total: 0, limit: 100, offset: 0 }
@@ -141,6 +135,7 @@ async function render(status: 'PENDING' | 'POSTED' = 'PENDING', current = sale(s
     throw new Error(`Unexpected GET ${url}`)
   })
   const wrapper = mount(ExternalSales, {
+    attachTo,
     global: { plugins: [i18n], stubs: { 'router-link': { template: '<a><slot /></a>' } } },
   })
   await flushPromises()
@@ -256,6 +251,86 @@ describe('External Sales posting review', () => {
     expect(posted.text()).toContain('Revise posted entry')
     expect(posted.text()).toContain('Append supporting evidence')
     expect(posted.text()).toContain('Original document reviewed.')
+  })
+
+  it('keeps the posted sale, revision preview, edited date and reason after a typed closed-year conflict', async () => {
+    const closed = {
+      detail: { code: 'BOOK_YEAR_CLOSED', affected_years: [2025, 2026], resolution: { kind: 'reopen_book_year', year: 2026 } },
+    } satisfies components['schemas']['ClosedBookYearConflictResponse']
+    const fetch = vi.fn(async () => new Response(JSON.stringify(closed), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    mocks.post.mockImplementation(async (url: string, body: unknown) => {
+      if (url.endsWith('/revisions/preview')) {
+        return { expected_version: 4, old_period: '2026-Q4', new_period: '2025-Q4', warnings: [] }
+      }
+      return http(url, { method: 'POST', body: JSON.stringify(body) })
+    })
+    const wrapper = await render('POSTED', sale('POSTED'), 'en', document.body)
+    try {
+      await button(wrapper, 'Revise posted entry').trigger('click')
+      const date = wrapper.findAll('input[type="date"]').at(0)!
+      const reason = wrapper.get<HTMLTextAreaElement>('[data-testid="revision-reason"]')
+      await date.setValue('2025-12-29')
+      await reason.setValue('Correct the supplier statement date')
+      await button(wrapper, 'Preview revision').trigger('click')
+      await flushPromises()
+      reason.element.focus()
+      await button(wrapper, 'Save audited revision').trigger('click')
+      await flushPromises()
+
+      expect(fetch).toHaveBeenCalledWith('/api/v1/external-sales/sale-1/revisions', expect.objectContaining({ method: 'POST' }))
+      expect(mocks.post).toHaveBeenLastCalledWith('/api/v1/external-sales/sale-1/revisions', expect.objectContaining({
+        expected_version: 4, document_date: '2025-12-29', reason: 'Correct the supplier statement date',
+      }))
+      expect(wrapper.get('[data-book-year-conflict]').text()).toContain('This change affects closed book years 2025 and 2026.')
+      expect(wrapper.get('[data-book-year-conflict] a').attributes('target')).toBe('_blank')
+      expect(wrapper.get('[data-testid="posted-detail"]').text()).toContain('2026-10-05')
+      expect(wrapper.text()).toContain('2025-Q4')
+      expect(document.activeElement).toBe(reason.element)
+      expect(reason.element.value).toBe('Correct the supplier statement date')
+      expect(date.element.value).toBe('2025-12-29')
+      expect(mocks.error).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['confirm', 'void'] as const)('leaves the external sale and its reason intact when %s is blocked by a closed year', async action => {
+    const closed = {
+      detail: { code: 'BOOK_YEAR_CLOSED', affected_years: [2026], resolution: { kind: 'reopen_book_year', year: 2026 } },
+    } satisfies components['schemas']['ClosedBookYearConflictResponse']
+    const fetch = vi.fn(async () => new Response(JSON.stringify(closed), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    mocks.post.mockImplementation(async (url: string, body: unknown) => {
+      if (url.endsWith('/calculate')) return calculation()
+      return http(url, { method: 'POST', body: JSON.stringify(body) })
+    })
+    const wrapper = await render(action === 'confirm' ? 'PENDING' : 'POSTED')
+    let reason
+    try {
+      if (action === 'confirm') {
+        await button(wrapper, 'Review posting').trigger('click')
+        await flushPromises()
+        await wrapper.get('input[type="checkbox"]').setValue(true)
+        reason = wrapper.findAll('textarea').at(-1)!
+        await reason.setValue('Accept the VAT difference')
+        await button(wrapper, 'Confirm and post').trigger('click')
+      } else {
+        vi.stubGlobal('confirm', vi.fn(() => true))
+        reason = wrapper.get<HTMLInputElement>(`input[placeholder="${en.externalSales.voidReason}"]`)
+        await reason.setValue('Void a duplicate statement')
+        await button(wrapper, en.externalSales.voidEntry).trigger('click')
+      }
+      await flushPromises()
+
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/external-sales/sale-1/${action}`, expect.objectContaining({ method: 'POST' }))
+      expect(wrapper.get('[data-book-year-conflict]').text()).toContain('This change affects closed book year 2026.')
+      expect(reason.element.value).toBe(action === 'confirm' ? 'Accept the VAT difference' : 'Void a duplicate statement')
+      expect(wrapper.find('[data-testid="posted-detail"]').exists()).toBe(action === 'void')
+      expect(mocks.success).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 

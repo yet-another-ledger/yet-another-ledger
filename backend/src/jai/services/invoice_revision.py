@@ -55,6 +55,7 @@ from jai.schemas.invoice_revision import (
     InvoiceRevisionListRead,
     InvoiceRevisionRead,
 )
+from jai.services import book_guard
 from jai.services.document_actions import invoice_revision_eligibility
 from jai.services.money import quantize_money
 from jai.services.pricing import _distribute_fixed_discount, compute_pricing
@@ -747,7 +748,7 @@ async def save_invoice_revision(
         recompute_payment_state,
     )
 
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     # The lock helper serializes Quote-origin conversion/payment/Credit operations.
     try:
         chain = await lock_settlement_chain(
@@ -811,6 +812,18 @@ async def save_invoice_revision(
     if not changed:
         read_result = await _load_invoice_read(session, invoice)
         return read_result.model_copy(update={"revision_eligibility": eligibility})
+    financial = (merged.tax_mode != invoice.tax_mode or merged.amounts_include_vat != invoice.amounts_include_vat
+        or merged.vat_treatment_id != invoice.vat_treatment_id
+        or target_document_rate_id != invoice.document_vat_rate_id
+        or merged.discount.type != invoice.discount_type
+        or merged.discount.value != Decimal(str(invoice.discount_value))
+        or target_state != old_state or target_ids != old_ids)
+    if financial or merged.invoice_date != invoice.invoice_date:
+        old_year = invoice.invoice_date.year
+        new_year = merged.invoice_date.year
+        await book_guard.guard_years(
+            session, old_year, new_year, new_history_year=new_year if new_year < old_year else None,
+        )
     # Name/description/product/unit text changes keep all persisted pricing/tax
     # snapshots byte-for-byte while retaining the existing line identities.
     for i, (prior, raw) in enumerate(merged.lines):
@@ -826,12 +839,6 @@ async def save_invoice_revision(
             if basis is not None:
                 basis.name, basis.description = raw.name, raw.description
                 basis.quantity, basis.unit_name, basis.sort_order = raw.quantity, raw.unit_name, i
-    financial = (merged.tax_mode != invoice.tax_mode or merged.amounts_include_vat != invoice.amounts_include_vat
-        or merged.vat_treatment_id != invoice.vat_treatment_id
-        or target_document_rate_id != invoice.document_vat_rate_id
-        or merged.discount.type != invoice.discount_type
-        or merged.discount.value != Decimal(str(invoice.discount_value))
-        or target_state != old_state or target_ids != old_ids)
     async with session.begin_nested():
         # Child-only line edits still advance the optimistic concurrency token.
         invoice.updated_at = func.now()

@@ -360,11 +360,14 @@ def _cutoff(
             )
             continue
         target = payment.invoice_id
-        if target is None and payment.quote_id is not None:
-            target = facts.converted.get(payment.quote_id)
+        if payment.quote_id is not None:
+            target = target or facts.converted.get(payment.quote_id)
+            # Quote conversion transfers a link to a DRAFT. Until the resulting
+            # charge is effective, the original quote remains the cash basis.
+            if target not in included:
+                target = None
         quote = facts.quotes.get(payment.quote_id) if payment.quote_id is not None else None
-        # A receipt before its charge is a customer advance. A converted
-        # receipt is the same Payment row, regardless of its two context links.
+        # A receipt before its charge is a customer advance.
         account = target or payment.quote_id or payment.id
         balances[account].add(
             evidence(

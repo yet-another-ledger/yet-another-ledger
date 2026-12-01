@@ -93,6 +93,7 @@ from jai.schemas.setting import (
     DocumentDefaultsSetting,
     InvoiceNumberingConfig,
 )
+from jai.services import book_guard
 from jai.services.money import quantize_to_minor_unit
 from jai.services.numbering import NumberSequenceExhaustedError, allocate_invoice_number
 from jai.services.payment import (
@@ -1660,7 +1661,7 @@ async def delete_invoice(
     """
     from jai.services.document_chain import append_document_chain_event
 
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     try:
         # All document mutations share Quote -> Invoice ordering.  Probe
         # without a row lock first, then lock the complete Quote prefix: the
@@ -1875,7 +1876,7 @@ async def transition_status(
     """
     from jai.services.document_chain import append_document_chain_event
 
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     # Discover the quote without locking first.  Formal issue then follows the
     # global Quote -> Invoice order; Standard documents retain their legacy
     # direct invoice lock path.
@@ -2085,6 +2086,8 @@ async def transition_status(
 
     try:
         if current_status == InvoiceStatus.DRAFT and new_status == InvoiceStatus.SENT:
+            year = inv.invoice_date.year
+            await book_guard.guard_years(session, year, new_history_year=year)
             if probe_kind == InvoiceDocumentKind.ADVANCE:
                 # Imported lazily to keep the dedicated Advance service's
                 # serializer dependency acyclic.  The Quote row is already
@@ -2244,6 +2247,8 @@ async def _transition_credit_status(
             raise CreditConflictError("Credit source changed while acquiring settlement locks.")
         current_status = InvoiceStatus(credit.status)
         if current_status == InvoiceStatus.DRAFT and body.status == InvoiceStatus.SENT:
+            year = credit.invoice_date.year
+            await book_guard.guard_years(session, year, new_history_year=year)
             await issue_credit(
                 session,
                 credit=credit,

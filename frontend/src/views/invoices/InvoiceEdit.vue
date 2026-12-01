@@ -17,9 +17,11 @@ import DocumentWorkflowPanel from '../../components/DocumentWorkflowPanel.vue'
 import DocumentSendDialog from '../../components/DocumentSendDialog.vue'
 import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
 import EmailLogPanel from '../../components/EmailLogPanel.vue'
+import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { useInvoicesStore } from '../../stores/invoices'
 import type { InvoicePaymentsResponse } from '../../stores/payments'
 import { ApiError, get, downloadBlob } from '../../api/http'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import {
   createDocumentChainPaymentChangeHandler,
   useDocumentChainRefresh,
@@ -95,6 +97,7 @@ const isEdit = ref(false)
 const pageLoading = ref(false)
 const saving = ref(false)
 const revisionMode = ref(false)
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const eligibilityChecking = ref(false)
 const revisionReason = ref('')
 const confirmUndelivered = ref(false)
@@ -691,6 +694,7 @@ function confirmDiscard(): Promise<boolean> {
 async function cancelRevision(): Promise<void> {
   if (!await confirmDiscard()) return
   revisionMode.value = false
+  closedYearConflict.value = null
   revisionReason.value = ''
   confirmUndelivered.value = false
   if (existingInvoice.value) populateFromInvoice(existingInvoice.value)
@@ -716,6 +720,7 @@ async function enterRevision(): Promise<void> {
       return
     }
     revisionMode.value = true
+    closedYearConflict.value = null
   } catch (e: unknown) {
     if (context === eligibilityGeneration && existingInvoice.value?.id === invoiceId && route.params.id === invoiceId) {
       message.error(e instanceof Error ? e.message : t('invoices.revision.eligibilityFailed'))
@@ -734,6 +739,7 @@ async function handleSaveRevision(): Promise<void> {
   const changes = buildRevisionChanges()
   if (!inv || !changes || !hasRevisionChanges.value || saving.value || !revisionReason.value.trim() || !confirmUndelivered.value) return
   saving.value = true
+  closedYearConflict.value = null
   showTemplateModal.value = false
   showNoteTemplateModal.value = false
   const saveContext = ++saveGeneration
@@ -758,9 +764,12 @@ async function handleSaveRevision(): Promise<void> {
     await loadRevisionHistory()
   } catch (e: unknown) {
     if (saveContext !== saveGeneration || existingInvoice.value?.id !== invoiceId || route.params.id !== invoiceId) return
-    message.error(e instanceof ApiError && e.status === 409
-      ? t('invoices.revision.conflict')
-      : e instanceof Error ? e.message : t('invoices.revision.saveFailed'))
+    closedYearConflict.value = readClosedBookYearConflict(e)
+    if (!closedYearConflict.value) {
+      message.error(e instanceof ApiError && e.status === 409
+        ? t('invoices.revision.conflict')
+        : e instanceof Error ? e.message : t('invoices.revision.saveFailed'))
+    }
   } finally {
     if (saveContext === saveGeneration && existingInvoice.value?.id === invoiceId && route.params.id === invoiceId) saving.value = false
   }
@@ -796,13 +805,18 @@ onBeforeRouteLeave(async () => await confirmDiscard())
 onBeforeRouteUpdate(async (to, from) => to.params.id === from.params.id ? true : await confirmDiscard())
 
 async function handleStatusTransition(newStatus: 'SENT' | 'CANCELLED' | 'DRAFT') {
-  if (!existingInvoice.value) return
+  const invoiceId = existingInvoice.value?.id
+  if (!invoiceId) return
+  closedYearConflict.value = null
   try {
-    await store.transitionStatus(existingInvoice.value.id, { status: newStatus })
+    await store.transitionStatus(invoiceId, { status: newStatus })
+    if (existingInvoice.value?.id !== invoiceId || route.params.id !== invoiceId) return
     message.success(t('invoices.statusUpdated'))
     router.push('/invoices')
   } catch (e: unknown) {
-    message.error(e instanceof Error ? e.message : t('invoices.statusFailed'))
+    if (existingInvoice.value?.id !== invoiceId || route.params.id !== invoiceId) return
+    closedYearConflict.value = readClosedBookYearConflict(e)
+    if (!closedYearConflict.value) message.error(e instanceof Error ? e.message : t('invoices.statusFailed'))
   }
 }
 
@@ -866,6 +880,7 @@ function resetInvoiceContext(): void {
   existingInvoice.value = null
   persistedDocumentDiscount.value = null
   revisionMode.value = false
+  closedYearConflict.value = null
   revisionHistory.value = []
   historyLoading.value = false
   historyError.value = false
@@ -1142,6 +1157,7 @@ function handleReceiptSent(log: EmailLogRead) {
               </n-space>
             </div>
 
+            <BookYearClosedAlert v-if="closedYearConflict && !revisionMode" :conflict="closedYearConflict" style="margin-bottom: 16px" />
             <n-alert v-if="initialChainError && !documentChain" type="error" style="margin-bottom: 16px">
               {{ t('chain.initialLoadFailed') }}
               <n-button text type="primary" :loading="chainRefreshing" :disabled="chainRefreshing" @click="retryInitialDocumentChain">
@@ -1586,6 +1602,7 @@ function handleReceiptSent(log: EmailLogRead) {
               <n-checkbox v-model:checked="confirmUndelivered" :disabled="saving">
                 {{ t('invoices.revision.confirmUndelivered') }}
               </n-checkbox>
+              <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" style="margin-top: 12px" />
             </n-card>
 
             <n-card v-if="isEdit && existingInvoice?.document_kind === 'STANDARD'" :title="t('invoices.revision.historyTitle')" style="margin-bottom: 24px">

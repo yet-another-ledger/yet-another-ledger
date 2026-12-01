@@ -93,6 +93,8 @@ async def test_0040_credit_draft_intents_become_ambiguous_then_api_round_trip_na
     ).render_as_string(hide_password=False)
     assert _run_alembic("downgrade", "0040", url=migration_url).returncode == 0
     assert _run_alembic("upgrade", "0041", url=migration_url).returncode == 0
+    # The current API requires the current schema, including the book-year guard.
+    assert _run_alembic("upgrade", "head", url=migration_url).returncode == 0
 
     for credit_id, source, body in zip(created, sources, bodies, strict=True):
         legacy = await db_client.get(f"/api/v1/invoices/{credit_id}")

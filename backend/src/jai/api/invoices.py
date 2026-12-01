@@ -26,6 +26,7 @@ from jai.auth.deps import current_mfa_user
 from jai.db import get_session, set_rls_company
 from jai.models._enums import InvoiceDocumentKind
 from jai.models.user import User
+from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.schemas.document_chain import DocumentChainRead
 from jai.schemas.email_log import DocumentSendRequest, EmailLogListResponse, EmailLogRead
 from jai.schemas.invoice import (
@@ -42,12 +43,14 @@ from jai.schemas.invoice import (
     InvoiceCalculationRequest,
     InvoiceListResponse,
     InvoiceRead,
+    InvoiceStatusConflictResponse,
     InvoiceStatusWrite,
     InvoiceWrite,
     ProductInvoiceOptionListResponse,
 )
 from jai.schemas.invoice_revision import (
     InvoiceRevisionCalculateRequest,
+    InvoiceRevisionConflictResponse,
     InvoiceRevisionCreate,
     InvoiceRevisionListRead,
 )
@@ -515,7 +518,11 @@ async def calculate_invoice_revision_endpoint(
     return result
 
 
-@router.post("/invoices/{invoice_id}/revisions", response_model=InvoiceRead)
+@router.post(
+    "/invoices/{invoice_id}/revisions",
+    response_model=InvoiceRead,
+    responses={409: {"model": InvoiceRevisionConflictResponse | ClosedBookYearConflictResponse}},
+)
 async def create_invoice_revision_endpoint(
     invoice_id: uuid.UUID,
     body: InvoiceRevisionCreate,
@@ -619,7 +626,11 @@ async def delete_invoice_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
 
 
-@router.post("/invoices/{invoice_id}/status", response_model=InvoiceRead)
+@router.post(
+    "/invoices/{invoice_id}/status",
+    response_model=InvoiceRead,
+    responses={409: {"model": InvoiceStatusConflictResponse | ClosedBookYearConflictResponse}},
+)
 async def transition_status_endpoint(
     invoice_id: uuid.UUID,
     body: InvoiceStatusWrite,

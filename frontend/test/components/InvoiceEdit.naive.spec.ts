@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { NForm, NModal, NSelect } from 'naive-ui'
+import { NDatePicker, NForm, NModal, NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
+import type { components } from '../../src/api/schema'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), downloadBlob: vi.fn() }))
 const store = vi.hoisted(() => ({
@@ -13,7 +14,7 @@ const store = vi.hoisted(() => ({
 const messages = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const dialogs = vi.hoisted(() => ({ warning: vi.fn() }))
 
-vi.mock('../../src/api/http', () => ({ ...api, ApiError: class extends Error { status = 500 } }))
+vi.mock('../../src/api/http', async importOriginal => ({ ...await importOriginal<typeof import('../../src/api/http')>(), ...api }))
 vi.mock('../../src/stores/invoices', () => ({ useInvoicesStore: () => store }))
 vi.mock('naive-ui', async () => {
   const actual = await vi.importActual<typeof import('naive-ui')>('naive-ui')
@@ -25,6 +26,7 @@ vi.mock('@vicons/ionicons5', () => {
 })
 
 import InvoiceEdit from '../../src/views/invoices/InvoiceEdit.vue'
+import { post } from '../../src/api/http'
 const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
 
 function deferred<T>() {
@@ -48,7 +50,7 @@ function invoice(id: string) {
   }
 }
 
-async function mountWithVat(inv: any, rates: () => any[]) {
+async function mountWithVat(inv: any, rates: () => any[], attachTo?: HTMLElement) {
   for (const mock of Object.values(store)) mock.mockReset()
   api.get.mockClear()
   messages.error.mockClear()
@@ -67,10 +69,13 @@ async function mountWithVat(inv: any, rates: () => any[]) {
     if (url === `/api/v1/customers/${inv.customer_id}`) return Promise.resolve({ id: inv.customer_id, name: 'Customer' })
     throw new Error(`unexpected GET ${url}`)
   })
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/invoices/:id/edit', component: InvoiceEdit }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/invoices/:id/edit', component: InvoiceEdit },
+    { path: '/reports/income-tax/:year/pre-close', name: 'report-book-year-preview', component: { template: '<div />' } },
+  ] })
   await router.push(`/invoices/${inv.id}/edit`)
   await router.isReady()
-  const wrapper = mount({ template: '<router-view />' }, { global: { plugins: [router, i18n], stubs: {
+  const wrapper = mount({ template: '<router-view />' }, { attachTo, global: { plugins: [router, i18n], stubs: {
     InvoicePaymentPanel: true, DocumentWorkflowPanel: true, DocumentSendDialog: true, PdfPreviewDialog: true, EmailLogPanel: true,
   } } })
   await flushPromises()
@@ -143,6 +148,73 @@ describe('InvoiceEdit VAT selection labels', () => {
 })
 
 describe('InvoiceEdit with actual Naive UI controls', () => {
+  it('links the closed year when issue is rejected and leaves the draft visible', async () => {
+    const closed = {
+      detail: { code: 'BOOK_YEAR_CLOSED', affected_years: [2026], resolution: { kind: 'reopen_book_year', year: 2026 } },
+    } satisfies components['schemas']['ClosedBookYearConflictResponse']
+    const fetch = vi.fn(async () => new Response(JSON.stringify(closed), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = await mountWithVat({ ...invoice('A'), status: 'DRAFT', invoice_date: '2026-12-30' }, () => [])
+    try {
+      store.transitionStatus.mockImplementation((id, body) => post(`/api/v1/invoices/${id}/status`, body))
+      await wrapper.findAll('button').find(button => button.text() === 'Mark as Sent')!.trigger('click')
+      await flushPromises()
+      expect(fetch).toHaveBeenCalledWith('/api/v1/invoices/A/status', expect.objectContaining({ method: 'POST', body: '{"status":"SENT"}' }))
+      expect(wrapper.get('[data-book-year-conflict] a').attributes('href')).toBe('/reports/income-tax/2026/pre-close')
+      expect(wrapper.text()).toContain('INV-A')
+      expect(wrapper.findAll('button').some(button => button.text() === 'Mark as Sent')).toBe(true)
+      expect(messages.error).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('retains the revision date, original form and reason, with a specific recovery link and separate stale handling', async () => {
+    const closed = {
+      detail: { code: 'BOOK_YEAR_CLOSED', affected_years: [2026], resolution: { kind: 'reopen_book_year', year: 2026 } },
+    } satisfies components['schemas']['ClosedBookYearConflictResponse']
+    const stale = { detail: { code: 'STALE_VERSION' } } satisfies components['schemas']['InvoiceRevisionConflictResponse']
+    const fetch = vi.fn().mockImplementationOnce(async () => new Response(JSON.stringify(closed), { status: 409 }))
+      .mockImplementationOnce(async () => new Response(JSON.stringify(stale), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = await mountWithVat({ ...invoice('A'), invoice_date: '2027-01-05' }, () => [], document.body)
+    try {
+      store.saveRevision.mockImplementation((id, body) => post(`/api/v1/invoices/${id}/revisions`, body))
+      await wrapper.findAll('button').find(button => button.text() === 'Revise invoice')!.trigger('click')
+      await flushPromises()
+      const date = wrapper.findAllComponents(NDatePicker).find(control => control.props('formattedValue') === '2027-01-05')!
+      await date.vm.$emit('update:formattedValue', '2026-12-31')
+      const reason = wrapper.findAll('textarea').at(-1)!
+      await reason.setValue('Move to the original December date')
+      await wrapper.get('.n-checkbox').trigger('click')
+      const save = wrapper.findAll('button').find(button => button.text() === 'Save revision')!
+      await save.trigger('click')
+      await flushPromises()
+      const [path, request] = fetch.mock.calls[0]!
+      expect(path).toBe('/api/v1/invoices/A/revisions')
+      expect(JSON.parse(request.body)).toMatchObject({ reason: reason.element.value, changes: { invoice_date: '2026-12-31' } })
+      expect(wrapper.get('[data-book-year-conflict] a').attributes()).toMatchObject({
+        href: '/reports/income-tax/2026/pre-close', target: '_blank',
+      })
+      expect(wrapper.findAll('textarea').at(-1)!.element).toBe(reason.element)
+      expect(reason.element.value).toBe('Move to the original December date')
+      expect(date.props('formattedValue')).toBe('2026-12-31')
+      reason.element.focus()
+      expect(document.activeElement).toBe(reason.element)
+      expect(messages.error).not.toHaveBeenCalled()
+
+      await save.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-book-year-conflict]').exists()).toBe(false)
+      expect(messages.error).toHaveBeenCalledWith(expect.stringContaining('Your inputs are still here'))
+      expect(reason.element.value).toBe('Move to the original December date')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('freezes every editor control during a pending save and unlocks them after failure', async () => {
     const inv = invoice('A')
     const pending = deferred<any>()

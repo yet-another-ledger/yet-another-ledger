@@ -48,6 +48,7 @@ from jai.schemas.payment import (
     QuotePaymentsResponse,
     RefundCollectionRead,
 )
+from jai.services import book_guard
 from jai.services.document_chain import (
     PaymentSettlementFact,
     append_document_chain_event,
@@ -74,6 +75,34 @@ def _payment_change_metadata(
         "before": before,
         "after": after,
     }
+
+
+def _cash_change_years(
+    before: Payment | None, payment_date: date, amount: Decimal | None,
+) -> tuple[set[int], int | None]:
+    if before is not None and (
+        before.payment_date == payment_date
+        and before.amount == amount
+        and before.base_amount == amount
+    ):
+        return set(), None
+    years = {before.payment_date.year} if before is not None else set()
+    if amount is None:
+        return years, None
+    years.add(payment_date.year)
+    new_history = (
+        payment_date.year if before is None or payment_date.year < before.payment_date.year
+        else None
+    )
+    return years, new_history
+
+
+async def _guard_cash_change(
+    session: AsyncSession, before: Payment | None, payment_date: date, amount: Decimal | None,
+) -> None:
+    years, new_history = _cash_change_years(before, payment_date, amount)
+    if years:
+        await book_guard.guard_years(session, *years, new_history_year=new_history)
 
 
 class SettlementConflictError(ValueError):
@@ -580,10 +609,22 @@ async def _refund_payment_method_name(
         ) from exc
 
 
-async def recompute_quote_payment_taxes(
-    session: AsyncSession, quote: Quote, payments: list[Payment]
+async def _apply_quote_payment_tax_change(
+    session: AsyncSession, quote: Quote, payments: list[Payment], payment: Payment,
+    *, payment_date: date, amount: Decimal | None, invoice: Invoice | None = None,
 ) -> None:
-    """Replace quote-origin tax children through ORM delete-orphan cascade."""
+    """Guard the dated cash, reallocated quote VAT and any issued invoice offset."""
+    before = payment if payment in payments else None
+    years, new_history = _cash_change_years(before, payment_date, amount)
+    if not years:
+        return
+
+    proposed = [
+        (row, row.payment_date, Decimal(str(row.amount))) for row in payments if row is not payment
+    ]
+    if amount is not None:
+        proposed.append((payment, payment_date, amount))
+    proposed.sort(key=lambda item: (item[1], item[0].created_at, item[0].id))
     buckets = aggregate_quote_tax_buckets(quote)
     gross_total = sum(
         (bucket.taxable_amount + bucket.vat_amount for bucket in buckets),
@@ -593,13 +634,22 @@ async def recompute_quote_payment_taxes(
         Decimal(str(quote.total_incl_vat))
     ):
         raise ValueError("Persisted quote VAT snapshots do not balance to the quote total.")
-    allocations = allocate_quote_payment_taxes(
-        buckets, [Decimal(str(payment.amount)) for payment in payments]
-    )
-    for payment, rows in zip(payments, allocations, strict=True):
-        payment.taxes.clear()
+    allocations = allocate_quote_payment_taxes(buckets, [value for _, _, value in proposed])
+    changes: list[tuple[Payment, list[PaymentTax]]] = []
+    for (row, effective_date, _), rows in zip(proposed, allocations, strict=True):
+        previous = [
+            (tax.bucket_key, tax.base_taxable_amount, tax.base_vat_amount) for tax in row.taxes
+        ]
+        calculated = [
+            (allocation.bucket.bucket_key, allocation.taxable_amount, allocation.vat_amount)
+            for allocation in rows
+        ]
+        if previous == calculated:
+            continue
+        years.add(effective_date.year)
+        tax_rows = []
         for allocation in rows:
-            tax = PaymentTax(
+            tax_rows.append(PaymentTax(
                 vat_rate_id=allocation.bucket.vat_rate_id,
                 vat_rate_label=allocation.bucket.vat_rate_label,
                 vat_rate_percent=allocation.bucket.vat_rate_percent,
@@ -614,9 +664,17 @@ async def recompute_quote_payment_taxes(
                 base_gross_amount=allocation.gross_amount,
                 bucket_key=allocation.bucket.bucket_key,
                 sort_order=allocation.bucket.sort_order,
-            )
-            payment.taxes.append(tax)
-    await session.flush()
+            ))
+        changes.append((row, tax_rows))
+    if (
+        invoice is not None
+        and invoice.status in (InvoiceStatus.SENT, InvoiceStatus.COMPLETED)
+        and (changes or (amount is None and payment.taxes))
+    ):
+        years.add(invoice.invoice_date.year)
+    await book_guard.guard_years(session, *years, new_history_year=new_history)
+    for row, taxes in changes:
+        row.taxes = taxes
 
 
 async def validate_invoice_tax_coverage(
@@ -1330,14 +1388,7 @@ async def _refund_collection(
 async def record_refund(
     session: AsyncSession, *, credit_note_id: uuid.UUID, company_id: uuid.UUID, body: PaymentInput, creator_id: uuid.UUID | None
 ) -> RefundCollectionRead:
-    await set_rls_company(session, company_id)
-    pre_available = await session.scalar(
-        select(Invoice.refund_due_amount).where(
-            Invoice.id == credit_note_id,
-            Invoice.company_id == company_id,
-            Invoice.document_kind == InvoiceDocumentKind.CREDIT_NOTE,
-        )
-    )
+    await book_guard.begin_write(session, company_id)
     credit, correction, source, context = await _locked_refund_chain(
         session, credit_id=credit_note_id, company_id=company_id
     )
@@ -1347,6 +1398,7 @@ async def record_refund(
             "Refund date cannot precede the Credit Note date.",
         )
     amount = quantize_money(body.amount)
+    await _guard_cash_change(session, None, body.payment_date, amount)
     # Validate against the pre-mutation allocation, then recalculate after add.
     available = _settle_refund_chain(
         source=source,
@@ -1357,10 +1409,6 @@ async def record_refund(
         quote=context.quote,
     )
     if amount > available[credit.id] or amount > available.base_available_by_credit[credit.id]:
-        if pre_available is not None and Decimal(str(pre_available)) >= amount:
-            raise SettlementConflictError(
-                "Refund entitlement changed while the command was waiting for chain locks."
-            )
         raise RefundSettlementError(
             "REFUND_COVERAGE_EXCEEDED",
             "Refund exceeds the available Credit Note entitlement or chain refund due.",
@@ -1509,6 +1557,7 @@ async def _mutate_refund(
         raise LookupError("Payment not found.")
     before = PaymentSettlementFact.from_payment(refund)
     if deleted:
+        await _guard_cash_change(session, refund, refund.payment_date, None)
         refund.deleted_at = datetime.now(UTC)
         context.payments.remove(refund)
         event_type = DocumentChainEventType.REFUND_DELETED
@@ -1520,6 +1569,7 @@ async def _mutate_refund(
                 "Refund date cannot precede the Credit Note date.",
             )
         amount = quantize_money(body.amount)
+        await _guard_cash_change(session, refund, body.payment_date, amount)
         payment_method_name = await _refund_payment_method_name(
             session, company_id, body.payment_method_id
         )
@@ -1647,6 +1697,24 @@ async def _mutate_chain_incoming(
     if payment is None:
         raise LookupError("Payment not found.")
     before = PaymentSettlementFact.from_payment(payment)
+    quote = context.quote
+    quote_rows = [item for item in context.payments if quote is not None and item.quote_id == quote.id]
+    amount = None
+    payment_date = payment.payment_date
+    if body is not None:
+        amount = quantize_to_minor_unit(body.amount) if payment.quote_id is not None else quantize_money(body.amount)
+        payment_date = body.payment_date
+        if payment.quote_id is not None and payment_date > source.invoice_date:
+            raise ValueError(
+                "A quote-origin payment date cannot be later than the final invoice date."
+            )
+    if quote is not None and payment.quote_id == quote.id:
+        await _apply_quote_payment_tax_change(
+            session, quote, quote_rows, payment,
+            payment_date=payment_date, amount=amount, invoice=source,
+        )
+    else:
+        await _guard_cash_change(session, payment, payment_date, amount)
     prior_source_incoming = sum(
         (
             Decimal(str(item.amount))
@@ -1669,12 +1737,7 @@ async def _mutate_chain_incoming(
         await session.delete(payment)
         context.payments.remove(payment)
     else:
-        assert body is not None
-        amount = quantize_to_minor_unit(body.amount) if payment.quote_id is not None else quantize_money(body.amount)
-        if payment.quote_id is not None and body.payment_date > source.invoice_date:
-            raise ValueError(
-                "A quote-origin payment date cannot be later than the final invoice date."
-            )
+        assert body is not None and amount is not None
         # Current Payment input is intentionally single-base-currency.  Use
         # the same persisted rule as every existing incoming payment.
         payment.payment_date = body.payment_date
@@ -1728,12 +1791,10 @@ async def _mutate_chain_incoming(
         payments=context.payments,
         quote=context.quote,
     )
-    if context.quote is not None:
-        quote_rows = [
-            item for item in context.payments if item.quote_id == context.quote.id
-        ]
+    if quote is not None:
+        if deleted and payment.quote_id == quote.id:
+            quote_rows.remove(payment)
         quote_rows.sort(key=lambda item: (item.payment_date, item.created_at, item.id))
-        await recompute_quote_payment_taxes(session, context.quote, quote_rows)
         await validate_invoice_tax_coverage(session, source)
     event_type = (
         DocumentChainEventType.QUOTE_PAYMENT_DELETED if deleted and payment.quote_id is not None else
@@ -1772,7 +1833,7 @@ async def record_payment(
     body: PaymentInput,
     creator_id: uuid.UUID | None,
 ) -> InvoicePaymentsResponse:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     context = await lock_settlement_chain(
         session, anchor_invoice_id=invoice_id, company_id=company_id
     )
@@ -1789,6 +1850,7 @@ async def record_payment(
             "(its status must be SENT or COMPLETED)."
         )
     amount = quantize_money(body.amount)
+    await _guard_cash_change(session, None, body.payment_date, amount)
     payment = Payment(
         company_id=company_id,
         invoice_id=invoice.id,
@@ -1871,13 +1933,14 @@ async def record_quote_payment(
     body: PaymentInput,
     creator_id: uuid.UUID | None,
 ) -> QuotePaymentsResponse:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     quote = await _load_quote(session, quote_id, company_id, lock=True)
     if QuoteStatus(quote.status) != QuoteStatus.ACCEPTED:
         raise ValueError("Quote must be ACCEPTED before recording a payment.")
-    await lock_quote_mode(
-        session, quote, QuoteSettlementMode.RECEIPT_ONLY, actor_user_id=creator_id
-    )
+    if QuoteSettlementMode(quote.settlement_mode) != QuoteSettlementMode.UNSET:
+        await lock_quote_mode(
+            session, quote, QuoteSettlementMode.RECEIPT_ONLY, actor_user_id=creator_id,
+        )
     if quote.vat_treatment_code != "NL_DOMESTIC":
         raise ValueError("Quote deposits are supported only for NL_DOMESTIC VAT treatment.")
     if await quote_has_converted_invoice(session, company_id=company_id, quote_id=quote.id):
@@ -1890,7 +1953,12 @@ async def record_quote_payment(
             "Payment exceeds the outstanding amount "
             "(cumulative payments would exceed the quote total)."
         )
+    # Use the same timestamp as PostgreSQL's created_at default, so a new
+    # same-day allocation can be planned before any row has been inserted.
+    created_at = await session.scalar(select(func.now()))
     payment = Payment(
+        id=uuid.uuid4(),
+        created_at=created_at,
         company_id=company_id,
         invoice_id=None,
         quote_id=quote.id,
@@ -1906,6 +1974,12 @@ async def record_quote_payment(
         creator_id=creator_id,
         taxes=[],
     )
+    await _apply_quote_payment_tax_change(
+        session, quote, existing, payment, payment_date=body.payment_date, amount=amount,
+    )
+    await lock_quote_mode(
+        session, quote, QuoteSettlementMode.RECEIPT_ONLY, actor_user_id=creator_id,
+    )
     session.add(payment)
     await session.flush()
     await append_document_chain_event(
@@ -1917,7 +1991,6 @@ async def record_quote_payment(
         metadata={"payment_id": str(payment.id), "amount": Decimal(str(payment.amount))},
     )
     payments = await _load_payments_for_quote(session, quote.id, lock=True)
-    await recompute_quote_payment_taxes(session, quote, payments)
     await session.refresh(payment, attribute_names=["created_at", "updated_at"])
     response = await _build_quote_response(session, quote, payments)
     await session.commit()
@@ -2002,7 +2075,7 @@ async def update_payment(
     *,
     actor_user_id: uuid.UUID | None = None,
 ) -> PaymentMutationResponse:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     direction = await session.scalar(
         select(Payment.direction).where(Payment.id == payment_id, Payment.company_id == company_id, Payment.deleted_at.is_(None))
     )
@@ -2026,6 +2099,15 @@ async def update_payment(
     )
     if quote is not None and invoice is not None and body.payment_date > invoice.invoice_date:
         raise ValueError("A quote-origin payment date cannot be later than the final invoice date.")
+    quote_payments: list[Payment] | None = None
+    if quote is not None:
+        quote_payments = await _load_payments_for_quote(session, quote.id, lock=True)
+        await _apply_quote_payment_tax_change(
+            session, quote, quote_payments, payment,
+            payment_date=body.payment_date, amount=amount, invoice=invoice,
+        )
+    else:
+        await _guard_cash_change(session, payment, body.payment_date, amount)
     payment.payment_date = body.payment_date
     payment.amount = amount
     payment.base_amount = amount
@@ -2037,16 +2119,14 @@ async def update_payment(
     payment.note = body.note
     await session.flush()
 
-    quote_payments: list[Payment] | None = None
-    if quote is not None:
-        quote_payments = await _load_payments_for_quote(session, quote.id, lock=True)
+    if quote is not None and quote_payments is not None:
+        quote_payments.sort(key=lambda item: (item.payment_date, item.created_at, item.id))
         quote_paid = sum((Decimal(str(item.amount)) for item in quote_payments), Decimal("0"))
         if quote_paid > Decimal(str(quote.total_incl_vat)):
             raise ValueError(
                 "Payment exceeds the outstanding amount "
                 "(cumulative payments would exceed the quote total after this edit)."
             )
-        await recompute_quote_payment_taxes(session, quote, quote_payments)
         await append_document_chain_event(
             session,
             company_id=company_id,
@@ -2117,7 +2197,7 @@ async def delete_payment(
     *,
     actor_user_id: uuid.UUID | None = None,
 ) -> PaymentMutationResponse:
-    await set_rls_company(session, company_id)
+    await book_guard.begin_write(session, company_id)
     direction = await session.scalar(
         select(Payment.direction).where(Payment.id == payment_id, Payment.company_id == company_id, Payment.deleted_at.is_(None))
     )
@@ -2143,7 +2223,14 @@ async def delete_payment(
     metadata = _payment_change_metadata(
         payment, PaymentSettlementFact.from_payment(payment), deleted=True
     )
+    quote_payments: list[Payment] | None = None
     if quote is not None:
+        quote_payments = await _load_payments_for_quote(session, quote.id, lock=True)
+        await _apply_quote_payment_tax_change(
+            session, quote, quote_payments, payment,
+            payment_date=payment.payment_date, amount=None, invoice=invoice,
+        )
+        quote_payments.remove(payment)
         await append_document_chain_event(
             session,
             company_id=company_id,
@@ -2152,12 +2239,10 @@ async def delete_payment(
             event_type=DocumentChainEventType.QUOTE_PAYMENT_DELETED,
             metadata=metadata,
         )
+    else:
+        await _guard_cash_change(session, payment, payment.payment_date, None)
     await session.delete(payment)
     await session.flush()
-    quote_payments: list[Payment] | None = None
-    if quote is not None:
-        quote_payments = await _load_payments_for_quote(session, quote.id, lock=True)
-        await recompute_quote_payment_taxes(session, quote, quote_payments)
     invoice_payments: list[Payment] | None = None
     invoice_state: PaymentState | None = None
     if invoice is not None:

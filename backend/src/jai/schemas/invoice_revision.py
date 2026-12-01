@@ -21,6 +21,14 @@ from jai.models._enums import (
 from jai.schemas.invoice import DiscountInput, InvoiceLineInput
 
 
+class InvoiceRevisionConflictDetail(BaseModel):
+    code: str
+
+
+class InvoiceRevisionConflictResponse(BaseModel):
+    detail: InvoiceRevisionConflictDetail
+
+
 class InvoiceRevisionDiscountInput(DiscountInput):
     model_config = ConfigDict(extra="forbid")
 

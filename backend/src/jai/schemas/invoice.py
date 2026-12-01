@@ -36,6 +36,16 @@ from jai.models._enums import (
     PartySnapshotProvenance,
 )
 
+
+class InvoiceStatusConflictDetail(BaseModel):
+    code: str
+    message: str
+
+
+class InvoiceStatusConflictResponse(BaseModel):
+    detail: InvoiceStatusConflictDetail
+
+
 # ---------------------------------------------------------------------------
 # Discount
 # ---------------------------------------------------------------------------
