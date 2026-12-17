@@ -1,16 +1,28 @@
-"""Read-only bank worklist and private search contracts."""
+"""Bank review queue, evidence search and review revision contracts."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-from jai.schemas.bank import BankAmountInput, BankEntryRead
+from jai.schemas.bank import BankAmountInput, BankEntryRead, BankOpeningConfirm
 from jai.schemas.bank_import import BankDateObservation, BankEvidenceLocation
 from jai.schemas.bank_links import BankBusinessLinkKind
-from jai.schemas.bank_owner import BankClassification, BankClassificationObservation
+from jai.schemas.bank_owner import (
+    BankClassification,
+    BankClassificationObservation,
+    BankDecisionVersionRequest,
+)
+from jai.schemas.book_guard import ClosedBookYearConflictDetail
 
 type BankReviewView = Literal[
     "all",
@@ -29,6 +41,15 @@ type BankReviewReason = Literal[
     "optional_business_link_missing",
     "bank_evidence_batch",
     "bank_evidence_conflict",
+    "duplicate_charge",
+    "opposing_supplier_movement",
+    "possible_own_transfer",
+    "possible_counter_entry",
+    "manual_owner_candidate",
+    "tax_indicator",
+    "private_indicator",
+    "reversal_indicator",
+    "document_follow_up",
 ]
 type BankReviewText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -67,6 +88,10 @@ class BankReviewSearch(BankReviewFilters):
     amount_min: BankAmountInput | None = Field(default=None, ge=0)
     amount_max: BankAmountInput | None = Field(default=None, ge=0)
     text: BankReviewText | None = None
+    anchor_entry_id: UUID | None = Field(
+        default=None,
+        description="Locate this entry or its first matching successor in worklist order.",
+    )
 
     @model_validator(mode="after")
     def ordered_ranges(self) -> Self:
@@ -114,6 +139,102 @@ class BankReviewEvidenceMatch(BaseModel):
     fields: list[BankReviewEvidenceField]
 
 
+type BankReviewUserAction = Literal[
+    "defer", "resume", "record_reversal", "require_document", "resolve_document"
+]
+type BankReviewAction = BankReviewUserAction | Literal["classified"]
+
+
+class BankReviewDefer(BankDecisionVersionRequest):
+    model_config = ConfigDict(json_schema_extra={
+        "examples": [{"action": "defer", "expected_version": 0, "reason": "Awaiting statement",
+                      "review_date": "2026-03-15"}],
+    })
+
+    action: Literal["defer"]
+    review_date: date | None = None
+
+    @field_validator("review_date", mode="before")
+    @classmethod
+    def require_date_string(cls, value: object) -> str | None:
+        return None if value is None else BankOpeningConfirm.require_date_string(value)
+
+
+class BankReviewResume(BankDecisionVersionRequest):
+    action: Literal["resume"]
+
+
+class BankReviewReversal(BankDecisionVersionRequest):
+    action: Literal["record_reversal"]
+    original_entry_id: UUID
+
+
+class BankReviewRequireDocument(BankDecisionVersionRequest):
+    action: Literal["require_document"]
+    related_entry_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+    @field_validator("related_entry_ids")
+    @classmethod
+    def unique_entries(cls, values: list[UUID]) -> list[UUID]:
+        if len(set(values)) != len(values):
+            raise ValueError("Related bank entries must be distinct.")
+        return values
+
+
+class BankReviewResolveDocument(BankDecisionVersionRequest):
+    action: Literal["resolve_document"]
+
+
+type BankReviewCommand = Annotated[
+    BankReviewDefer | BankReviewResume | BankReviewReversal |
+    BankReviewRequireDocument | BankReviewResolveDocument,
+    Field(discriminator="action"),
+]
+
+
+class BankReviewRevision(BaseModel):
+    version: int
+    previous_version: int | None
+    action: BankReviewAction
+    reason: str
+    actor_id: UUID
+    changed_at: datetime
+    classification_version: int
+    deferred: bool
+    review_date: date | None
+    document_follow_up: bool
+    reversal_entry_id: UUID | None
+    reversal_explanation: str | None
+    document_related_entry_ids: list[UUID]
+
+
+class BankReviewHistory(BaseModel):
+    current: BankReviewRevision | None = None
+    history: list[BankReviewRevision] = Field(default_factory=list)
+
+
+class BankReviewConflictDetail(BaseModel):
+    code: Literal["BANK_REVIEW_STALE", "BANK_REVIEW_ACTION_CONFLICT"]
+    current_version: int
+    entry_id: UUID
+
+
+class BankReviewConflictResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"detail": {
+        "code": "BANK_REVIEW_STALE", "current_version": 2,
+        "entry_id": "00000000-0000-4000-8000-000000000001",
+    }}]})
+
+    detail: BankReviewConflictDetail
+
+
+class BankReviewRiskGroup(BaseModel):
+    reason: BankReviewReason
+    related_entry_ids: list[UUID] = Field(default_factory=list)
+    related_movement_ids: list[UUID] = Field(default_factory=list)
+    signed_total: Decimal | None = None
+
+
 class BankReviewRow(BankEntryRead):
     direction: BankReviewDirection
     classification: BankClassification
@@ -121,6 +242,10 @@ class BankReviewRow(BankEntryRead):
     link_status: BankReviewLinkStatus
     link_version: int
     reasons: list[BankReviewReason]
+    review_version: int = 0
+    deferred: bool = False
+    document_follow_up: bool = False
+    risk_groups: list[BankReviewRiskGroup] = Field(default_factory=list)
     close_severity: Literal["blocker", "notice"] | None = None
     evidence_matches: list[BankReviewEvidenceMatch] = Field(default_factory=list)
 
@@ -128,6 +253,11 @@ class BankReviewRow(BankEntryRead):
 class BankReviewObservation(BankClassificationObservation):
     fields: list[BankReviewEvidenceField] = Field(default_factory=list)
     dates: list[BankDateObservation] = Field(default_factory=list)
+
+
+class BankReviewRelatedEntry(BankEntryRead):
+    reference: str | None = None
+    location: BankEvidenceLocation | None = None
 
 
 class BankReviewDetail(BankReviewRow):
@@ -150,6 +280,11 @@ class BankReviewDetail(BankReviewRow):
         }]},
     )
 
+    review: BankReviewHistory = Field(default_factory=BankReviewHistory)
+    review_actions: list[BankReviewUserAction] = Field(default_factory=list)
+    review_closed_year: ClosedBookYearConflictDetail | None = None
+    reversal_candidate_ids: list[UUID] = Field(default_factory=list)
+    related_entries: list[BankReviewRelatedEntry] = Field(default_factory=list)
     observations: list[BankReviewObservation] = Field(default_factory=list)
 
 
@@ -195,6 +330,10 @@ class BankReviewList(BaseModel):
     unknown_booking_dates_excluded: int
     page: int
     page_size: int
+    anchor_result_id: UUID | None = Field(
+        default=None,
+        description="Located entry on the returned page, if the requested anchor resolves.",
+    )
 
 
 class BankReviewLinkSearch(BaseModel):

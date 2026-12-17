@@ -19,8 +19,8 @@ import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vu
 import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
-const props = defineProps<{ entryId: string }>()
-const emit = defineEmits<{ saving: [active: boolean]; dirty: [active: boolean]; changed: [] }>()
+const props = defineProps<{ entryId: string; advancing?: boolean; version?: number }>()
+const emit = defineEmits<{ saving: [active: boolean]; dirty: [active: boolean]; changed: [version: number] }>()
 const { t } = useI18n()
 const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies readonly BankBusinessLinkKind[]
 const targetLimit = 50
@@ -28,6 +28,7 @@ const targetLimit = 50
 const heading = ref<HTMLElement | null>(null)
 const removalInput = ref<InputInst | null>(null)
 const detail = shallowRef<BankBusinessLinks | null>(null)
+const observedVersion = ref(0)
 const loading = ref(false)
 const loadFailed = ref(false)
 const saving = ref(false)
@@ -49,8 +50,10 @@ const reason = ref('')
 const removing = ref(false)
 const removalReason = ref('')
 
-const busy = computed(() => loading.value || searching.value || saving.value)
-const controlsDisabled = computed(() => busy.value || loadFailed.value)
+const busy = computed(() => loading.value || searching.value || saving.value || props.advancing)
+const minimumVersion = computed(() => Math.max(props.version ?? 0, observedVersion.value))
+const controlsDisabled = computed(() => busy.value || loadFailed.value ||
+  (detail.value?.version ?? 0) < minimumVersion.value)
 const canWrite = computed(() => !controlsDisabled.value && !review.value && !!detail.value)
 const hasLinkDraft = computed(() => !!selected.value.length || !!reason.value.trim())
 const canSearch = computed(() => !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
@@ -66,15 +69,26 @@ const candidateGroups = computed(() => [
   },
 ])
 
+function observeVersion(version: number) {
+  if (version <= Math.max(detail.value?.version ?? 0, observedVersion.value)) return
+  observedVersion.value = version
+  searchResults.value = null
+  emit('changed', version)
+}
+
 async function reload() {
   loading.value = true
   loadFailed.value = false
   try {
     const next = await readBankBusinessLinks(props.entryId)
-    if (next.version < Math.max(detail.value?.version ?? 0, review.value?.version ?? 0)) {
+    if (next.version < Math.max(detail.value?.version ?? 0, minimumVersion.value, review.value?.version ?? 0)) {
       loadFailed.value = true
       return
     }
+    if (detail.value && next.version > detail.value.version && (hasLinkDraft.value || removing.value)) {
+      review.value ??= { version: next.version, message: 'bankBusinessLinks.changed' }
+    }
+    observeVersion(next.version)
     detail.value = next
   } catch {
     loadFailed.value = true
@@ -96,9 +110,12 @@ async function searchManual() {
       if (hasLinkDraft.value || removing.value) {
         review.value = { version: next.version, message: 'bankBusinessLinks.changed' }
       }
+      observeVersion(next.version)
       await reload()
     }
-    searchResults.value = next.candidates
+    if (next.version >= Math.max(minimumVersion.value, detail.value?.version ?? 0)) {
+      searchResults.value = next.candidates
+    }
   } catch {
     searchFailed.value = true
   } finally {
@@ -167,7 +184,8 @@ async function save(action: 'confirm' | 'remove') {
       clearRemoval()
     }
     notice.value = action === 'confirm' ? 'bankBusinessLinks.confirmedNotice' : 'bankBusinessLinks.removedNotice'
-    emit('changed')
+    searchResults.value = null
+    emit('changed', detail.value.version)
     void nextTick(() => heading.value?.focus())
   } catch (error) {
     closedYearConflict.value = readClosedBookYearConflict(error)
@@ -178,6 +196,7 @@ async function save(action: 'confirm' | 'remove') {
       if (conflict.current_version !== current.version || conflict.code === 'BANK_BUSINESS_LINK_VERSION_CONFLICT' ||
         conflict.code === 'BANK_BUSINESS_LINK_ALREADY_CONFIRMED' || conflict.code === 'BANK_BUSINESS_LINK_NOT_CONFIRMED') {
         review.value = { version: conflict.current_version, message }
+        observeVersion(conflict.current_version)
         await reload()
       } else {
         writeError.value = message
@@ -196,6 +215,9 @@ async function save(action: 'confirm' | 'remove') {
 
 watch(saving, active => emit('saving', active))
 watch(() => hasLinkDraft.value || removing.value, active => emit('dirty', active))
+watch([() => props.version, busy], () => {
+  if (!busy.value && !loadFailed.value && (detail.value?.version ?? 0) < (props.version ?? 0)) void reload()
+})
 onMounted(() => {
   heading.value?.focus()
   void reload()

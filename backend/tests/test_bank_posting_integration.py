@@ -1447,6 +1447,11 @@ async def test_company_rls_and_composite_posting_relationships(
         await session.rollback()
 
     entry, = (await _get(db_client, ENTRIES))["entries"]
+    own_review_path = f"{ENTRIES}/{entry['id']}/review"
+    own_review = await db_client.put(own_review_path, json={
+        "action": "defer", "expected_version": 0, "reason": "Synthetic private audit note",
+    })
+    assert own_review.status_code == 200, own_review.text
     db_client.cookies.clear()
     db_client.cookies.set("jai_session", token)
     assert (await db_client.get(f"{path}/confirmation-plan")).status_code == 404
@@ -1455,6 +1460,10 @@ async def test_company_rls_and_composite_posting_relationships(
     assert (await _get(db_client, ENTRIES))["entries"] == []
     review_path = "/api/v1/bank/review"
     assert (await db_client.get(f"{review_path}/{entry['id']}")).status_code == 404
+    assert (await db_client.put(own_review_path, json={
+        "action": "resume", "expected_version": 1, "reason": "Cross-tenant attempt",
+    })).status_code == 404
+    assert (await _get(db_client, f"{review_path}?view=deferred"))["counts"]["deferred"] == 0
     assert (await db_client.get(f"{path}/original")).status_code == 404
     assert (await db_client.get(review_path, params={"source_id": first_source})).json() == {
         "detail": "BANK_SOURCE_NOT_FOUND",

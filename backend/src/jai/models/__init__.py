@@ -27,6 +27,10 @@ from jai.models.bank_posting import (  # noqa: F401
     BankPostedObservation,
     BankPostedStatement,
 )
+from jai.models.bank_review import (  # noqa: F401
+    BankEntryReviewDocumentEntry,
+    BankEntryReviewRevision,
+)
 from jai.models.battery import (  # noqa: F401
     BatteryAnnualConfirmation,
     BatteryAnnualEvidence,

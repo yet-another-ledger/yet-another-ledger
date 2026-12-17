@@ -9,6 +9,8 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
   read: (conflict: DecisionConflict) => Promise<T>,
   changed: () => void,
   shouldReviewRefresh: (previous: T, next: T) => boolean,
+  onRead?: (next: T, conflictRead: boolean) => void,
+  minimumVersion?: () => number,
 ) {
   const detail = shallowRef<T | null>(null)
   const loading = ref(false)
@@ -31,17 +33,19 @@ export function useBankDecisionDetail<T extends { current: { version: number } }
     const currentConflict = conflict.value
     try {
       const next = await read(currentConflict)
-      if (currentConflict && next.current.version < currentConflict.current_version) {
+      if (next.current.version < Math.max(
+        currentConflict?.current_version ?? 0, minimumVersion?.() ?? 0,
+      )) {
         loadFailed.value = true
         return
       }
       const previous = detail.value
       if (!currentConflict && previous && shouldReviewRefresh(previous, next)) needsReview.value = true
       detail.value = next
-      if (conflictReadPending) {
-        conflictReadPending = false
-        changed()
-      }
+      const conflictRead = conflictReadPending
+      conflictReadPending = false
+      if (onRead) onRead(next, conflictRead)
+      else if (conflictRead) changed()
     } catch {
       loadFailed.value = true
     } finally {

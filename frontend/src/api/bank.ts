@@ -37,6 +37,9 @@ export type BankPostingRequest = BankSchemas['BankPostingRequest']
 export type BankPostingResult = BankSchemas['BankPostingResult']
 export type BankReviewRow = BankSchemas['BankReviewRow']
 export type BankReviewDetail = BankSchemas['BankReviewDetail']
+export type BankReviewHistory = BankSchemas['BankReviewHistory']
+export type BankReviewConflictCode = BankSchemas['BankReviewConflictDetail']['code']
+export type BankReviewCommand = operations['change_bank_entry_review_api_v1_bank_entries__entry_id__review_put']['requestBody']['content']['application/json']
 export type BankReviewEvidenceMatch = BankSchemas['BankReviewEvidenceMatch']
 export type BankReviewEvidenceField = BankSchemas['BankReviewEvidenceField']
 export type BankReviewList = BankSchemas['BankReviewList']
@@ -113,9 +116,9 @@ export function searchBankBusinessLinks(id: string, filters: BankSchemas['BankRe
 }
 
 export function readBankWorklist(filters: BankReviewSearch): Promise<BankReviewList> {
-  const { text, amount_min, amount_max, booking_from, booking_to, ...publicFilters } = filters
+  const { text, amount_min, amount_max, booking_from, booking_to, anchor_entry_id, ...publicFilters } = filters
   const path = '/api/v1/bank/review'
-  if (text || amount_min != null || amount_max != null || booking_from || booking_to) {
+  if (text || amount_min != null || amount_max != null || booking_from || booking_to || anchor_entry_id) {
     return post(`${path}/search`, filters)
   }
   const query = new URLSearchParams()
@@ -125,8 +128,23 @@ export function readBankWorklist(filters: BankReviewSearch): Promise<BankReviewL
   return get(query.size ? `${path}?${query}` : path)
 }
 
-export function readBankReviewDetail(id: string): Promise<BankReviewDetail> {
-  return get(`/api/v1/bank/review/${encodeURIComponent(id)}`)
+export function readBankReviewDetail(id: string, year?: number): Promise<BankReviewDetail> {
+  const path = `/api/v1/bank/review/${encodeURIComponent(id)}`
+  return get(year === undefined ? path : `${path}?year=${year}`)
+}
+
+export function changeBankEntryReview(id: string, body: BankReviewCommand): Promise<BankReviewHistory> {
+  return put(`${bankEntryPath(id)}/review`, body)
+}
+
+export function readBankReviewConflict(error: unknown): BankSchemas['BankReviewConflictDetail'] | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409) return
+  const detail = responseDetail(error.detail) as Partial<BankSchemas['BankReviewConflictDetail']> | null
+  if ((detail?.code === 'BANK_REVIEW_STALE' || detail?.code === 'BANK_REVIEW_ACTION_CONFLICT') &&
+    typeof detail.current_version === 'number' && Number.isSafeInteger(detail.current_version) &&
+    detail.current_version >= 0 && typeof detail.entry_id === 'string') {
+    return { code: detail.code, current_version: detail.current_version, entry_id: detail.entry_id }
+  }
 }
 
 export function confirmBankBusinessLinks(id: string, body: BankSchemas['BankBusinessLinkConfirm']): Promise<BankBusinessLinks> {

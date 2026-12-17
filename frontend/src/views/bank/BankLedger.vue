@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { routeLocationKey, routerKey } from 'vue-router'
+import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, routeLocationKey, routerKey } from 'vue-router'
 import {
   NAlert, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDatePicker, NDivider, NDrawer, NDrawerContent,
   NEmpty, NFormItem, NInput, NModal, NSelect, NSpace, NTag, NText,
@@ -12,11 +12,13 @@ import {
   readBankLedger,
   registerBankSource,
   type BankLedger,
+  type BankReviewRow,
   type BankSource,
   type BankReviewView,
 } from '../../api/bank'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
+import { useAuthStore } from '../../stores/auth'
 import { useBankWorklistStore } from '../../stores/bankWorklist'
 import { localDateTimestamp } from '../../utils/date'
 import BankEntryReview from './BankEntryReview.vue'
@@ -57,6 +59,7 @@ const props = defineProps<{
 const router = inject(routerKey, undefined)
 const route = inject(routeLocationKey, undefined)
 const { t } = useI18n()
+const auth = useAuthStore()
 const worklist = useBankWorklistStore()
 const ledger = ref<BankLedger | null>(null)
 const draft = ref<SourceDraft | OpeningDraft | null>(null)
@@ -71,13 +74,33 @@ const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const saveNotice = ref<{ key: 'accountReady' | 'openingSaved'; account: string } | null>(null)
 const sections = ref<string[]>([])
 const reviewBlocked = ref(false)
+const advancingReview = ref(false)
+const reviewAdvanceFailed = ref(false)
+const worklistComponent = ref<InstanceType<typeof BankWorklist> | null>(null)
+const precloseReturn = computed(() => {
+  const group = route?.query.return_close_group
+  const year = route?.query.return_close_year
+  if ((group !== 'blocker' && group !== 'notice') || typeof year !== 'string' || !/^\d{4}$/.test(year)) return
+  return { name: 'report-book-year-preview', params: { year }, hash: `#close-${group}-heading` }
+})
 const worklistRefreshVersion = ref(0)
 const reviewingEntryId = ref<string | null>(null)
 const entryReviewTrigger = ref<HTMLElement | null>(null)
+const entryReviewOriginId = ref<string | null>(null)
 const restoreFocusPending = ref(false)
-let reviewRowPosition = 0
+type ReviewPosition = Pick<BankReviewRow, 'id' | 'booking_date'>
+let advancePosition: ReviewPosition | undefined
+let reviewOriginVersion = 0
 const ownerRefreshVersion = ref(0)
 const entryRefreshVersion = ref(0)
+
+const reviewNavigationBlocked = computed(() => reviewBlocked.value || advancingReview.value)
+if (inject(matchedRouteKey, undefined)) {
+  onBeforeRouteLeave(() => !auth.user || !reviewNavigationBlocked.value)
+  onBeforeRouteUpdate((to, from) => !auth.user || !reviewNavigationBlocked.value ||
+    (['entry', 'account', 'movement', 'year', 'view', 'return_close_year', 'return_close_group']
+      .every(key => to.query[key] === from.query[key])))
+}
 
 const sources = computed(() => ledger.value?.sources ?? [])
 const sourcesById = computed(() => new Map(sources.value.map(source => [source.id, source])))
@@ -187,16 +210,23 @@ function accountOpenedDateDisabled(date: number) {
   return baseline !== null && date > baseline
 }
 
+function setReviewOrigin(id: string, trigger: HTMLElement | null = null) {
+  reviewOriginVersion++
+  restoreFocusPending.value = false
+  entryReviewTrigger.value = trigger
+  entryReviewOriginId.value = id
+}
+
 function reviewEntry(id: string, event: MouseEvent) {
   if (reviewingEntryId.value) return
-  entryReviewTrigger.value = event.currentTarget as HTMLElement
-  const actions = Array.from(document.querySelectorAll('.bank-worklist button[id^="bank-review-"]'))
-  reviewRowPosition = Math.max(0, actions.indexOf(entryReviewTrigger.value))
+  setReviewOrigin(id, event.currentTarget as HTMLElement)
   reviewingEntryId.value = id
 }
 
 function closeEntryReview() {
-  if (reviewBlocked.value) return
+  if (reviewBlocked.value || advancingReview.value) return
+  reviewAdvanceFailed.value = false
+  advancePosition = undefined
   reviewingEntryId.value = null
 }
 
@@ -204,20 +234,63 @@ function restoreReviewFocus() {
   restoreFocusPending.value = true
 }
 
-watch([restoreFocusPending, () => worklist.loading], ([pending, loading]) => {
+watch([restoreFocusPending, () => worklist.loading], async ([pending, loading]) => {
   if (!pending || loading) return
   restoreFocusPending.value = false
   const origin = entryReviewTrigger.value
-  if (origin?.isConnected) origin.focus()
-  else {
-    const actions = document.querySelectorAll<HTMLElement>('.bank-worklist button[id^="bank-review-"]')
-    const next = actions[Math.min(reviewRowPosition, actions.length - 1)]
-    const heading = document.getElementById('bank-entries')
-    const target = next ?? heading
-    target?.focus()
-  }
+  const id = entryReviewOriginId.value
   entryReviewTrigger.value = null
+  entryReviewOriginId.value = null
+  let target = origin?.isConnected ? origin : document.getElementById(`bank-review-${id}`)
+  if (!target && id) {
+    const component = worklistComponent.value
+    const version = reviewOriginVersion
+    const focused = document.activeElement
+    const result = await component?.locateReview(id)
+    await nextTick()
+    if (!result || component !== worklistComponent.value || version !== reviewOriginVersion ||
+      worklist.loading || result !== worklist.result || focused !== document.activeElement) return
+    if (result.anchor_result_id) target = document.getElementById(`bank-review-${result.anchor_result_id}`)
+  }
+  (target ?? document.getElementById('bank-entries'))?.focus()
 }, { flush: 'post' })
+
+function openRelated(id: string) {
+  if (reviewBlocked.value || advancingReview.value) return
+  reviewAdvanceFailed.value = false
+  advancePosition = undefined
+  reviewingEntryId.value = id
+}
+
+async function nextEntryReview() {
+  const current = reviewingEntryId.value
+  if (!current || advancePosition?.id !== current || reviewNavigationBlocked.value) return
+  advancingReview.value = true
+  reviewAdvanceFailed.value = false
+  ownerRefreshVersion.value++
+  try {
+    const next = await worklistComponent.value?.nextReview(advancePosition)
+    if (next === undefined) {
+      reviewAdvanceFailed.value = true
+      return
+    }
+    if (reviewBlocked.value || reviewingEntryId.value !== current) {
+      reviewAdvanceFailed.value = true
+      return
+    }
+    advancePosition = undefined
+    reviewingEntryId.value = next
+    if (next) setReviewOrigin(next)
+  } finally {
+    advancingReview.value = false
+  }
+}
+
+function startReviewAdvance(bookingDate: ReviewPosition['booking_date']) {
+  if (!reviewingEntryId.value) return
+  advancePosition = { id: reviewingEntryId.value, booking_date: bookingDate }
+  void nextEntryReview()
+}
 
 function onReviewChanged() {
   ownerRefreshVersion.value++
@@ -341,7 +414,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
   () => props.linkedMovementId], ([loaded, account, entry, movement]) => {
   if (!loaded) return
   if (entry && !reviewBlocked.value) {
-    entryReviewTrigger.value = null
+    setReviewOrigin(entry)
     reviewingEntryId.value = entry
   } else if (account) {
     sections.value = [...new Set([...sections.value, 'accounts'])]
@@ -357,6 +430,9 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
     <header class="bank-page-header">
       <h2>{{ t('nav.bankLedger') }}</h2>
       <n-space align="center" wrap>
+        <BankRouteButton v-if="precloseReturn" :to="precloseReturn" :disabled="reviewBlocked || advancingReview">
+          {{ t('bankReview.returnToClose') }}
+        </BankRouteButton>
         <BankRouteButton :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</BankRouteButton>
         <n-button id="bank-add-account" type="primary" :disabled="!canStart" @click="startSource">
           {{ t('bankLedger.addAccount') }}
@@ -653,25 +729,29 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
       </n-collapse-item>
     </n-collapse>
 
-    <BankWorklist v-if="ledger" :sources="sources" :review-id="reviewingEntryId"
+    <BankWorklist v-if="ledger" ref="worklistComponent" :sources="sources" :review-id="reviewingEntryId"
       :refresh-version="worklistRefreshVersion" :initial-year="year" :initial-view="view" :initial-page="page"
       @review="reviewEntry" @scope="updateListScope" />
 
     <n-drawer :show="!!reviewingEntryId" placement="right" width="min(640px, 100vw)"
       aria-labelledby="bank-entry-review-heading" :auto-focus="false"
-      :mask-closable="false" :close-on-esc="!reviewBlocked" @update:show="shown => !shown && closeEntryReview()"
+      :mask-closable="false" :close-on-esc="!reviewBlocked && !advancingReview" @update:show="shown => !shown && closeEntryReview()"
       @after-leave="restoreReviewFocus">
       <n-drawer-content>
+        <n-alert v-if="reviewAdvanceFailed" type="error" role="alert">
+          {{ t('bankReview.nextLoadFailed') }}
+          <n-button :disabled="reviewBlocked || advancingReview" @click="nextEntryReview">{{ t('common.retry') }}</n-button>
+        </n-alert>
         <BankEntryReview
           v-if="reviewingEntryId"
           :key="reviewingEntryId"
-          :entry-id="reviewingEntryId"
+          :entry-id="reviewingEntryId" :year="year" :advancing="advancingReview"
           :evidence-matches="worklist.result?.items.find(row => row.id === reviewingEntryId)?.evidence_matches"
           :refresh-version="entryRefreshVersion"
           :source-name="sourceName"
           @guard="reviewBlocked = $event"
           @close="closeEntryReview"
-          @changed="onReviewChanged"
+          @changed="onReviewChanged" @next="startReviewAdvance" @related="openRelated"
         />
       </n-drawer-content>
     </n-drawer>

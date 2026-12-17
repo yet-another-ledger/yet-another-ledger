@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { NAlert, NButton } from 'naive-ui'
-import type { BankDecisionConflictCode } from '../../api/bank'
+import type { BankDecisionConflictCode, BankReviewConflictCode } from '../../api/bank'
 import type { ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 
@@ -9,7 +9,7 @@ defineProps<{
   loading: boolean
   loadFailed: boolean
   errorKey: string | null
-  conflictCode?: BankDecisionConflictCode
+  conflictCode?: BankDecisionConflictCode | BankReviewConflictCode
   closedYearConflict: ClosedBookYearConflict | null
   reviewChanged: boolean
   canReviewLatest: boolean

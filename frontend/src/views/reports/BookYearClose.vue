@@ -133,6 +133,10 @@ watch(
 )
 
 watch([() => route.hash, state], ([hash, current]) => {
+  if (current.kind === 'preview' && (hash === '#close-blocker-heading' || hash === '#close-notice-heading')) {
+    document.getElementById(hash.slice(1))?.focus()
+    return
+  }
   if (current.kind !== 'version') return
   const isEvidenceSource = hash.startsWith('#' + bookAccrualSourceAnchorPrefix)
     || hash.startsWith('#' + bookBankEntryAnchorPrefix)

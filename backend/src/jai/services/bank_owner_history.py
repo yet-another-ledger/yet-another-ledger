@@ -315,6 +315,15 @@ async def manual_detail(
     return BankOwnerMovementDetail(current=current, history=snapshots)
 
 
+async def read_unlinked_manual_candidates(
+    session: AsyncSession,
+) -> list[BankOwnerMovementRevision]:
+    latest = _current_manual()
+    return list(await session.scalars(
+        select(latest).where(latest.is_void.is_(False), latest.bank_entry_id.is_(None))
+    ))
+
+
 async def manual_candidates(
     session: AsyncSession, entry: BankEntryRead, dates: list[BankOwnerHistoryDate],
 ) -> list[BankOwnerMovementRead]:

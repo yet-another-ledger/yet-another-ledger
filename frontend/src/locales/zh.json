@@ -730,6 +730,40 @@
       "BANK_IMPORT_NOT_EDITABLE": "当前导入记录为只读。服务器报告版本 {version}（{status}）。"
     }
   },
+  "bankReview": {
+    "title": "复核状态",
+    "history": "复核记录",
+    "reviewDate": "复核日期（可选）",
+    "reviewOn": "于 {date} 复核",
+    "closeImpact": "暂缓流水仍计入年度关账待办。",
+    "documentImpact": "请另行核实采购单据更正及其增值税影响。",
+    "reversalReason": "冲正原因：{reason}",
+    "automaticCandidates": "自动识别的候选流水",
+    "documentEntries": "单据跟进流水",
+    "entryIdentifier": "银行流水 ID",
+    "entryId": "银行流水 ID：{id}",
+    "reference": "参考号：{value}",
+    "originalDebit": "原扣款流水",
+    "saved": "已更新复核",
+    "confirmNext": "确认并处理下一笔",
+    "returnToClose": "返回关账预检",
+    "nextLoadFailed": "决定已保存，无法加载下一笔流水。",
+    "action": {
+      "defer": "暂缓",
+      "resume": "恢复复核",
+      "record_reversal": "记录银行冲正",
+      "require_document": "标记单据待办",
+      "resolve_document": "解决单据待办"
+    },
+    "past": {
+      "defer": "已暂缓",
+      "resume": "已恢复复核",
+      "record_reversal": "已记录银行冲正",
+      "require_document": "已标记单据待办",
+      "resolve_document": "已解决单据待办",
+      "classified": "分类已解除暂缓"
+    }
+  },
   "bankWorklist": {
     "viewOptions": "流水视图",
     "pagination": {
@@ -770,6 +804,15 @@
     "closeSeverity": "关账影响",
     "severity": {"blocker": "阻塞关账", "notice": "提示"},
     "reasons": {
+      "duplicate_charge": "同一对方有重复的等额流水",
+      "opposing_supplier_movement": "同一供应商有方向相反的流水",
+      "possible_own_transfer": "可能是自有账户互转",
+      "possible_counter_entry": "可能存在对应流水",
+      "manual_owner_candidate": "可能与手工业主往来对应",
+      "tax_indicator": "可能是税款往来",
+      "private_indicator": "可能是私人往来",
+      "reversal_indicator": "银行证据有冲正标记",
+      "document_follow_up": "待更正单据",
       "bank_evidence_batch": "批次或另行提供的交易明细需要复核",
       "bank_evidence_conflict": "银行证据存在冲突",
       "booking_date_unknown": "入账日期未知",
@@ -1069,6 +1112,8 @@
     "detailsChanged": "编辑期间，已保存的详情发生了变更。",
     "reviewLatestHint": "再次提交前，请对照最新详情核对保留的草稿。",
     "conflict": {
+      "BANK_REVIEW_ACTION_CONFLICT": "此操作与最新复核记录或银行证据冲突。",
+      "BANK_REVIEW_STALE": "编辑期间复核已变更。",
       "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT": "已保存的银行流水分类发生变更。",
       "BANK_OWNER_MOVEMENT_VERSION_CONFLICT": "已保存的业主往来发生变更。",
       "BANK_OWNER_MOVEMENT_INACTIVE": "业主往来已作废。",

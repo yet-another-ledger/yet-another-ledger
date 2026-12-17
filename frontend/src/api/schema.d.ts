@@ -2337,6 +2337,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/entries/{entry_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change Bank Entry Review */
+        put: operations["change_bank_entry_review_api_v1_bank_entries__entry_id__review_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/entries/{entry_id}/links": {
         parameters: {
             query?: never;
@@ -6912,8 +6929,37 @@ export interface components {
             /** Decisions */
             decisions?: components["schemas"]["BankPostingDecision"][];
         };
+        BankReviewAction: components["schemas"]["BankReviewUserAction"] | "classified";
         /** @enum {string} */
         BankReviewCompleteness: "PENDING" | "INCOMPLETE" | "COMPLETE";
+        /** BankReviewConflictDetail */
+        BankReviewConflictDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "BANK_REVIEW_STALE" | "BANK_REVIEW_ACTION_CONFLICT";
+            /** Current Version */
+            current_version: number;
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+        };
+        /**
+         * BankReviewConflictResponse
+         * @example {
+         *       "detail": {
+         *         "code": "BANK_REVIEW_STALE",
+         *         "current_version": 2,
+         *         "entry_id": "00000000-0000-4000-8000-000000000001"
+         *       }
+         *     }
+         */
+        BankReviewConflictResponse: {
+            detail: components["schemas"]["BankReviewConflictDetail"];
+        };
         /** BankReviewCounts */
         BankReviewCounts: {
             /** All */
@@ -6928,6 +6974,27 @@ export interface components {
             deferred: number;
             /** Classified */
             classified: number;
+        };
+        /**
+         * BankReviewDefer
+         * @example {
+         *       "action": "defer",
+         *       "expected_version": 0,
+         *       "reason": "Awaiting statement",
+         *       "review_date": "2026-03-15"
+         *     }
+         */
+        BankReviewDefer: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "defer";
+            /** Review Date */
+            review_date?: string | null;
         };
         /**
          * BankReviewDetail
@@ -6983,10 +7050,35 @@ export interface components {
             link_version: number;
             /** Reasons */
             reasons: components["schemas"]["BankReviewReason"][];
+            /**
+             * Review Version
+             * @default 0
+             */
+            review_version?: number;
+            /**
+             * Deferred
+             * @default false
+             */
+            deferred?: boolean;
+            /**
+             * Document Follow Up
+             * @default false
+             */
+            document_follow_up?: boolean;
+            /** Risk Groups */
+            risk_groups?: components["schemas"]["BankReviewRiskGroup"][];
             /** Close Severity */
             close_severity?: ("blocker" | "notice") | null;
             /** Evidence Matches */
             evidence_matches?: components["schemas"]["BankReviewEvidenceMatch"][];
+            review?: components["schemas"]["BankReviewHistory"];
+            /** Review Actions */
+            review_actions?: components["schemas"]["BankReviewUserAction"][];
+            review_closed_year?: components["schemas"]["ClosedBookYearConflictDetail"] | null;
+            /** Reversal Candidate Ids */
+            reversal_candidate_ids?: string[];
+            /** Related Entries */
+            related_entries?: components["schemas"]["BankReviewRelatedEntry"][];
             /** Observations */
             observations?: components["schemas"]["BankReviewObservation"][];
         };
@@ -7048,6 +7140,12 @@ export interface components {
             /** Fields */
             fields: components["schemas"]["BankReviewEvidenceField"][];
         };
+        /** BankReviewHistory */
+        BankReviewHistory: {
+            current?: components["schemas"]["BankReviewRevision"] | null;
+            /** History */
+            history?: components["schemas"]["BankReviewRevision"][];
+        };
         /** BankReviewLinkSearch */
         BankReviewLinkSearch: {
             kind?: components["schemas"]["BankBusinessLinkKind"] | null;
@@ -7091,6 +7189,11 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
+            /**
+             * Anchor Result Id
+             * @description Located entry on the returned page, if the requested anchor resolves.
+             */
+            anchor_result_id?: string | null;
         };
         /** BankReviewObservation */
         BankReviewObservation: {
@@ -7102,7 +7205,133 @@ export interface components {
             dates?: components["schemas"]["BankDateObservation"][];
         };
         /** @enum {string} */
-        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing" | "bank_evidence_batch" | "bank_evidence_conflict";
+        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing" | "bank_evidence_batch" | "bank_evidence_conflict" | "duplicate_charge" | "opposing_supplier_movement" | "possible_own_transfer" | "possible_counter_entry" | "manual_owner_candidate" | "tax_indicator" | "private_indicator" | "reversal_indicator" | "document_follow_up";
+        /** BankReviewRelatedEntry */
+        BankReviewRelatedEntry: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Amount */
+            amount: string;
+            /** Value Date */
+            value_date?: string | null;
+            /** Transaction Date */
+            transaction_date?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Evidence Count
+             * @default 0
+             */
+            evidence_count?: number;
+            /** Reference */
+            reference?: string | null;
+            location?: components["schemas"]["BankEvidenceLocation"] | null;
+        };
+        /** BankReviewRequireDocument */
+        BankReviewRequireDocument: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "require_document";
+            /** Related Entry Ids */
+            related_entry_ids?: string[];
+        };
+        /** BankReviewResolveDocument */
+        BankReviewResolveDocument: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "resolve_document";
+        };
+        /** BankReviewResume */
+        BankReviewResume: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "resume";
+        };
+        /** BankReviewReversal */
+        BankReviewReversal: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "record_reversal";
+            /**
+             * Original Entry Id
+             * Format: uuid
+             */
+            original_entry_id: string;
+        };
+        /** BankReviewRevision */
+        BankReviewRevision: {
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number | null;
+            action: components["schemas"]["BankReviewAction"];
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+            /** Classification Version */
+            classification_version: number;
+            /** Deferred */
+            deferred: boolean;
+            /** Review Date */
+            review_date: string | null;
+            /** Document Follow Up */
+            document_follow_up: boolean;
+            /** Reversal Entry Id */
+            reversal_entry_id: string | null;
+            /** Reversal Explanation */
+            reversal_explanation: string | null;
+            /** Document Related Entry Ids */
+            document_related_entry_ids: string[];
+        };
+        /** BankReviewRiskGroup */
+        BankReviewRiskGroup: {
+            reason: components["schemas"]["BankReviewReason"];
+            /** Related Entry Ids */
+            related_entry_ids?: string[];
+            /** Related Movement Ids */
+            related_movement_ids?: string[];
+            /** Signed Total */
+            signed_total?: string | null;
+        };
         /** BankReviewRow */
         BankReviewRow: {
             /**
@@ -7139,6 +7368,23 @@ export interface components {
             link_version: number;
             /** Reasons */
             reasons: components["schemas"]["BankReviewReason"][];
+            /**
+             * Review Version
+             * @default 0
+             */
+            review_version?: number;
+            /**
+             * Deferred
+             * @default false
+             */
+            deferred?: boolean;
+            /**
+             * Document Follow Up
+             * @default false
+             */
+            document_follow_up?: boolean;
+            /** Risk Groups */
+            risk_groups?: components["schemas"]["BankReviewRiskGroup"][];
             /** Close Severity */
             close_severity?: ("blocker" | "notice") | null;
             /** Evidence Matches */
@@ -7180,6 +7426,11 @@ export interface components {
             amount_min?: components["schemas"]["BankAmountInput"] | null;
             amount_max?: components["schemas"]["BankAmountInput"] | null;
             text?: components["schemas"]["BankReviewText"] | null;
+            /**
+             * Anchor Entry Id
+             * @description Locate this entry or its first matching successor in worklist order.
+             */
+            anchor_entry_id?: string | null;
         };
         /** BankReviewSourceNotFound */
         BankReviewSourceNotFound: {
@@ -7190,6 +7441,8 @@ export interface components {
             detail: "BANK_SOURCE_NOT_FOUND";
         };
         BankReviewText: string;
+        /** @enum {string} */
+        BankReviewUserAction: "defer" | "resume" | "record_reversal" | "require_document" | "resolve_document";
         /** @enum {string} */
         BankReviewView: "all" | "unclassified" | "high_confidence" | "needs_review" | "deferred" | "classified";
         /** BankSourceConflictDetail */
@@ -23594,7 +23847,9 @@ export interface operations {
     };
     get_bank_review_api_v1_bank_review__entry_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                year?: number | null;
+            };
             header?: never;
             path: {
                 entry_id: string;
@@ -23619,6 +23874,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankReviewEntryNotFound"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_bank_entry_review_api_v1_bank_entries__entry_id__review_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankReviewDefer"] | components["schemas"]["BankReviewResume"] | components["schemas"]["BankReviewReversal"] | components["schemas"]["BankReviewRequireDocument"] | components["schemas"]["BankReviewResolveDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReviewHistory"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReviewEntryNotFound"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReviewConflictResponse"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */

@@ -54,7 +54,7 @@ export function bankEntryLink(id: string, account?: string | null, year?: number
   return { name: 'bank-ledger', query: { entry: id, account: account ?? undefined, year: year?.toString() } }
 }
 
-export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | undefined {
+export function bookCloseIssueLink(issue: BookCloseIssue, returnYear = issue.year): RouteLocationRaw | undefined {
   const { code, resolution } = issue
   const { kind, year, row_id: row, resource_id: resource, position, bank_source_id: account } = resolution
   switch (kind) {
@@ -65,7 +65,15 @@ export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | un
     case 'bank_import':
       return resource ? bankImportLink(resource) : { name: 'bank-imports' }
     case 'bank_entry':
-      return resource ? bankEntryLink(resource, account, year) : { name: 'bank-ledger' }
+      return resource ? {
+        name: 'bank-ledger',
+        query: {
+          entry: resource, account: account ?? undefined, year: year.toString(),
+          view: code === 'classification_unresolved' ? 'unclassified'
+            : code === 'optional_business_link_missing' ? 'classified' : 'needs_review',
+          return_close_year: returnYear.toString(), return_close_group: issue.severity,
+        },
+      } : { name: 'bank-ledger' }
     case 'fixed_asset':
       return { name: 'fixed-asset-register', query: { asset: resource, year: String(year) } }
     case 'book_amount':

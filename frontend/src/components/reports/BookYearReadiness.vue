@@ -14,7 +14,7 @@ const { t } = useI18n()
 const groups = computed(() => (['blocker', 'notice'] as const).map(severity => ({
   severity,
   issues: props.preview.issues.filter(issue => issue.severity === severity).map(issue => ({
-    issue, link: bookCloseIssueLink(issue), position: issue.source.position ?? issue.resolution.position,
+    issue, link: bookCloseIssueLink(issue, props.preview.book_year.year), position: issue.source.position ?? issue.resolution.position,
   })),
 })))
 const balanceSheet = computed(() => props.preview.worksheet.balance_sheet)
@@ -66,7 +66,7 @@ function sourceLabel(source: BookCloseIssue['source']) {
         :class="`close-${severity}-card`" :aria-labelledby="`close-${severity}-heading`"
       >
         <div class="issue-heading">
-          <h2 :id="`close-${severity}-heading`">{{ t(`bookYear.issueGroup.${severity}`) }}</h2>
+          <h2 :id="`close-${severity}-heading`" tabindex="-1">{{ t(`bookYear.issueGroup.${severity}`) }}</h2>
           <NTag v-if="issues.length" size="small" :type="severity === 'blocker' ? 'warning' : 'info'">{{ issues.length }}</NTag>
         </div>
         <p v-if="!issues.length">{{ t(`bookYear.noIssues.${severity}`) }}</p>

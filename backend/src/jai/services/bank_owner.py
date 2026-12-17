@@ -54,6 +54,7 @@ from jai.services.bank_owner_history import (
     owner_direction,
     posted_entry,
 )
+from jai.services.bank_review_history import resolve_classified_deferral
 from jai.services.money import quantize_to_minor_unit
 
 _OWNER_CLASSIFICATIONS = {"OWNER_CONTRIBUTION", "OWNER_DRAWING"}
@@ -125,7 +126,7 @@ class _DecisionWrite:
         self.session.add(row)
         return row
 
-    def record_classification(
+    async def record_classification(
         self,
         facts: EntryFacts,
         version: int,
@@ -153,6 +154,11 @@ class _DecisionWrite:
             actor_id=self.actor_id,
             changed_at=self.changed_at,
         ))
+
+        if classification != "UNCLASSIFIED":
+            await resolve_classified_deferral(
+                self.session, self.company_id, self.actor_id, facts, version + 1, reason,
+            )
 
     async def finish_classification(self, entry_id: UUID) -> BankEntryClassificationRead:
         await self.session.flush()
@@ -401,11 +407,11 @@ async def _change_transfer(
     await book_guard.guard_years(
         session, *(facts[row.id].effective_years() | facts[counterpart.id].effective_years()),
     )
-    write.record_classification(
+    await write.record_classification(
         facts[row.id], current.version, body.classification, body.reason,
         counterpart_id=counterpart_id if starting else None,
     )
-    write.record_classification(
+    await write.record_classification(
         facts[counterpart.id], other.version, body.classification, body.reason,
         counterpart_id=row.id if starting else None,
     )
@@ -451,7 +457,7 @@ async def classify(
                 raise _conflict("BANK_MANUAL_CANDIDATES_CONFLICT", current.version)
         if body.classification == "PRIVATE_REIMBURSEMENT" and row.amount >= 0:
             raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
-        write.record_classification(facts, current.version, body.classification, body.reason)
+        await write.record_classification(facts, current.version, body.classification, body.reason)
     return await write.finish_classification(entry_id)
 
 
@@ -494,7 +500,7 @@ async def link_manual(
         manual.movement_id, manual.version, manual, "LINK", body.reason,
         entry_id=entry_id, effect=effect,
     )
-    write.record_classification(
+    await write.record_classification(
         facts, current.version, owner_classification(direction), body.reason,
         action="LINK_MANUAL", manual_id=manual.movement_id,
     )
@@ -516,7 +522,7 @@ async def unlink_manual(
     facts = (await entry_facts(session, [row]))[entry_id]
     await book_guard.guard_years(session, manual.movement_date.year, *facts.effective_years())
     write.record_movement(manual.movement_id, manual.version, manual, "UNLINK", body.reason)
-    write.record_classification(
+    await write.record_classification(
         facts, current.version, "UNCLASSIFIED", body.reason, action="UNLINK_MANUAL",
     )
     return await write.finish_classification(entry_id)

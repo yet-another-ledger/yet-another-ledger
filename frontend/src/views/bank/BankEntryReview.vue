@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NSelect, NSpin, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NForm, NFormItem, NInput, NSelect, NSpin, NTag } from 'naive-ui'
 import {
   classifyBankEntry,
   linkBankOwnerHistory,
@@ -14,12 +14,14 @@ import {
   type BankOwnerMovement,
   type BankReviewDetail,
   type BankReviewEvidenceMatch,
+  type BankReviewHistory,
 } from '../../api/bank'
 import BankBusinessLinks from './BankBusinessLinks.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
 import BankPostingObservation from './BankPostingObservation.vue'
 import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
+import BankReviewQueue from './BankReviewQueue.vue'
 import { useBankObservationPresentation } from './bankImportPresentation'
 import { useBankDecisionDetail } from './useBankDecisionDetail'
 
@@ -37,10 +39,15 @@ type Draft =
 const props = defineProps<{
   entryId: string
   refreshVersion: number
+  year?: number
+  advancing?: boolean
   sourceName: (id: string) => string
   evidenceMatches?: BankReviewEvidenceMatch[]
 }>()
-const emit = defineEmits<{ close: []; changed: []; guard: [blocked: boolean] }>()
+const emit = defineEmits<{
+  close: []; changed: []; guard: [blocked: boolean]
+  next: [bookingDate: BankEntryClassification['entry']['booking_date']]; related: [id: string]
+}>()
 const { t } = useI18n()
 const { evidenceLocation, showValue } = useBankObservationPresentation()
 const draft = ref<Draft | null>(null)
@@ -49,6 +56,8 @@ const heading = ref<HTMLElement | null>(null)
 const businessLinksOpen = ref(false)
 const businessLinksSaving = ref(false)
 const businessLinksDirty = ref(false)
+const queueDirty = ref(false)
+let advanceAfterSave = false
 const dates = ['booking_date', 'value_date', 'transaction_date'] as const
 const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
 const classifications = [
@@ -64,47 +73,107 @@ const submitLabels = {
 
 const decision = useBankDecisionDetail<BankEntryClassification>(
   () => readBankEntryClassification(props.entryId),
-  () => emit('changed'),
+  () => { if (!advanceAfterSave) emit('changed') },
   (previous, next) => {
     const input = draft.value
     return !!input && (previous.current.version !== next.current.version ||
       draftTargetVersion(input, previous) !== draftTargetVersion(input, next))
   },
+  (next, conflictRead) => {
+    const annual = evidence.value
+    if (annual ? next.current.version > annual.classification_version : conflictRead) refreshAfterReviewChange()
+    else if (conflictRead) emit('changed')
+  },
+  () => evidence.value?.classification_version ?? 0,
 )
 const { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview, canReviewLatest } = decision
 const evidence = ref<BankReviewDetail | null>(null)
 const evidenceLoading = ref(false)
 const evidenceFailed = ref(false)
 const evidenceRetry = ref(0)
+let observedLinkVersion = 0
+let observedReviewVersion = 0
 const observations = computed(() => evidence.value?.observations ?? detail.value?.observations.map(item => ({
   ...item, fields: [], dates: [],
 })) ?? [])
-const evidenceReasons = computed(() => evidence.value?.reasons.filter(reason =>
-  reason === 'bank_evidence_batch' || reason === 'bank_evidence_conflict',
-) ?? [])
-watch([() => props.entryId, () => props.refreshVersion, evidenceRetry], async ([entryId], _, onCleanup) => {
-  let active = true
-  onCleanup(() => { active = false })
-  if (evidence.value?.id !== entryId) evidence.value = null
-  evidenceLoading.value = true
-  evidenceFailed.value = false
-  try {
-    const result = await readBankReviewDetail(entryId)
-    if (active) evidence.value = result
-  } catch {
-    if (active) evidenceFailed.value = true
-  } finally {
-    if (active) evidenceLoading.value = false
-  }
-}, { immediate: true })
+watch([() => props.entryId, () => props.refreshVersion, () => props.year, evidenceRetry],
+  async ([entryId, , year], _, onCleanup) => {
+    let active = true
+    onCleanup(() => { active = false })
+    if (evidence.value?.id !== entryId) evidence.value = null
+    evidenceLoading.value = true
+    evidenceFailed.value = false
+    try {
+      const result = await readBankReviewDetail(entryId, year)
+      if (!active) return
+      const previous = evidence.value
+      const classificationVersion = Math.max(previous?.classification_version ?? 0, detail.value?.current.version ?? 0)
+      const linkVersion = Math.max(previous?.link_version ?? 0, observedLinkVersion)
+      const reviewVersion = Math.max(previous?.review_version ?? 0, observedReviewVersion)
+      if (result.classification_version < classificationVersion || result.link_version < linkVersion ||
+        (result.review_version ?? 0) < reviewVersion) {
+        evidenceFailed.value = true
+        return
+      }
+      evidence.value = result
+      if (detail.value && result.classification_version > detail.value.current.version) decision.refresh()
+      // Classification already refreshes the list when it clears exactly one deferral.
+      const currentReview = result.review?.current
+      const previousReviewVersion = previous?.review_version ?? 0
+      const clearedDeferral = currentReview?.action === 'classified' &&
+        currentReview.version === previousReviewVersion + 1 &&
+        currentReview.classification_version === result.classification_version &&
+        previous?.classification_version !== result.classification_version &&
+        detail.value?.current.version === result.classification_version
+      if (previous && (result.classification_version > classificationVersion ||
+        result.link_version > linkVersion ||
+        (!clearedDeferral && (result.review_version ?? 0) > previousReviewVersion))) {
+        emit('changed')
+      }
+    } catch {
+      if (active) evidenceFailed.value = true
+    } finally {
+      if (active) evidenceLoading.value = false
+    }
+  }, { immediate: true })
 
 function matchedFields(observation: BankEntryClassification['observations'][number]) {
   return props.evidenceMatches?.find(match => match.import_id === observation.reviewed.import_id &&
     match.candidate_id === observation.reviewed.candidate_id)?.fields
 }
-const closeBlocked = computed(() => saving.value || !!draft.value || businessLinksSaving.value || businessLinksDirty.value)
-watch(closeBlocked, blocked => emit('guard', blocked))
-const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value)
+const hasDraftOrWrite = computed(() => saving.value || !!draft.value || businessLinksSaving.value ||
+  businessLinksDirty.value || queueDirty.value)
+const closeBlocked = computed(() => hasDraftOrWrite.value || props.advancing)
+watch(hasDraftOrWrite, blocked => emit('guard', blocked), { flush: 'sync' })
+const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value &&
+  !queueDirty.value && !businessLinksDirty.value && !businessLinksSaving.value && !props.advancing)
+
+function refreshAfterReviewChange() {
+  evidenceRetry.value++
+  emit('changed')
+}
+
+function refreshBusinessLinks(version: number) {
+  if (version <= Math.max(evidence.value?.link_version ?? 0, observedLinkVersion)) return
+  observedLinkVersion = version
+  refreshAfterReviewChange()
+}
+
+function refreshReviewEvidence(version?: number) {
+  observedReviewVersion = Math.max(observedReviewVersion, version ?? 0)
+  evidenceRetry.value++
+}
+
+function reviewSaved(review: BankReviewHistory) {
+  if (evidence.value) {
+    evidence.value = {
+      ...evidence.value, review, review_version: review.current?.version,
+      deferred: review.current?.deferred, document_follow_up: review.current?.document_follow_up,
+    }
+  }
+  observedReviewVersion = Math.max(observedReviewVersion, review.current?.version ?? 0)
+  refreshAfterReviewChange()
+}
 const hasPossibleDuplicate = computed(() => {
   const input = draft.value
   return input?.kind === 'classify' && !!input.classification && isOwnerClassification(input.classification) &&
@@ -249,11 +318,12 @@ function acceptLatest() {
   decision.acceptLatest()
 }
 
-async function save() {
+async function save(advance = false) {
   const input = draft.value
   const current = detail.value
   if (!input || !current || !canSave.value) return
   const expected = { expected_version: current.current.version, reason: input.reason }
+  advanceAfterSave = advance
   const saved = await decision.save(async () => {
     switch (input.kind) {
       case 'classify': {
@@ -287,8 +357,11 @@ async function save() {
         })
     }
   })
+  advanceAfterSave = false
   if (!saved) return
   draft.value = null
+  evidenceRetry.value++
+  if (advance) emit('next', current.entry.booking_date)
   notice.value = true
   void nextTick(() => heading.value?.focus())
 }
@@ -330,6 +403,10 @@ onMounted(() => {
 
       <template v-if="detail">
         <dl class="bank-decision-facts">
+          <div>
+            <dt>{{ t('bankReview.entryIdentifier') }}</dt>
+            <dd>{{ detail.entry.id }}</dd>
+          </div>
           <div>
             <dt>{{ t('bankLedger.account') }}</dt>
             <dd>{{ sourceName(detail.entry.source_id) }}</dd>
@@ -401,7 +478,7 @@ onMounted(() => {
             </n-button>
           </template>
         </div>
-        <form v-else class="bank-decision-stack bank-decision-form" @submit.prevent="save">
+        <n-form v-else class="bank-decision-stack bank-decision-form" @submit.prevent="save()">
           <p v-if="draftTargetChanged" role="status">{{ t('bankDecision.targetChanged') }}</p>
           <template v-if="draft.kind === 'classify'">
             <n-form-item :label="t('bankDecision.classificationLabel')"
@@ -465,25 +542,29 @@ onMounted(() => {
           </n-form-item>
           <div class="bank-decision-actions">
             <n-button :disabled="busy" @click="cancelDraft">{{ t('common.cancel') }}</n-button>
-            <n-button attr-type="submit" type="primary" :loading="saving" :disabled="!canSave">
-              {{ t(submitLabels[draft.kind]) }}
-            </n-button>
+            <n-button attr-type="submit" :type="draft.kind === 'classify' ? 'default' : 'primary'"
+              :loading="saving" :disabled="!canSave">{{ t(submitLabels[draft.kind]) }}</n-button>
+            <n-button v-if="draft.kind === 'classify'" type="primary" :loading="saving"
+              :disabled="!canSave" @click="save(true)">{{ t('bankReview.confirmNext') }}</n-button>
           </div>
-        </form>
+        </n-form>
 
         <BankBusinessLinks
-          v-if="businessLinksOpen" :entry-id="entryId" @saving="businessLinksSaving = $event"
-          @dirty="businessLinksDirty = $event" @changed="$emit('changed')"
+          v-if="businessLinksOpen" :entry-id="entryId" :advancing="advancing" :version="evidence?.link_version"
+          @saving="businessLinksSaving = $event" @dirty="businessLinksDirty = $event" @changed="refreshBusinessLinks"
         />
         <div v-else class="bank-decision-actions">
-          <n-button @click="businessLinksOpen = true">{{ t('bankBusinessLinks.open') }}</n-button>
+          <n-button :disabled="closeBlocked" @click="businessLinksOpen = true">{{ t('bankBusinessLinks.open') }}</n-button>
         </div>
+
+        <BankReviewQueue v-if="evidence" :entry="evidence" :entry-label="entryLabel"
+          :blocked="!!draft || busy || loadFailed || businessLinksDirty || businessLinksSaving || advancing === true"
+          :loading="evidenceLoading" :load-failed="evidenceFailed"
+          @guard="queueDirty = $event" @related="$emit('related', $event)"
+          @saved="reviewSaved" @refresh="refreshReviewEvidence" />
 
         <section class="bank-decision-stack" aria-labelledby="bank-entry-observations">
           <h4 id="bank-entry-observations">{{ t('bankDecision.bankEvidence') }}</h4>
-          <n-alert v-for="reason in evidenceReasons" :key="reason" type="warning">
-            {{ t(`bankWorklist.reasons.${reason}`) }}
-          </n-alert>
           <n-spin v-if="evidenceLoading" size="small" role="status" :aria-label="t('bankWorklist.evidence.loading')" />
           <n-alert v-if="evidenceFailed" type="error">
             {{ t('bankWorklist.evidence.loadFailed') }}

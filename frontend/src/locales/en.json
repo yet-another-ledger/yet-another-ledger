@@ -730,6 +730,40 @@
       "BANK_IMPORT_NOT_EDITABLE": "The import is read-only. The server reported version {version} ({status})."
     }
   },
+  "bankReview": {
+    "title": "Review status",
+    "history": "Review history",
+    "reviewDate": "Review date (optional)",
+    "reviewOn": "Review on {date}",
+    "closeImpact": "Deferred entries still count toward outstanding year-end checks.",
+    "documentImpact": "Verify the purchase correction and any VAT effect separately.",
+    "reversalReason": "Reversal reason: {reason}",
+    "automaticCandidates": "Automatic candidates",
+    "documentEntries": "Document follow-up entries",
+    "entryIdentifier": "Bank entry ID",
+    "entryId": "Bank entry ID: {id}",
+    "reference": "Reference: {value}",
+    "originalDebit": "Original debit",
+    "saved": "Review updated",
+    "confirmNext": "Confirm and next",
+    "returnToClose": "Return to pre-close checks",
+    "nextLoadFailed": "The decision was saved. The next entry could not load.",
+    "action": {
+      "defer": "Defer",
+      "resume": "Resume review",
+      "record_reversal": "Record bank reversal",
+      "require_document": "Flag document follow-up",
+      "resolve_document": "Resolve document follow-up"
+    },
+    "past": {
+      "defer": "Deferred",
+      "resume": "Review resumed",
+      "record_reversal": "Recorded bank reversal",
+      "require_document": "Flagged document follow-up",
+      "resolve_document": "Resolved document follow-up",
+      "classified": "Deferral resolved by classification"
+    }
+  },
   "bankWorklist": {
     "apply": "Apply filters",
     "viewOptions": "Entry views",
@@ -770,6 +804,15 @@
     "closeSeverity": "Close impact",
     "severity": {"blocker": "Blocks close", "notice": "Notice"},
     "reasons": {
+      "duplicate_charge": "Repeated equal amounts for the same party",
+      "opposing_supplier_movement": "Same-party movement in the opposite direction",
+      "possible_own_transfer": "Possible transfer between own accounts",
+      "possible_counter_entry": "Possible counter-entry",
+      "manual_owner_candidate": "Possible match with manual owner movement",
+      "tax_indicator": "Possible tax movement",
+      "private_indicator": "Possible private movement",
+      "reversal_indicator": "Bank evidence mentions a reversal",
+      "document_follow_up": "Document follow-up required",
       "bank_evidence_batch": "Batch or separately reported transaction details require review",
       "bank_evidence_conflict": "Bank observations disagree",
       "booking_date_unknown": "Booking date unknown",
@@ -1069,6 +1112,8 @@
     "detailsChanged": "The saved details changed while you were editing.",
     "reviewLatestHint": "Compare the latest details and the preserved draft before trying again.",
     "conflict": {
+      "BANK_REVIEW_ACTION_CONFLICT": "This action conflicts with the latest review or bank evidence.",
+      "BANK_REVIEW_STALE": "This review changed while you were editing.",
       "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT": "The saved bank classification changed.",
       "BANK_OWNER_MOVEMENT_VERSION_CONFLICT": "The saved owner movement changed.",
       "BANK_OWNER_MOVEMENT_INACTIVE": "The owner movement has been voided.",

@@ -1,16 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
-import { NConfigProvider, NDatePicker, darkTheme, enUS, dateEnUS } from 'naive-ui'
+import { NConfigProvider, NDatePicker, NSelect, darkTheme, enUS, dateEnUS } from 'naive-ui'
 import { createPinia } from 'pinia'
 import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
 import type {
-  BankEntry, BankEntryClassification, BankReviewDetail, BankReviewEvidenceField, BankReviewSearch, BankSource,
+  BankEntry, BankEntryClassification, BankReviewCommand, BankReviewDetail, BankReviewEvidenceField,
+  BankReviewHistory, BankReviewSearch, BankSource,
 } from '../../src/api/bank'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import BankEntryReview from '../../src/views/bank/BankEntryReview.vue'
+import { difference, removed, suggestions } from '../fixtures/bankBusinessLinks'
 import { worklistSnapshot } from '../fixtures/bankWorklist'
 
 const source: BankSource = {
@@ -49,26 +51,30 @@ function detail(entry: BankEntry): BankEntryClassification {
 async function setup(
   readEvidence?: (id: string) => Promise<Response>,
   classification = detail(winter),
+  mutate?: (input: string, init?: RequestInit) => Promise<Response>,
+  year?: number,
 ) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    if (mutate && init?.method === 'PUT') return mutate(input, init)
     if (input === '/api/v1/bank/entries?include_entries=false') return json({ sources: [source], entries: [], balances: [] })
     if (input.startsWith(`${reviewPath}/`) && input !== `${reviewPath}/search`) {
-      const id = input.split('/').at(-1)
+      const id = input.split('?')[0]?.split('/').at(-1)
       if (id && readEvidence) return readEvidence(id)
       const entry = [winter, summer].find(item => item.id === id)
       return entry ? json({ ...worklistSnapshot([entry]).items[0], observations: [] })
         : new Response(null, { status: 404 })
     }
     if (input.startsWith(reviewPath)) return reviewMock(input, init)
-    if (input === `/api/v1/bank/entries/${winter.id}/classification`) {
+    if (input.endsWith('/classification')) {
       detailMock()
-      return json(classification)
+      if (input.includes(winter.id)) return json(classification)
+      if (input.includes(summer.id)) return json(detail(summer))
     }
     throw new Error(`Unexpected request ${input}`)
   })
   view = mount({
-    render: () => h(NConfigProvider, { theme: darkTheme, locale: enUS, dateLocale: dateEnUS }, () => h(BankLedger)),
+    render: () => h(NConfigProvider, { theme: darkTheme, locale: enUS, dateLocale: dateEnUS }, () => h(BankLedger, { year })),
   }, {
     attachTo: document.body,
     global: { plugins: [createPinia(), i18n], stubs: { RouterLink: RouterLinkStub, transition: false } },
@@ -535,5 +541,725 @@ describe('bank worklist controls', () => {
     expect(JSON.parse(String(reviewMock.mock.lastCall?.[1]?.body)) as BankReviewSearch)
       .toMatchObject({ booking_from: date, booking_to: date })
     expect(dateInputs.map(input => input.element.value)).toEqual([date, date])
+  })
+})
+
+describe('review queue inside the real Naive UI drawer', () => {
+  function drawer() {
+    return document.querySelector<HTMLElement>('[role="dialog"]')!
+  }
+
+  function button(label: string, scope: ParentNode = drawer()) {
+    return [...scope.querySelectorAll<HTMLButtonElement>('button')]
+      .find(node => node.textContent?.trim() === label)!
+  }
+
+  function reason(text: string) {
+    const field = drawer().querySelector<HTMLTextAreaElement>('#bank-queue-reason')!
+    field.value = text
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    return field
+  }
+
+  it.each([false, true])('synchronizes annual evidence on a classification conflict (advance=%s)', async advance => {
+    const annualPath = `${reviewPath}/${winter.id}?year=2026`
+    const classificationPath = `/api/v1/bank/entries/${winter.id}/classification`
+    const initial = detail(winter)
+    if (advance) initial.current = { ...initial.current, classification: 'BUSINESS_PAYMENT', version: 1 }
+    const latest = {
+      ...initial, current: { ...initial.current, version: initial.current.version + 1,
+        classification: advance ? 'UNCLASSIFIED' : 'BUSINESS_PAYMENT' },
+    } satisfies BankEntryClassification
+    const snapshot = worklistSnapshot([winter, summer])
+    const deferredState = {
+      version: 1, previous_version: null, classification_version: 0, action: 'defer', deferred: true,
+      actor_id: winter.id, changed_at: '2026-01-19T14:00:00Z', review_date: null,
+      reason: 'Waiting for evidence', document_follow_up: false, reversal_entry_id: null,
+      reversal_explanation: null, document_related_entry_ids: [],
+    } satisfies NonNullable<BankReviewHistory['current']>
+    const row = (classified: boolean, version: number, reviewed: boolean): BankReviewDetail => ({
+      ...snapshot.items[0]!, classification: classified ? 'BUSINESS_PAYMENT' : 'UNCLASSIFIED',
+      classification_version: version, close_severity: classified ? 'notice' : 'blocker',
+      reasons: classified ? ['optional_business_link_missing'] : ['classification_unresolved'],
+      review: { current: reviewed ? deferredState : null, history: reviewed ? [deferredState] : [] },
+      review_version: reviewed ? 1 : 0, review_actions: reviewed ? ['resume'] : ['defer'], observations: [],
+    })
+    const before = row(advance, initial.current.version, !advance)
+    const after = row(!advance, latest.current.version, false)
+    if (!advance) {
+      const current = { ...deferredState, version: 2, previous_version: 1, action: 'classified' as const,
+        classification_version: 1, deferred: false }
+      after.review = { current, history: [deferredState, current] }
+      after.review_version = 2
+    }
+    const annual = vi.fn()
+      .mockResolvedValueOnce(json(before))
+      .mockResolvedValueOnce(json(before))
+      .mockResolvedValueOnce(json(after))
+    const classify = vi.fn()
+      .mockResolvedValueOnce(json(initial))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json(latest))
+    const write = vi.fn(async () => json({ detail: {
+      code: 'BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT', current_version: latest.current.version,
+      current_classification: latest.current.classification, entry_id: winter.id,
+    } }, 409))
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const { wrapper } = await setup(undefined, initial, undefined, 2026)
+    const fetchWorklist = globalThis.fetch
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (input === annualPath) return annual()
+      if (input === classificationPath) return init?.method === 'PUT' ? write() : classify()
+      return fetchWorklist(input, init)
+    })
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const queue = drawer().querySelector('[aria-labelledby="bank-queue-heading"]')!
+    expect(queue.textContent).toContain(en.bankWorklist.severity[before.close_severity!])
+    button(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const select = wrapper.findAllComponents(NSelect)
+      .find(node => (node.props('inputProps') as { id?: string } | undefined)?.id === 'bank-entry-classification')!
+    select.vm.$emit('update:value', 'PRIVATE_REIMBURSEMENT')
+    const field = drawer().querySelector<HTMLTextAreaElement>('#bank-entry-reason')!
+    field.value = 'Synthetic accounting decision'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    const submit = button(advance ? en.bankReview.confirmNext : en.bankDecision.saveClassification)
+    submit.click()
+    await flushPromises()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(annual).toHaveBeenCalledTimes(1)
+    button(en.common.retry).click()
+    await flushPromises()
+    expect(annual).toHaveBeenCalledTimes(2)
+    expect(reviewMock).toHaveBeenCalledTimes(2)
+    expect(queue.textContent).not.toContain(en.bankWorklist.severity[after.close_severity!])
+    button(en.bankWorklist.evidence.retry).click()
+    await flushPromises()
+    expect(annual).toHaveBeenCalledTimes(3)
+    expect(queue.textContent).toContain(en.bankWorklist.severity[after.close_severity!])
+    expect(queue.textContent).not.toContain(en.bankWorklist.severity[before.close_severity!])
+    expect(button(en.bankReview.action.resume, queue)).toBeUndefined()
+    expect(field.value).toBe('Synthetic accounting decision')
+    expect(select.props('value')).toBe('PRIVATE_REIMBURSEMENT')
+    expect(submit.disabled).toBe(true)
+    expect(wrapper.getComponent(BankEntryReview).props('entryId')).toBe(winter.id)
+    button(en.bankDecision.useLatest).click()
+    await flushPromises()
+    expect(submit.disabled).toBe(false)
+  })
+
+  it('synchronizes link conflicts and newer search results while preserving the link draft', async () => {
+    const annualPath = `${reviewPath}/${winter.id}?year=2026`
+    const linksPath = `/api/v1/bank/entries/${winter.id}/links`
+    const classification = detail(winter)
+    classification.current = { ...classification.current, classification: 'BUSINESS_PAYMENT', version: 1 }
+    const snapshot = worklistSnapshot([winter, summer])
+    const unlinked = {
+      ...snapshot.items[0]!, classification: 'BUSINESS_PAYMENT', classification_version: 1,
+      reasons: ['optional_business_link_missing'], close_severity: 'notice', observations: [],
+    } satisfies BankReviewDetail
+    const annual = vi.fn()
+      .mockResolvedValueOnce(json(unlinked))
+      .mockResolvedValueOnce(json({ ...unlinked, link_version: 1, link_status: 'linked', reasons: [], close_severity: null }))
+      .mockResolvedValueOnce(json({ ...unlinked, link_version: 2 }))
+    const links = vi.fn()
+      .mockResolvedValueOnce(json(suggestions))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json(difference))
+      .mockResolvedValueOnce(json(removed))
+    const write = vi.fn(async () => json({ detail: {
+      code: 'BANK_BUSINESS_LINK_VERSION_CONFLICT', current_version: 1,
+    } }, 409))
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const { wrapper } = await setup(undefined, classification, undefined, 2026)
+    const fetchWorklist = globalThis.fetch
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (input === annualPath) return annual()
+      if (input === linksPath) return init?.method === 'POST' ? write() : links()
+      if (input === `${linksPath}/search`) return Promise.resolve(json(removed))
+      return fetchWorklist(input, init)
+    })
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const queue = drawer().querySelector('[aria-labelledby="bank-queue-heading"]')!
+    const missing = en.bankWorklist.reasons.optional_business_link_missing
+    expect(queue.textContent).toContain(missing)
+    button(en.bankBusinessLinks.open).click()
+    await flushPromises()
+    const panel = drawer().querySelector('[aria-labelledby="bank-business-links-heading"]')!
+    panel.querySelectorAll<HTMLElement>('[role="checkbox"]')[1]!.click()
+    await flushPromises()
+    const fill = (selector: string, text: string) => {
+      const field = panel.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!
+      field.value = text
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      return field
+    }
+    const reasonField = fill('#bank-business-reason', 'Synthetic link decision')
+    const allocation = fill('[id^="bank-business-allocation-"]', '17.25')
+    await flushPromises()
+    button(en.bankBusinessLinks.confirm, panel).click()
+    await flushPromises()
+    expect(queue.textContent).not.toContain(missing)
+    expect(button(en.bankBusinessLinks.useLatest, panel)).toBeUndefined()
+    button(en.common.retry, panel).click()
+    await flushPromises()
+    button(en.bankBusinessLinks.useLatest, panel).click()
+    await flushPromises()
+    const search = fill('#bank-business-search', 'INV-2026-041')
+    await flushPromises()
+    button(en.bankBusinessLinks.search, panel).click()
+    await flushPromises()
+    expect(queue.textContent).toContain(missing)
+    expect(queue.querySelector('.n-tag')?.textContent?.trim()).toBe(en.bankWorklist.severity.notice)
+    expect(search.value).toBe('INV-2026-041')
+    expect(reasonField.value).toBe('Synthetic link decision')
+    expect(allocation.value).toBe('17.25')
+    expect(button(en.bankBusinessLinks.confirm, panel).disabled).toBe(true)
+    expect(button(en.bankDecision.closeEntry).disabled).toBe(true)
+    button(en.bankBusinessLinks.useLatest, panel).click()
+    await flushPromises()
+    expect(button(en.bankBusinessLinks.confirm, panel).disabled).toBe(false)
+    expect(annual).toHaveBeenCalledTimes(3)
+    expect(reviewMock).toHaveBeenCalledTimes(3)
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the annual retry after a queue conflict to refresh classification and an open link panel', async () => {
+    const snapshot = worklistSnapshot([winter])
+    const before = {
+      ...snapshot.items[0]!, close_severity: 'blocker', review_actions: ['defer'], observations: [],
+    } satisfies BankReviewDetail
+    const initial = detail(winter)
+    const updated = {
+      ...initial, current: { ...initial.current, classification: 'BUSINESS_PAYMENT', version: 1 },
+    } satisfies BankEntryClassification
+    const revision = {
+      version: 2, previous_version: 1, classification_version: 1, action: 'classified', deferred: false,
+      actor_id: winter.id, changed_at: '2026-01-19T14:00:00Z', review_date: null,
+      reason: 'Reviewed separately', document_follow_up: false, reversal_entry_id: null,
+      reversal_explanation: null, document_related_entry_ids: [],
+    } satisfies NonNullable<BankReviewHistory['current']>
+    const annual = vi.fn()
+      .mockResolvedValueOnce(json(before))
+      .mockResolvedValueOnce(json(before))
+      .mockResolvedValueOnce(json({
+        ...before, classification: 'BUSINESS_PAYMENT', classification_version: 1,
+        review_version: 2, review: { current: revision, history: [revision] },
+        link_status: 'linked', link_version: 1, close_severity: null,
+      } satisfies BankReviewDetail))
+    const classification = vi.fn().mockResolvedValueOnce(json(initial)).mockResolvedValueOnce(json(updated))
+    const links = vi.fn().mockResolvedValueOnce(json(suggestions)).mockResolvedValueOnce(json(difference))
+    const write = vi.fn(async () => json({ detail: {
+      code: 'BANK_REVIEW_STALE', current_version: 2, entry_id: winter.id,
+    } }, 409))
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const { wrapper } = await setup(undefined, initial, undefined, 2026)
+    const fetchWorklist = globalThis.fetch
+    const entryPath = `/api/v1/bank/entries/${winter.id}`
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (input === `${reviewPath}/${winter.id}?year=2026`) return annual()
+      if (input === `${entryPath}/classification`) return classification()
+      if (input === `${entryPath}/links`) return links()
+      if (input === `${entryPath}/review`) return write()
+      return fetchWorklist(input, init)
+    })
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    button(en.bankBusinessLinks.open).click()
+    await flushPromises()
+    const queue = drawer().querySelector('[aria-labelledby="bank-queue-heading"]')!
+    const panel = drawer().querySelector('[aria-labelledby="bank-business-links-heading"]')!
+    button(en.bankReview.action.defer, queue).click()
+    await flushPromises()
+    const field = reason('Keep my synthetic queue reason')
+    await flushPromises()
+    button(en.bankReview.action.defer, queue).click()
+    await flushPromises()
+    expect(button(en.bankDecision.useLatest, queue)).toBeUndefined()
+    expect(button(en.bankReview.action.defer, queue).disabled).toBe(true)
+    button(en.common.retry, queue).click()
+    await flushPromises()
+    expect(queue.querySelector('.n-tag')).toBeNull()
+    expect(panel.textContent).toContain(en.bankBusinessLinks.confirmed)
+    expect(drawer().textContent).toContain(en.bankDecision.classification.BUSINESS_PAYMENT)
+    expect(field.value).toBe('Keep my synthetic queue reason')
+    expect(button(en.bankReview.action.defer, queue).disabled).toBe(true)
+    button(en.bankDecision.useLatest, queue).click()
+    await flushPromises()
+    expect(button(en.bankReview.action.defer, queue).disabled).toBe(false)
+    expect(annual).toHaveBeenCalledTimes(3)
+    expect(classification).toHaveBeenCalledTimes(2)
+    expect(links).toHaveBeenCalledTimes(2)
+    expect(reviewMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates annual close notices after confirming and removing business links, ignoring a late detail read', async () => {
+    const annualPath = `${reviewPath}/${winter.id}?year=2026`
+    const linksPath = `/api/v1/bank/entries/${winter.id}/links`
+    const classification = detail(winter)
+    classification.current = { ...classification.current, classification: 'BUSINESS_PAYMENT', version: 1 }
+    const snapshot = worklistSnapshot([winter])
+    const missing = 'optional_business_link_missing'
+    const unlinked = {
+      ...snapshot.items[0]!, classification: 'BUSINESS_PAYMENT', classification_version: 1,
+      reasons: [missing], close_severity: 'notice', observations: [],
+    } satisfies BankReviewDetail
+    const linked = {
+      ...unlinked, link_status: 'linked', link_version: 1, reasons: [], close_severity: null,
+    } satisfies BankReviewDetail
+    let activeLinks = { ...suggestions, entry_id: winter.id }
+    let finishOldRead!: (response: Response) => void
+    const reads = vi.fn()
+      .mockResolvedValueOnce(json(unlinked))
+      .mockResolvedValueOnce(json(linked))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOldRead = resolve }))
+      .mockResolvedValueOnce(json({ ...linked, link_version: 3 }))
+      .mockResolvedValueOnce(json({ ...unlinked, link_version: 4 }))
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const { wrapper } = await setup(undefined, classification, undefined, 2026)
+    const fetchWorklist = globalThis.fetch
+    const fetchLinksAndReview = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === annualPath) return reads()
+      if (input === linksPath && init?.method === 'POST') {
+        activeLinks = { ...difference, entry_id: winter.id, version: activeLinks.version + 1 }
+        return json(activeLinks)
+      }
+      if (input === `${linksPath}/remove` && init?.method === 'POST') {
+        activeLinks = { ...removed, entry_id: winter.id, version: activeLinks.version + 1 }
+        return json(activeLinks)
+      }
+      if (input === linksPath) return json(activeLinks)
+      return fetchWorklist(input, init)
+    })
+    vi.stubGlobal('fetch', fetchLinksAndReview)
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const queue = drawer().querySelector('[aria-labelledby="bank-queue-heading"]')!
+    const close = button(en.bankDecision.closeEntry)
+    const expectNotice = () => {
+      expect(queue.textContent).toContain(en.bankWorklist.reasons[missing])
+      expect(queue.querySelector('.n-tag')?.textContent?.trim()).toBe(en.bankWorklist.severity.notice)
+    }
+    expectNotice()
+    button(en.bankBusinessLinks.open).click()
+    await flushPromises()
+
+    async function submit(label: string, reasonId: string) {
+      const field = drawer().querySelector<HTMLTextAreaElement>(`#${reasonId}`)!
+      field.value = 'Verified synthetic settlement'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      expect(close.disabled).toBe(true)
+      expect(button(label).disabled).toBe(false)
+      button(label).click()
+      await flushPromises()
+      expect(close.disabled).toBe(false)
+    }
+
+    async function confirmLink() {
+      const candidates = drawer().querySelector('[aria-labelledby="bank-business-suggestions"]')!
+      candidates.querySelectorAll<HTMLElement>('[role="checkbox"]')[1]!.click()
+      await flushPromises()
+      await submit(en.bankBusinessLinks.confirm, 'bank-business-reason')
+    }
+
+    async function removeLink() {
+      button(en.bankBusinessLinks.remove).click()
+      await flushPromises()
+      await submit(en.bankBusinessLinks.confirmRemoval, 'bank-business-removal-reason')
+    }
+
+    const expectNoNotice = () => {
+      expect(queue.textContent).not.toContain(en.bankWorklist.reasons[missing])
+      expect(queue.querySelector('.n-tag')).toBeNull()
+    }
+    await confirmLink()
+    expect(reads).toHaveBeenCalledTimes(2)
+    expectNoNotice()
+    await removeLink()
+    expect(reads).toHaveBeenCalledTimes(3)
+    await confirmLink()
+    expect(reads).toHaveBeenCalledTimes(4)
+    finishOldRead(json({ ...unlinked, link_version: 2 }))
+    await flushPromises()
+    expectNoNotice()
+    await removeLink()
+    expect(reads).toHaveBeenCalledTimes(5)
+    expectNotice()
+    expect(wrapper.getComponent(BankEntryReview).props('entryId')).toBe(winter.id)
+    expect(reviewMock).toHaveBeenCalledTimes(5)
+  })
+
+  it.each(['2026-01-19', '2026-07-19'])('defers on local calendar day %s and keeps stale drafts', async date => {
+    let history: BankReviewHistory = { current: null, history: [] }
+    let complete!: (response: Response) => void
+    const reviewed = worklistSnapshot([winter, summer])
+    const [row] = reviewed.items
+    row!.close_severity = 'blocker'
+    const readEvidence = vi.fn(async () => json({
+      ...row!, review_version: history.current?.version ?? 0, review: history,
+      review_actions: history.current?.deferred ? ['resume'] : ['defer'], observations: [],
+    } satisfies BankReviewDetail))
+    const write = vi.fn((_url: string, _init?: RequestInit) =>
+      new Promise<Response>(resolve => { complete = resolve }))
+    reviewMock.mockImplementation(async url => {
+      const current = new URL(url, 'http://example.test')
+      const deferred = history.current?.deferred ? [winter] : []
+      const result = current.searchParams.get('view') === 'deferred'
+        ? worklistSnapshot(deferred) : reviewed
+      return json({ ...result, counts: { ...reviewed.counts, deferred: deferred.length } })
+    })
+    const { wrapper, i18n } = await setup(readEvidence, detail(winter), write)
+    const trigger = wrapper.get<HTMLButtonElement>(`#bank-review-${winter.id}`)
+    trigger.element.focus()
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(drawer().textContent).toContain('Blocks close')
+    button('Defer').click()
+    await flushPromises()
+    const field = reason('Synthetic unresolved payment')
+    expect(document.activeElement).toBe(field)
+    expect(button('Close bank entry review').disabled).toBe(true)
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(drawer().querySelector('#bank-queue-reason')).toBe(field)
+    const input = drawer().querySelector<HTMLInputElement>('[aria-label="Review date (optional)"] input')!
+    expect(input.closest('.n-date-picker')).toBeTruthy()
+    input.value = date
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('blur', { bubbles: true }))
+    await flushPromises()
+    const submit = button('Defer')
+    submit.click()
+    submit.click()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(write.mock.lastCall?.[1]?.body)) as BankReviewCommand).toEqual({
+      action: 'defer', expected_version: 0, reason: 'Synthetic unresolved payment', review_date: date,
+    })
+    const revision = {
+      version: 1, previous_version: null, action: 'defer', deferred: true, reason: 'Earlier observer',
+      review_date: null, actor_id: winter.id, changed_at: '2026-01-17T14:00:00Z',
+      classification_version: 0, document_follow_up: false, reversal_entry_id: null,
+      reversal_explanation: null, document_related_entry_ids: [],
+    } as const
+    history = { current: { ...revision, document_related_entry_ids: [] },
+      history: [{ ...revision, document_related_entry_ids: [] }] }
+    complete(json({ detail: { code: 'BANK_REVIEW_STALE', current_version: 1, entry_id: winter.id } }, 409))
+    await flushPromises()
+    expect(drawer().textContent).toContain('This review changed while you were editing.')
+    expect(field.value).toBe('Synthetic unresolved payment')
+    expect(button('Defer').disabled).toBe(true)
+    button(en.bankDecision.useLatest).click()
+    button('Cancel').click()
+    await flushPromises()
+    button('Resume review').click()
+    await flushPromises()
+    reason('Bank evidence received')
+    await flushPromises()
+    button('Resume review').click()
+    expect(JSON.parse(String(write.mock.lastCall?.[1]?.body))).toEqual({
+      action: 'resume', expected_version: 1, reason: 'Bank evidence received',
+    })
+    const restored = { ...history.current!, version: 2, previous_version: 1,
+      action: 'resume' as const, deferred: false, reason: 'Bank evidence received' }
+    history = { current: restored, history: [...history.history!, restored] }
+    complete(json(history))
+    await flushPromises()
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(drawer().textContent).toContain('已更新复核')
+    const close = button(zh.bankDecision.closeEntry)
+    close.click()
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger.element))
+    const deferredTab = wrapper.get('[data-name="deferred"]')
+    await deferredTab.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(deferredTab.text()).toContain('暂缓 (0)')
+  })
+
+  it('refreshes saved review evidence after an advance fails and protects a new draft and write on retry', async () => {
+    let finish!: (response: Response) => void
+    let finishReview!: (response: Response) => void
+    let classified = false
+    const currentEntry = { ...winter, booking_date: '2026-07-20' }
+    const saved = detail(currentEntry)
+    saved.current = { ...saved.current, classification: 'BUSINESS_PAYMENT', version: 1 }
+    const write = vi.fn((url: string, _init?: RequestInit) =>
+      new Promise<Response>(resolve => {
+        if (url.endsWith('/review')) finishReview = resolve
+        else finish = resolve
+      }))
+    const deferred = {
+      version: 1, previous_version: null, classification_version: 0, action: 'defer', deferred: true,
+      actor_id: winter.id, changed_at: '2026-01-19T14:00:00Z', review_date: null,
+      reason: 'Waiting for evidence', document_follow_up: false, reversal_entry_id: null,
+      reversal_explanation: null, document_related_entry_ids: [],
+    } as const
+    const resolved = {
+      ...deferred, version: 2, previous_version: 1, action: 'classified', classification_version: 1,
+      deferred: false, reason: 'Verified synthetic business receipt',
+    } as const
+    const readEvidence = vi.fn(async (id: string) => {
+      const current = classified ? resolved : deferred
+      return json({
+        ...worklistSnapshot([id === winter.id ? winter : summer]).items[0], observations: [],
+        ...(id === winter.id ? {
+          classification: classified ? 'BUSINESS_PAYMENT' : 'UNCLASSIFIED',
+          classification_version: current.classification_version,
+          review: { current, history: [current] }, review_version: current.version,
+          review_actions: classified ? ['defer'] : ['resume'],
+        } : {}),
+      })
+    })
+    reviewMock.mockImplementation(async () => json(worklistSnapshot([currentEntry, summer])))
+    const { wrapper } = await setup(readEvidence, detail(currentEntry), write)
+    await wrapper.get('[data-name="unclassified"]').trigger('click')
+    await flushPromises()
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    expect(button(en.bankReview.action.resume)).toBeTruthy()
+    button(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const select = wrapper.findAllComponents(NSelect)
+      .find(node => (node.props('inputProps') as { id?: string } | undefined)?.id === 'bank-entry-classification')!
+    select.vm.$emit('update:value', 'BUSINESS_PAYMENT')
+    const field = drawer().querySelector<HTMLTextAreaElement>('#bank-entry-reason')!
+    field.value = 'Verified synthetic business receipt'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    button(en.bankReview.confirmNext).click()
+    button(en.bankReview.confirmNext).click()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.lastCall?.[0]).toBe(`/api/v1/bank/entries/${winter.id}/classification`)
+    expect(JSON.parse(String(write.mock.lastCall?.[1]?.body))).toEqual({
+      expected_version: 0, classification: 'BUSINESS_PAYMENT', reason: field.value,
+    })
+    expect(drawer().textContent).not.toContain('Second page')
+    reviewMock.mockImplementation(async () => json({}, 503))
+    classified = true
+    finish(json(saved))
+    await flushPromises()
+    expect(button(en.bankReview.action.resume)).toBeUndefined()
+    expect(drawer().textContent).toContain(en.bankReview.nextLoadFailed)
+    expect(readEvidence.mock.calls.filter(([id]) => id === winter.id)).toHaveLength(2)
+    const retry = button(en.common.retry)
+    const loads = reviewMock.mock.calls.length
+    reviewMock.mockImplementation(async () => json(worklistSnapshot([summer])))
+    button(en.bankReview.action.defer).click()
+    await flushPromises()
+    const draft = reason('New evidence still needed')
+    await flushPromises()
+    expect(retry.disabled).toBe(true)
+    retry.click()
+    await flushPromises()
+    expect(reviewMock.mock.calls).toHaveLength(loads)
+    expect(draft.isConnected && draft.value).toBe('New evidence still needed')
+    button(en.bankReview.action.defer).click()
+    await flushPromises()
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(retry.disabled).toBe(true)
+    retry.click()
+    await flushPromises()
+    expect(reviewMock.mock.calls).toHaveLength(loads)
+    finishReview(json({}, 503))
+    await flushPromises()
+    expect(retry.disabled).toBe(true)
+    button(en.common.cancel).click()
+    await flushPromises()
+    expect(retry.disabled).toBe(false)
+    retry.click()
+    await flushPromises()
+    expect(drawer().textContent).toContain('Second page')
+    expect(document.activeElement?.id).toBe('bank-entry-review-heading')
+    expect(wrapper.get('[data-name="unclassified"]').attributes('aria-pressed')).toBe('true')
+    button(en.bankDecision.closeEntry).click()
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${summer.id}`))
+  })
+
+  it.each([4, 1])('advances past both transfer entries with %s rows per page', async pageSize => {
+    const transfer = { ...winter, booking_date: '2026-07-20' }
+    const counterpart = {
+      ...transfer, id: 'bc000000-0000-4000-8000-000000000008',
+      source_id: 'bc000000-0000-4000-8000-000000000009',
+      booking_date: '2026-07-21', amount: '-24.01', description: 'Synthetic transfer counterpart',
+    }
+    const later = { ...summer, id: counterpart.source_id, booking_date: '2026-07-18' }
+    const initial = detail(transfer)
+    initial.transfer_candidates = [{ entry: counterpart, version: 0 }]
+    let paired = false
+    let failEarlierPage = pageSize === 1
+    const write = vi.fn(async (_url: string, _init?: RequestInit) => {
+      paired = true
+      return json({
+        ...initial,
+        current: {
+          ...initial.current, classification: 'INTERNAL_TRANSFER', version: 1, counterpart_entry_id: counterpart.id,
+        },
+        transfer_candidates: [], transfer_counterpart: { entry: counterpart, version: 1 },
+      })
+    })
+    reviewMock.mockImplementation(async url => {
+      const request = new URL(url, 'http://example.test')
+      const page = Number(request.searchParams.get('page') ?? 1)
+      const rows = paired ? [summer, later] : [counterpart, transfer, summer, later]
+      if (paired && page === 1 && failEarlierPage) {
+        failEarlierPage = false
+        return json({}, 503)
+      }
+      const snapshot = worklistSnapshot(rows)
+      return json({ ...snapshot, page, page_size: pageSize,
+        items: snapshot.items.slice((page - 1) * pageSize, page * pageSize) })
+    })
+    const { wrapper } = await setup(undefined, initial, write)
+    await wrapper.get('[data-name="unclassified"]').trigger('click')
+    await flushPromises()
+    if (pageSize === 1) {
+      await wrapper.get('[aria-label="Next page"]').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+    }
+    await wrapper.get(`#bank-review-${transfer.id}`).trigger('click')
+    await flushPromises()
+    button(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const select = (id: string) => wrapper.findAllComponents(NSelect)
+      .find(node => (node.props('inputProps') as { id?: string } | undefined)?.id === id)!
+    select('bank-entry-classification').vm.$emit('update:value', 'INTERNAL_TRANSFER')
+    await flushPromises()
+    select('bank-entry-counterpart').vm.$emit('update:value', counterpart.id)
+    const field = drawer().querySelector<HTMLTextAreaElement>('#bank-entry-reason')!
+    field.value = 'Verified synthetic counterpart'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    button(en.bankReview.confirmNext).click()
+    await flushPromises()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.lastCall?.[0]).toBe(`/api/v1/bank/entries/${transfer.id}/classification`)
+    expect(JSON.parse(String(write.mock.lastCall?.[1]?.body))).toEqual({
+      classification: 'INTERNAL_TRANSFER', reason: field.value, expected_version: 0,
+      counterpart_entry_id: counterpart.id, expected_counterpart_version: 0,
+    })
+    if (pageSize === 1) {
+      expect(drawer().textContent).toContain(en.bankReview.nextLoadFailed)
+      button(en.common.retry).click()
+      await flushPromises()
+      expect(write).toHaveBeenCalledTimes(1)
+    }
+    expect(drawer().textContent).toContain(summer.description)
+    expect(document.activeElement?.id).toBe('bank-entry-review-heading')
+    button(en.bankDecision.closeEntry).click()
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${summer.id}`))
+  })
+
+  it('moves to a related entry using the same drawer and restores list focus', async () => {
+    const result = worklistSnapshot([winter, summer])
+    reviewMock.mockImplementation(async () => json(result))
+    const related = { ...summer, description: 'SYNTHETIC-LONG-REFERENCE-'.repeat(50) }
+    const readEvidence = async (id: string) => json({
+      ...result.items.find(item => item.id === id), observations: [],
+      ...(id === winter.id ? {
+        risk_groups: [{ reason: 'possible_counter_entry', related_entry_ids: [summer.id], signed_total: '0.00' }],
+        related_entries: [related], review_actions: ['defer'],
+      } : {}),
+    })
+    const { wrapper } = await setup(readEvidence)
+    const origin = wrapper.get<HTMLButtonElement>(`#bank-review-${winter.id}`)
+    await origin.trigger('click')
+    await flushPromises()
+    const label = drawer().querySelector<HTMLButtonElement>('.bank-related-action')!
+    expect(label.textContent).toContain(related.description)
+    expect(drawer().textContent).toContain('Net amount EUR 0.00')
+    label.click()
+    await flushPromises()
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(drawer().textContent).toContain('Second page')
+    expect(document.activeElement?.id).toBe('bank-entry-review-heading')
+    button('Close bank entry review').click()
+    await vi.waitFor(() => expect(document.activeElement).toBe(origin.element))
+  })
+
+  it('explains why a deferred closed-year review is read-only', async () => {
+    const snapshot = worklistSnapshot([winter])
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const readEvidence = async () => json({
+      ...snapshot.items[0]!, observations: [], review_actions: [],
+      review_closed_year: {
+        code: 'BOOK_YEAR_CLOSED', affected_years: [2026],
+        resolution: { kind: 'reopen_book_year', year: 2026 },
+      },
+    } satisfies BankReviewDetail)
+    const { wrapper } = await setup(readEvidence)
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const alert = drawer().querySelector('[data-book-year-conflict="BOOK_YEAR_CLOSED"]')
+    expect(alert?.textContent).toContain('2026')
+    expect(button(en.bankReview.action.resume)).toBeUndefined()
+    expect(button(en.bankReview.action.defer)).toBeUndefined()
+    expect(button(en.bankDecision.closeEntry).disabled).toBe(false)
+  })
+
+  it.each(['en', 'zh'] as const)('uses keyboard-distinct original debits and preserves selected evidence in %s history', async locale => {
+    const messages = locale === 'zh' ? zh : en
+    const debit = { ...summer, booking_date: winter.booking_date, amount: '-24.01', description: 'Same supplier' }
+    const other = { ...debit, id: source.id }
+    const reference = 'Second synthetic reference ' + 'LONG-'.repeat(30)
+    const first = { ...debit, reference: 'First synthetic reference', location: { kind: 'ROW', row: 4 } } as const
+    const second = { ...other, reference, location: { kind: 'ROW', row: 5 } } as const
+    const result = worklistSnapshot([winter, debit, other])
+    let history: BankReviewHistory = { current: null, history: [] }
+    reviewMock.mockImplementation(async () => json(result))
+    const readEvidence = async () => json({
+      ...result.items[0]!, observations: [], review: history, review_version: history.current?.version ?? 0,
+      related_entries: [first, second], reversal_candidate_ids: [first.id, second.id],
+      risk_groups: [{ reason: 'opposing_supplier_movement', related_entry_ids: [first.id, second.id] }],
+      review_actions: ['record_reversal'],
+    } satisfies BankReviewDetail)
+    const write = vi.fn(async (_url: string, init?: RequestInit) => {
+      const command = JSON.parse(String(init?.body)) as BankReviewCommand
+      if (command.action !== 'record_reversal') throw new Error('Expected reversal')
+      const revision = {
+        version: 1, previous_version: null, action: command.action, reason: command.reason,
+        actor_id: winter.id, changed_at: '2026-01-19T14:00:00Z', classification_version: 0,
+        deferred: false, review_date: null, document_follow_up: true,
+        reversal_entry_id: command.original_entry_id, reversal_explanation: command.reason,
+        document_related_entry_ids: [first.id],
+      }
+      history = { current: revision, history: [revision] }
+      return json(history)
+    })
+    const { wrapper, i18n } = await setup(readEvidence, detail(winter), write)
+    i18n.global.locale.value = locale
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    button(messages.bankReview.action.record_reversal).click()
+    await flushPromises()
+    reason('Selected debit from original statement')
+    const input = drawer().querySelector<HTMLInputElement>('#bank-queue-debit')!
+    input.focus()
+    async function key(key: string) {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+    await key('ArrowDown')
+    const items = [...document.querySelectorAll('.n-base-select-option')]
+    expect(items.map(item => item.textContent)).toEqual([
+      expect.stringContaining(first.reference), expect.stringContaining(second.reference),
+    ])
+    await key('ArrowDown')
+    await key('Enter')
+    button(messages.bankReview.action.record_reversal).click()
+    await flushPromises()
+    expect(JSON.parse(String(write.mock.lastCall?.[1]?.body)).original_entry_id).toBe(second.id)
+    button(messages.bankDecision.closeEntry).click()
+    await flushPromises()
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const audit = drawer().querySelector('[aria-labelledby="bank-queue-history"]')!
+    expect(audit.textContent).toContain(messages.bankReview.originalDebit)
+    expect(audit.textContent).toContain(second.reference)
+    expect(audit.textContent).toContain(messages.bankReview.documentEntries)
+    expect(audit.textContent).toContain(first.reference)
+    expect(drawer().textContent).toContain(messages.bankReview.automaticCandidates)
   })
 })

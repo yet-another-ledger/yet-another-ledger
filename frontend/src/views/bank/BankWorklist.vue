@@ -80,20 +80,61 @@ function updateSelection(ids: string[], checked: boolean) {
   store.selected = [...updated]
 }
 
-async function load() {
-  emit('scope', year.value, view.value, page.value)
+function showPage(next: number) {
+  page.value = next
+  emit('scope', year.value, view.value, next)
+}
+
+async function load(requestedPage = page.value, syncScope = true, anchorEntryId?: string) {
+  if (syncScope) showPage(page.value)
   const response = await store.load({
     source_id: account.value, year: year.value, view: view.value,
     direction: direction.value, classification: classification.value, link_status: linkStatus.value,
-    page: page.value, booking_from: range.value?.[0], booking_to: range.value?.[1],
+    page: requestedPage, booking_from: range.value?.[0], booking_to: range.value?.[1],
     amount_min: appliedAmounts.value.min || null, amount_max: appliedAmounts.value.max || null,
-    text: appliedSearch.value || null,
+    text: appliedSearch.value || null, anchor_entry_id: anchorEntryId,
   })
-  if (response && page.value !== response.page) {
-    page.value = response.page
-    emit('scope', year.value, view.value, page.value)
+  if (syncScope && response && page.value !== response.page) showPage(response.page)
+  return response
+}
+
+type ReviewPosition = Pick<BankReviewRow, 'id' | 'booking_date'>
+
+// Match the API's booking date descending (unknown last), then UUID ascending.
+function follows(row: ReviewPosition, origin: ReviewPosition) {
+  const date = row.booking_date ?? ''
+  const originDate = origin.booking_date ?? ''
+  return date < originDate || (date === originDate && row.id > origin.id)
+}
+
+async function locateReview(id: string) {
+  const result = await load(page.value, false, id)
+  if (result) showPage(result.page)
+  return result
+}
+
+async function nextReview(origin: ReviewPosition) {
+  let result = await load(page.value, false)
+  // A counterpart on an earlier page can shift the next row onto that page.
+  while (result && result.page > 1 && result.items[0] && follows(result.items[0], origin)) {
+    result = await load(result.page - 1, false)
+  }
+  while (result) {
+    const next = result.items.find(row => follows(row, origin))
+    if (next || result.page * result.page_size >= result.total) {
+      showPage(result.page)
+      return next?.id ?? null
+    }
+    const requestedPage = result.page + 1
+    result = await load(requestedPage, false)
+    if (result && result.page < requestedPage) {
+      showPage(result.page)
+      return result.items.find(row => follows(row, origin))?.id ?? null
+    }
   }
 }
+
+defineExpose({ locateReview, nextReview })
 
 function apply() {
   page.value = 1
@@ -163,6 +204,9 @@ const tag = (text: string, warning = false) => h(NTag, { size: 'small', type: wa
 const classificationTag = (row: BankReviewRow) =>
   tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED')
 const linkTag = (row: BankReviewRow) => tag(t(`bankWorklist.link.${row.link_status}`))
+const reviewTag = (row: BankReviewRow) => row.deferred
+  ? tag(t('bankWorklist.views.deferred'), true)
+  : row.document_follow_up ? tag(t('bankWorklist.reasons.document_follow_up'), true) : null
 const bookingText = (row: BankReviewRow) => dateText(row.booking_date)
 const accountText = (row: BankReviewRow) => accountLabels.value.get(row.source_id) ?? t('bankLedger.accountUnavailable')
 const entryAmount = (row: BankReviewRow) => amountText(row.amount, row.direction === 'inflow')
@@ -227,7 +271,7 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
       key: 'movement', title: t('bankLedger.entries'),
       render: row => h('div', { class: 'bank-worklist-compact' }, [
         h('strong', { class: 'bank-worklist-amount' }, entryAmount(row)),
-        classificationTag(row), linkTag(row),
+        classificationTag(row), linkTag(row), reviewTag(row),
         h('span', `${bookingText(row)} · ${accountText(row)}`),
         h('span', row.description || '—'),
         reviewButton(row),
@@ -242,11 +286,11 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
     { key: 'amount', width: 115, align: 'right', title: t('bankLedger.entryAmount'), render: entryAmount },
     { key: 'classification', width: 145, title: t('bankWorklist.classification'), render: classificationTag },
     { key: 'link_status', width: 105, title: t('bankWorklist.linkStatus'), render: linkTag },
-    { key: 'review', width: 145, title: t('bankDecision.actions'), render: reviewButton },
+    { key: 'review', width: 145, title: t('bankDecision.actions'), render: row => h('div', { class: 'bank-worklist-compact' }, [reviewButton(row), reviewTag(row)]) },
   ]
 })
 
-watch(() => props.refreshVersion, load)
+watch(() => props.refreshVersion, () => load())
 watch([() => props.initialYear, () => props.initialView, () => props.initialPage], ([nextYear, nextView, nextPage]) => {
   if ((nextYear ?? null) === year.value && (nextView ?? 'all') === view.value && (nextPage ?? 1) === page.value) return
   year.value = nextYear ?? null
@@ -322,7 +366,7 @@ onBeforeUnmount(() => {
 
       <n-alert v-if="store.error" type="error" role="alert">
         {{ t(`bankWorklist.${store.error}`) }}
-        <n-button text @click="load">{{ t('common.retry') }}</n-button>
+        <n-button text @click="load()">{{ t('common.retry') }}</n-button>
       </n-alert>
       <p v-else-if="store.loading" role="status">{{ t('bankLedger.loading') }}</p>
       <template v-else-if="store.result">

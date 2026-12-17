@@ -83,16 +83,27 @@ from jai.schemas.bank_posting import (
     BankPostingReviewRequest,
 )
 from jai.schemas.bank_review import (
+    BankReviewCommand,
+    BankReviewConflictResponse,
     BankReviewDetail,
     BankReviewEntryNotFound,
     BankReviewFilters,
+    BankReviewHistory,
     BankReviewLinkSearch,
     BankReviewList,
     BankReviewSearch,
     BankReviewSourceNotFound,
 )
 from jai.schemas.book_guard import ClosedBookYearConflictResponse
-from jai.services import bank, bank_import, bank_links, bank_owner, bank_posting, bank_review
+from jai.services import (
+    bank,
+    bank_import,
+    bank_links,
+    bank_owner,
+    bank_posting,
+    bank_review,
+    bank_review_history,
+)
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
 
@@ -270,14 +281,40 @@ async def search_bank_review(
 async def get_bank_review(
     entry_id: UUID,
     response: Response,
+    year: int | None = Query(default=None, ge=2000, le=2100),
     user: User = Depends(_owner),
     session: AsyncSession = Depends(get_session, use_cache=False),
 ) -> BankReviewDetail:
     response.headers["Cache-Control"] = "private, no-store"
-    result = await bank_review.read_detail(session, _company(user), entry_id, get_storage())
+    result = await bank_review.read_detail(
+        session, _company(user), entry_id, get_storage(), year=year,
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="BANK_ENTRY_NOT_FOUND")
     return result
+
+
+@router.put(
+    "/entries/{entry_id}/review",
+    responses={
+        404: {"model": BankReviewEntryNotFound},
+        409: {"model": BankReviewConflictResponse | ClosedBookYearConflictResponse},
+    },
+)
+async def change_bank_entry_review(
+    entry_id: UUID,
+    body: BankReviewCommand,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankReviewHistory:
+    try:
+        return await bank_review_history.change_review(
+            session, _company(user), user.id, entry_id, body,
+        )
+    except bank_review_history.BankReviewConflict as exc:
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump(mode="json")) from exc
+    except bank_owner.BankDecisionNotFound as exc:
+        raise HTTPException(status_code=404, detail="BANK_ENTRY_NOT_FOUND") from exc
 
 
 async def _bank_review(

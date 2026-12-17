@@ -2,15 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
+import { NConfigProvider, dateEnUS, enUS } from 'naive-ui'
+import { h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import { useAuthStore } from '../../src/stores/auth'
 import BookYearClose from '../../src/views/reports/BookYearClose.vue'
+import BankLedger from '../../src/views/bank/BankLedger.vue'
 import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
 import { bankAccountId, bankEntryId, bankImportId, carriedBook, withBook } from '../fixtures/bookBalance'
 import { expense } from '../fixtures/incomeTax'
+import { worklistSnapshot } from '../fixtures/bankWorklist'
 import { blockedPreview, emptyHistory, fixedAssetEvidence, history, manualMovementId, newerVersion, readyPreview, savedVersion, worksheet } from '../fixtures/bookYearClose'
 
 type S = components['schemas']
@@ -77,22 +81,31 @@ async function open(path: string, role = 'owner') {
         component: BookYearClose,
       },
       { name: 'fixed-asset-register', path: '/fixed-assets', component: placeholder },
-      { name: 'bank-ledger', path: '/bank-ledger', component: placeholder },
+      {
+        name: 'bank-ledger', path: '/bank-ledger', component: BankLedger,
+        props: ({ query }) => ({
+          linkedAccountId: query.account, linkedEntryId: query.entry, year: Number(query.year), view: query.view,
+        }),
+      },
       { name: 'bank-imports', path: '/bank-ledger/imports', component: placeholder },
       { name: 'bank-import-preview', path: '/bank-ledger/imports/:id', component: placeholder },
       { name: 'expense-edit', path: '/expenses/:id/edit', component: placeholder },
       { name: 'invoice-edit', path: '/invoices/:id/edit', component: placeholder },
       { name: 'external-sales-detail', path: '/external-sales/:id', component: placeholder },
+      { name: 'login', path: '/login', component: placeholder },
     ],
   })
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   const pinia = createPinia()
-  useAuthStore(pinia).user = { id: savedVersion.metadata.actor_id, email: 'synthetic@example.test', role }
+  const auth = useAuthStore(pinia)
+  auth.user = { id: savedVersion.metadata.actor_id, email: 'synthetic@example.test', role }
   await router.push(path)
-  const view = mount(RouterView, { attachTo: document.body, global: { plugins: [router, i18n, pinia] } })
+  const view = mount({
+    render: () => h(NConfigProvider, { locale: enUS, dateLocale: dateEnUS }, () => h(RouterView)),
+  }, { attachTo: document.body, global: { plugins: [router, i18n, pinia], stubs: { transition: false } } })
   wrapper = view
   await flushPromises()
-  return { view, router, i18n }
+  return { view, router, i18n, auth }
 }
 
 beforeEach(() => {
@@ -123,7 +136,10 @@ describe('annual book pre-close checks', () => {
     const notice = view.get('[data-close-issue="optional_business_link_missing"][data-severity="notice"]')
     expect(notice.text()).toContain('Classified Mollie payout')
     expect(notice.text()).toContain('118.00')
-    expect(notice.get('a.n-button').attributes('href')).toBe(`/bank-ledger?entry=${bankEntryId}&account=${bankAccountId}&year=2026`)
+    expect(router.resolve(notice.get('a.n-button').attributes('href')!).query).toEqual({
+      entry: bankEntryId, account: bankAccountId, year: '2026', view: 'classified',
+      return_close_year: '2026', return_close_group: 'notice',
+    })
 
     const cutoff = view.get('[data-close-time]')
     expect(cutoff.text()).toContain('Jan 1, 2027')
@@ -163,6 +179,219 @@ describe('annual book pre-close checks', () => {
     await blocker.get('a').trigger('click')
     await flushPromises()
     expect(document.activeElement?.id).toBe('book-total-difference-closing')
+  })
+
+  it.each([
+    'same page', 'page two', 'filtered successor', 'changed filters',
+  ])('restores list focus after a delayed pre-close review (%s)', async mode => {
+    respond(`${api}/preview`, readyPreview)
+    const { view, router } = await open(preview)
+    const bank = '/api/v1/bank'
+    const entry = {
+      id: bankEntryId, source_id: bankAccountId, booking_date: '2026-07-01',
+      amount: '118.00', description: 'Classified Mollie payout',
+    }
+    const samePage = mode === 'same page'
+    const earlier = Array.from({ length: samePage ? 1 : 25 }, (_, index) => ({
+      ...entry, id: `f1000000-0000-4000-8000-${String(index).padStart(12, '0')}`, booking_date: '2026-07-02',
+    }))
+    const successor = { ...entry, id: bankImportId, booking_date: '2026-06-30' }
+    const snapshot = worklistSnapshot([...earlier, entry, successor])
+    const row = snapshot.items[earlier.length]!
+    for (const item of snapshot.items) {
+      item.classification = 'PLATFORM_SETTLEMENT'
+      item.classification_version = 1
+    }
+    row.reasons = ['optional_business_link_missing']
+    snapshot.counts.classified = snapshot.total
+    snapshot.counts.unclassified = 0
+    const pageOne = { ...snapshot, items: snapshot.items.slice(0, 25), page_size: 25 }
+    const pageTwo = { ...snapshot, items: snapshot.items.slice(25), page: 2, page_size: 25 }
+    const target = mode === 'filtered successor' ? successor : entry
+    const located = {
+      ...pageTwo, anchor_result_id: target.id,
+      items: mode === 'filtered successor' ? pageTwo.items.filter(item => item.id !== entry.id) : pageTwo.items,
+      total: mode === 'filtered successor' ? pageTwo.total - 1 : pageTwo.total,
+    }
+    let releaseList!: (response: Response) => void
+    const delayedList = new Promise<Response>(resolve => { releaseList = resolve })
+    let releaseLocate!: (response: Response) => void
+    const delayedLocate = new Promise<Response>(resolve => { releaseLocate = resolve })
+    const locate = vi.fn((_filters: S['BankReviewSearch']) => delayedLocate)
+    fetchMock.mockImplementation(async (url, init) => {
+      const request = new URL(String(url), 'http://example.test')
+      if (request.pathname === `${bank}/entries`) {
+        return reply({ entries: [], balances: [], sources: [
+          { id: bankAccountId, label: 'Synthetic account', currency: 'EUR', opening: null },
+        ] })
+      }
+      if (request.pathname === `${bank}/review`) {
+        return request.searchParams.get('view') === 'classified' && request.searchParams.get('year') === '2026'
+          ? delayedList : reply(worklistSnapshot([]))
+      }
+      if (request.pathname === `${bank}/review/search`) {
+        return locate(JSON.parse(String(init?.body)))
+      }
+      if (request.pathname === `${bank}/review/${bankEntryId}`) return reply({ ...row, observations: [] })
+      return reply({}, 503)
+    })
+    await view.get('[data-close-issue="optional_business_link_missing"] a').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.return_close_group).toBe('notice')
+    expect(view.find(`#bank-review-${bankEntryId}`).exists()).toBe(false)
+    expect(view.get('[data-name="classified"]').attributes('aria-pressed')).toBe('true')
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const close = [...drawer.querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === en.bankDecision.closeEntry)!
+    close.click()
+    await vi.waitFor(() => expect(drawer.isConnected).toBe(false))
+    releaseList(reply(pageOne))
+    if (!samePage) {
+      await vi.waitFor(() => expect(locate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        anchor_entry_id: bankEntryId, year: 2026, view: 'classified', page: 1,
+      })))
+      expect(view.find(`#bank-review-${bankEntryId}`).exists()).toBe(false)
+      if (mode === 'changed filters') {
+        const all = view.get<HTMLElement>('[data-name="all"]')
+        all.element.focus()
+        await all.trigger('click')
+        await vi.waitFor(() => expect(router.currentRoute.value.query.view).toBeUndefined())
+        releaseLocate(reply(located))
+        await flushPromises()
+        expect(router.currentRoute.value.query.page).toBeUndefined()
+        expect(view.find(`#bank-review-${bankEntryId}`).exists()).toBe(false)
+        expect(document.activeElement).toBe(all.element)
+        return
+      }
+      releaseLocate(reply(located))
+      await vi.waitFor(() => expect(router.currentRoute.value.query.page).toBe('2'))
+      expect(view.get('[aria-label="Page 2"]').attributes('aria-current')).toBe('page')
+    }
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${target.id}`))
+    expect(router.currentRoute.value.query.year).toBe('2026')
+    expect(router.currentRoute.value.query.return_close_group).toBe('notice')
+    respond(`${api}/preview`, { ...readyPreview, issues: [] })
+    await view.get(`a[href="${preview}#close-notice-heading"]`).trigger('click')
+    await flushPromises()
+    expect(view.get('[aria-labelledby="close-notice-heading"]').text()).toContain('No notices')
+    expect(document.activeElement?.id).toBe('close-notice-heading')
+    expect(fetchMock.mock.calls.filter(([url]) => url === `${api}/preview`)).toHaveLength(2)
+  })
+
+  it.each(['cancel', 'save', 'expired session'])('protects review drafts and writes during history back, then allows %s', async exit => {
+    respond(`${api}/preview`, readyPreview)
+    respond('/api/v1/bank/entries?include_entries=false', {
+      entries: [], balances: [], sources: [
+        { id: bankAccountId, label: 'Synthetic account', currency: 'EUR', opening: null },
+      ],
+    })
+    const bank = '/api/v1/bank'
+    const entryApi = `${bank}/review/${bankEntryId}?year=2026`
+    const listApi = `${bank}/review?year=2026&view=classified&page=1`
+    const entry: S['BankEntryRead'] = {
+      id: bankEntryId, source_id: bankAccountId, booking_date: '2026-07-01',
+      amount: '118.00', description: 'Classified Mollie payout',
+    }
+    const classification: S['BankEntryClassificationRead'] = {
+      entry,
+      current: {
+        version: 1, classification: 'PLATFORM_SETTLEMENT', action: 'CLASSIFY', reason: null,
+        actor_id: null, changed_at: null, manual_movement_id: null, counterpart_entry_id: null,
+        recognized_date: null, opening_version: null,
+      },
+      observations: [], history: [], bank_effect: 'UNKNOWN', manual_candidates: [], transfer_candidates: [],
+      manual_link_dates: [], linked_manual_movement: null, transfer_counterpart: null,
+    }
+    let review: S['BankReviewHistory'] = { current: null, history: [] }
+    function reviewRow(): S['BankReviewRow'] {
+      return {
+        ...entry, direction: 'inflow', classification: classification.current.classification,
+        classification_version: classification.current.version, link_status: 'unlinked', link_version: 0,
+        reasons: ['optional_business_link_missing'], close_severity: 'notice',
+        review_version: review.current?.version ?? 0, deferred: review.current?.deferred ?? false,
+      }
+    }
+    // The classification and evidence calls happen independently of the list.
+    let finishWrite!: (history: S['BankReviewHistory']) => void
+    const delayedWrite = new Promise<S['BankReviewHistory']>(resolve => { finishWrite = resolve })
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === entryApi) {
+        const detail: S['BankReviewDetail'] = {
+          ...reviewRow(), observations: [], review,
+          review_actions: [review.current?.deferred ? 'resume' : 'defer', 'require_document'],
+        }
+        return reply(detail)
+      }
+      if (url === listApi) {
+        const row = reviewRow()
+        const list: S['BankReviewList'] = {
+          items: [row], total: 1, ledger_count: 1, signed_total: entry.amount,
+          unknown_booking_dates_excluded: 0, page: 1, page_size: 25,
+          counts: { all: 1, classified: 1, unclassified: 0, high_confidence: 0,
+            needs_review: 0, deferred: row.deferred ? 1 : 0 },
+        }
+        return reply(list)
+      }
+      if (url === `${bank}/entries/${bankEntryId}/classification`) return reply(classification)
+      if (url === `${bank}/entries/${bankEntryId}/review` && init?.method === 'PUT') {
+        review = await delayedWrite
+        return reply(review)
+      }
+      return reply({}, 503)
+    })
+    const { view, router, auth } = await open(preview)
+    const back = () => new Promise<void>(resolve => {
+      const remove = router.afterEach(() => {
+        remove()
+        resolve()
+      })
+      router.back()
+    })
+    await view.get('[data-close-issue="optional_business_link_missing"] a').trigger('click')
+    await flushPromises()
+    const bankPath = router.currentRoute.value.fullPath
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const action = (label: string) => [...drawer.querySelectorAll('button')]
+      .find(node => node.textContent?.trim() === label)!
+    action(en.bankReview.action.defer).click()
+    await flushPromises()
+    const field = drawer.querySelector<HTMLTextAreaElement>('#bank-queue-reason')!
+    field.value = 'Synthetic note to retain'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await back()
+    expect(router.currentRoute.value.fullPath).toBe(bankPath)
+    expect(field.isConnected && field.value).toBe('Synthetic note to retain')
+    if (exit === 'expired session') {
+      auth.user = null
+      await router.push({ name: 'login' })
+      expect(router.currentRoute.value.fullPath).toBe('/login')
+      return
+    }
+    if (exit === 'save') {
+      action(en.bankReview.action.defer).click()
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledWith(`${bank}/entries/${bankEntryId}/review`,
+        expect.objectContaining({ method: 'PUT' }))
+      await back()
+      expect(router.currentRoute.value.fullPath).toBe(bankPath)
+      expect(field.isConnected).toBe(true)
+      const current: S['BankReviewRevision'] = {
+        version: 1, previous_version: null, classification_version: 1, action: 'defer', deferred: true,
+        actor_id: savedVersion.metadata.actor_id, changed_at: '2026-07-01T10:00:00Z', review_date: null,
+        reason: field.value, document_follow_up: false, reversal_entry_id: null,
+        reversal_explanation: null, document_related_entry_ids: [],
+      }
+      finishWrite({ current, history: [current] })
+    } else {
+      action(en.common.cancel).click()
+    }
+    await flushPromises()
+    expect(drawer.querySelector('#bank-queue-reason')).toBeNull()
+    respond(`${api}/preview`, readyPreview)
+    await back()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(preview)
+    expect(view.get('h1').text()).toBe('Pre-close checks · 2026')
   })
 
   it('links account, statement, asset, book input and allocation issues to the typed destination', async () => {
