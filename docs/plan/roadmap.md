@@ -2,9 +2,9 @@
 
 > 🌐 **English** · [中文](roadmap_zh.md)
 
-> **Current scheduling (2026-12-17)** M0–M17 are accepted within their recorded scopes. M15 shipped in v0.12.0, with historical checks and skips/deferrals retained in the [M15 acceptance conclusion](milestones/M15.md). 🟢 [SI4 expense MCP reads](improvements/SI4.md) completed independent review and author-delegated real TCP subagent acceptance for v0.13.0. 🟢 [M18 Agent mileage intake](milestones/M18.md) is accepted within the author-delegated backend verification scope for v0.14.0; browser, live maps, Hermes natural-language dialogue and Telegram checks remain unperformed. 🟢 [M19 Purchase Receipt AI Recognition and VAT Treatment Prefill](milestones/M19.md) was accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. 🟢 M20 [Fixed Asset Register, AI Residual Value Estimates, and AI API Protocol Selection](milestones/M20.md#acceptance-conclusion) was accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. 🟢 [M21 bank ledger and year-end close](milestones/M21.md#acceptance-conclusion) passed the synthetic walkthrough for v0.17.0.
+> **Current scheduling (2026-12-17)** M0–M17 are accepted within their recorded scopes. M15 shipped in v0.12.0, with historical checks and skips/deferrals retained in the [M15 acceptance conclusion](milestones/M15.md). 🟢 [SI4 expense MCP reads](improvements/SI4.md) completed independent review and author-delegated real TCP subagent acceptance for v0.13.0. 🟢 [M18 Agent mileage intake](milestones/M18.md) is accepted within the author-delegated backend verification scope for v0.14.0; browser, live maps, Hermes natural-language dialogue and Telegram checks remain unperformed. 🟢 [M19 Purchase Receipt AI Recognition and VAT Treatment Prefill](milestones/M19.md) was accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. 🟢 M20 [Fixed Asset Register, AI Residual Value Estimates, and AI API Protocol Selection](milestones/M20.md#acceptance-conclusion) was accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. 🟢 [M21 bank ledger and year-end close](milestones/M21.md#acceptance-conclusion) passed the synthetic walkthrough for v0.17.0. 🟡 [M22](milestones/M22.md) has a finalized design. Implementation has not started.
 
-> **What this is** A **buildable overview** of the agreed v1 scope (P0–P7) in **M0–M13**, plus the receipt-inbox, agent-accounting, external-bookkeeping/VAT–P&L, Quote PDF appendix, Agent mileage intake, purchase-receipt AI classification, fixed assets, AI protocol selection, and bank-ledger/year-end close follow-ons **M14–M21**. Milestones follow the principles of atomicity, frontend/backend parallelism, and deployable verification.
+> **What this is** A **buildable overview** of the agreed v1 scope (P0–P7) in **M0–M13**, plus the receipt-inbox, agent-accounting, external-bookkeeping/VAT–P&L, Quote PDF appendix, Agent mileage intake, purchase-receipt AI classification, fixed assets, AI protocol selection, bank-ledger/year-end close, and bank review/private funding/year-end VAT follow-ons **M14–M22**. Milestones follow the principles of atomicity, frontend/backend parallelism, and deployable verification.
 >
 > **What this is not**: A line-by-line construction guide. This document stays at the level of "milestones + methodology + constraints"; the **atomic step list** for each milestone is written out JIT in `docs/plan/milestones/M<x>.md` (template: `milestones/_TEMPLATE.md`).
 >
@@ -112,7 +112,7 @@ docs/                # insight (analysis) + plan (this roadmap + milestones)
 
 ---
 
-## 4. Milestone Map M0–M21 (including inserted M2.5 · Settings UX refactor / M6.5 · Cost accounting / M11.5 · Quote deposits)
+## 4. Milestone Map M0–M22 (including inserted M2.5 · Settings UX refactor / M6.5 · Cost accounting / M11.5 · Quote deposits)
 
 > Dependencies: **M0 → M1 → M2 → (M2.5) → {M3, M4}**, then two parallelisable tracks:
 > ① **Document track**: M5 → M6 → **M6.5** → M7; ② **Expense track**: M8 (depends only on M2 base currency + M4 dictionaries, optionally M3 customers, **independent of invoices/quotes/payments**). The two tracks converge at M9 → M10, then continue through **M11 (private-transport business mileage) → M11.5 (quote deposits and final-invoice settlement) → M12 (advance/final invoices and credit notes) → M13 (Document Artifact backfill) → M14 (receipt inbox and review) → M15 (agent receipt intake and business drafts)**.
@@ -326,6 +326,10 @@ docs/                # insight (analysis) + plan (this roadmap + milestones)
 
 All [17 cards](milestones/M21.md) are complete. v0.17.0 delivers per-account reconciliation, whole-file confirmation, owner movements, optional business links, the NL 2026 worksheet and formal year-end close. Evidence at close is recoverable separately from later additions. Reopening and reclosing preserve book history, and filing revisions reference specific book versions.
 
+### M22 · Bank review, private funding and year-end VAT
+
+🟡 The [design and 15 cards](milestones/M22.md) build on M21. Confirm high-confidence deterministic matches in batches, review exceptions together and retain annual classification requirements. Include privately funded purchases and unreimbursed mileage as separate owner contributions. Reconcile year-end VAT and subsequent bank settlements. Verify equity, cross-year balances, batch conflicts, history and existing Naive UI conventions on a shared synthetic ledger. Full quarterly filing revisions and automatic offsets remain future work.
+
 ---
 
 ## 4.si Small improvements (separate from milestone numbering)
@@ -338,7 +342,7 @@ All [17 cards](milestones/M21.md) are complete. v0.17.0 delivers per-account rec
 
 ---
 
-## 4.x Beyond the roadmap (vNext) · External bank feed integration (memo only, not in M0–M21)
+## 4.x Beyond the roadmap (vNext) · External bank feed integration (memo only, not in M0–M22)
 
 > **Status** M21 imports bank statements from uploaded files. A future API feed could populate the existing ledger. Provider selection and scheduled synchronization remain open.
 
@@ -354,7 +358,7 @@ All [17 cards](milestones/M21.md) are complete. v0.17.0 delivers per-account rec
 
 ---
 
-## 4.y Beyond the roadmap (vNext) · PDF document/letterhead template customisation (memo only, not in M0–M21)
+## 4.y Beyond the roadmap (vNext) · PDF document/letterhead template customisation (memo only, not in M0–M22)
 
 > **Status**: Raised by the author in the 2026-06-14 M9 walkthrough, explicitly **deferred**. Elaborates on M9's OUT item "custom / multiple PDF template sets → deferred (one template family + CSS interface)". **No schema reserved now** — everything will be additive.
 >
@@ -365,7 +369,7 @@ All [17 cards](milestones/M21.md) are complete. v0.17.0 delivers per-account rec
 - **The big concern is security (guardrail 7)**: User input entering PDF = XSS/SSRF surface; reuse / strengthen sanitisation — reference the two bugs fixed 2026-06-14: `{{ css | safe }}` font escaping and SVG `<style>` inline class sanitisation; body uses "plain text + explicit placeholders + escaping" rather than arbitrary HTML/CSS. Plus template editor UI + preview + built-in defaults when values are absent.
 - **Granularity**: Configured per document type (invoice / quote) × language (EN / ZH), following the email template structure.
 
-## 4.z Beyond the roadmap (vNext) · Customer address free-text block (memo only, not in M0–M21)
+## 4.z Beyond the roadmap (vNext) · Customer address free-text block (memo only, not in M0–M22)
 
 > **Status**: Raised by the author in the 2026-06-14 M9 walkthrough, explicitly **deferred**.
 
@@ -444,7 +448,7 @@ The author raised this follow-up during the [M20 walkthrough](milestones/M20.md#
 docs/
   insight/btw-aangifte-2026-guide.md # Dutch VAT/BTW filing conventions (authoritative, structured guide to official Tax Authority instructions)
   plan/
-    roadmap.md                       # This document: overview + methodology + constraints + M0–M21
+    roadmap.md                       # This document: overview + methodology + constraints + M0–M22
     milestones/
       _TEMPLATE.md                   # Milestone refinement template
       M0.md, M1.md, ...              # Produced JIT before starting work (atomic step lists)
@@ -493,6 +497,7 @@ Small improvements use the same implementation-plan structure and quality gates,
 | M19 | Purchase receipt AI recognition and VAT treatment prefill | 🟢 Accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. Three supported purchase types, both purchase entry points, human-choice protection and reverse-charge rate separation. [Acceptance conclusion](milestones/M19.md#acceptance-conclusion) |
 | M20 | Fixed asset register, AI residual value estimates, and AI API protocol selection | 🟢 Accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. All seven steps passed local gates and independent review. Real OpenRouter Responses passed. [Acceptance conclusion](milestones/M20.md#acceptance-conclusion) |
 | M21 | Bank ledger, year-end close and income-tax worksheet | 🟢 v0.17.0 · 17 steps complete. The author and delegated walkthrough passed on 2026-12-04, with wrap-up authorized on 2026-12-17. See the [synthetic acceptance scope](milestones/M21.md#acceptance-conclusion). |
+| M22 | Bank review, private funding and year-end VAT | 🟡 [Design finalized](milestones/M22.md). Implementation has not started. |
 
 Separately numbered improvements:
 
