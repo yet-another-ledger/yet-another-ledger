@@ -22,6 +22,13 @@ _NO_REFERENCE = {"NOTPROVIDED", "NONREF", "NOREFFORITEM", "NOTAVAILABLE", "UNKNO
 
 
 @dataclass(frozen=True)
+class OriginalBankFile:
+    storage_key: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class Candidate:
     observation: BankPostingObservation
     identities: frozenset[Identity]
@@ -29,6 +36,7 @@ class Candidate:
     original: BankCandidateRead | None
     neighbors: tuple[tuple[Literal["BEFORE", "AFTER"], BankCandidateRead], ...] = ()
     establishes_entry: bool = False
+    original_file: OriginalBankFile | None = None
 
 
 def meaningful_reference(value: str | None) -> bool:

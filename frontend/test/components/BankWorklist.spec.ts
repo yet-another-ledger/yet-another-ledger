@@ -4,7 +4,9 @@ import { NConfigProvider, NDatePicker, darkTheme, enUS, dateEnUS } from 'naive-u
 import { createPinia } from 'pinia'
 import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
-import type { BankEntry, BankEntryClassification, BankReviewSearch, BankSource } from '../../src/api/bank'
+import type {
+  BankEntry, BankEntryClassification, BankReviewDetail, BankReviewEvidenceField, BankReviewSearch, BankSource,
+} from '../../src/api/bank'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
@@ -44,14 +46,24 @@ function detail(entry: BankEntry): BankEntryClassification {
   }
 }
 
-async function setup() {
+async function setup(
+  readEvidence?: (id: string) => Promise<Response>,
+  classification = detail(winter),
+) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     if (input === '/api/v1/bank/entries?include_entries=false') return json({ sources: [source], entries: [], balances: [] })
+    if (input.startsWith(`${reviewPath}/`) && input !== `${reviewPath}/search`) {
+      const id = input.split('/').at(-1)
+      if (id && readEvidence) return readEvidence(id)
+      const entry = [winter, summer].find(item => item.id === id)
+      return entry ? json({ ...worklistSnapshot([entry]).items[0], observations: [] })
+        : new Response(null, { status: 404 })
+    }
     if (input.startsWith(reviewPath)) return reviewMock(input, init)
     if (input === `/api/v1/bank/entries/${winter.id}/classification`) {
       detailMock()
-      return json(detail(winter))
+      return json(classification)
     }
     throw new Error(`Unexpected request ${input}`)
   })
@@ -74,6 +86,147 @@ afterEach(() => {
 })
 
 describe('bank worklist controls', () => {
+  it('renders matched evidence, exact XML location and local dates in the teleported drawer', async () => {
+    const importId = 'bc000000-0000-4000-8000-000000000007'
+    const candidateId = 'bc000000-0000-4000-8000-000000000008'
+    const location = { kind: 'XML', xml_path: '/Stmt[1]/Ntry[2]/NtryDtls[1]/TxDtls[2]' } as const
+    const field = {
+      kind: 'debtor', value: 'Harbor Studios ' + 'LONG-NAME-'.repeat(40),
+      location: { ...location, xml_path: location.xml_path + '/RltdPties/Dbtr/Pty/Nm' },
+    } satisfies BankReviewEvidenceField
+    const result = worklistSnapshot([winter])
+    const [row] = result.items
+    expect(row).toBeDefined()
+    row!.evidence_matches = [{ import_id: importId, candidate_id: candidateId, fields: [field] }]
+    row!.reasons = ['bank_evidence_batch']
+    const review = {
+      ...row!, observations: [{
+        original: null,
+        reviewed: {
+          import_id: importId, candidate_id: candidateId, statement_id: candidateId, review_version: 1,
+          filename: 'synthetic-batch.xml', format: 'CAMT', amount: '24.01', location,
+          booking_date: '2026-01-19', value_date: null, transaction_date: null,
+          balance_before: null, balance_after: null, description: null, reference: null,
+        },
+        fields: [field],
+        dates: [
+          { meaning: 'BOOKING', source_label: 'BookgDt/Dt', raw_value: '2026-01-19',
+            observed_date: '2026-01-19', source_location: location },
+          { meaning: 'TRANSACTION', source_label: 'TxDtTm', raw_value: '2026-07-19T23:59:00+02:00',
+            observed_date: '2026-07-19', source_location: location },
+        ],
+      }],
+    } satisfies BankReviewDetail
+    reviewMock.mockResolvedValueOnce(json(worklistSnapshot([winter]))).mockResolvedValue(json(result))
+    let finish!: (response: Response) => void
+    const readEvidence = vi.fn<(id: string) => Promise<Response>>()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(json(review))
+    const { wrapper, i18n } = await setup(readEvidence)
+    const search = wrapper.get<HTMLInputElement>('#bank-worklist-search-input')
+    await search.setValue('Harbor Studios')
+    await search.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(reviewMock.mock.lastCall?.[0]).toBe(`${reviewPath}/search`)
+    expect(JSON.parse(String(reviewMock.mock.lastCall?.[1]?.body)).text).toBe('Harbor Studios')
+    const expand = wrapper.get('button[aria-label="Other dates and review reasons"]')
+    await expand.trigger('click')
+    expect(wrapper.text()).toContain(field.value)
+    expect(wrapper.text()).toContain(field.location.xml_path)
+    expect(readEvidence).not.toHaveBeenCalled()
+
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    expect(readEvidence).toHaveBeenCalledWith(winter.id)
+    const firstDrawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(firstDrawer.querySelector('[aria-label="Loading bank evidence"]')).toBeTruthy()
+    const close = [...firstDrawer.querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === 'Close bank entry review')!
+    close.click()
+    await vi.waitFor(() => expect(wrapper.findComponent(BankEntryReview).exists()).toBe(false))
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    finish(json({ ...review, observations: [] }))
+    await flushPromises()
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(drawer.textContent).toContain(field.value)
+    expect(drawer.textContent).toContain('Matched field')
+    expect(drawer.textContent).toContain('Batch or separately reported transaction details require review')
+    expect(drawer.textContent).toContain(field.location.xml_path)
+    for (const date of ['2026-01-19', '2026-07-19']) {
+      expect(drawer.querySelector(`time[datetime="${date}"]`)?.textContent).toBe(date)
+    }
+    const original = drawer.querySelector<HTMLButtonElement>('button[aria-label*="synthetic-batch.xml"]')!
+    original.focus()
+    expect(document.activeElement).toBe(original)
+    expect(original.classList.contains('n-button')).toBe(true)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(drawer.textContent).toContain('命中字段')
+    expect(drawer.textContent).toContain('原始交易日期')
+  })
+
+  it('keeps cleaned classification evidence usable during a supplemental load failure and retry', async () => {
+    const location = { kind: 'XML', xml_path: '/Stmt[1]/Ntry[1]' } as const
+    const facts = {
+      amount: '24.01', location, booking_date: '2026-01-19', value_date: null,
+      transaction_date: null, balance_before: null, balance_after: null,
+    }
+    // Both endpoints return the server's display projection of the retained values.
+    const observation = {
+      original: { ...facts, description: 'Original &copy bank', reference: 'originalref' },
+      reviewed: {
+        ...facts, description: 'Reviewed bank', reference: 'Reviewedref',
+        import_id: source.id, candidate_id: winter.id, statement_id: source.id,
+        review_version: 1, filename: 'synthetic.xml', format: 'CAMT',
+      },
+    } satisfies BankEntryClassification['observations'][number]
+    const entry = { ...winter, description: 'Reviewed bank' }
+    const classification = { ...detail(entry), observations: [observation] }
+    const snapshot = worklistSnapshot([entry])
+    const supplement = {
+      ...snapshot.items[0]!, observations: [{
+        ...observation, fields: [{ kind: 'remittance', value: 'Supplemental note', location }],
+        dates: [],
+      }],
+    } satisfies BankReviewDetail
+    let fail!: (response: Response) => void
+    const readEvidence = vi.fn<(id: string) => Promise<Response>>()
+      .mockImplementationOnce(() => new Promise(resolve => { fail = resolve }))
+      .mockResolvedValueOnce(json(supplement))
+    reviewMock.mockResolvedValue(json(snapshot))
+    const { wrapper } = await setup(readEvidence, classification)
+
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const checkFallback = () => {
+      const evidence = drawer.querySelector('section[aria-labelledby="bank-entry-observations"]')!
+      expect(evidence.textContent).toContain('Original &copy bank')
+      expect(evidence.textContent).toContain('originalref')
+      expect(evidence.textContent).toContain('Reviewedref')
+      expect(drawer.textContent).toContain('Reviewed bank')
+      expect(drawer.textContent).not.toMatch(/<\/?(?:script|em|b)>|\u202e|hidden/)
+    }
+    expect(drawer.querySelector('[aria-label="Loading bank evidence"]')).toBeTruthy()
+    checkFallback()
+    fail(json({ detail: 'Synthetic temporary failure' }, 503))
+    await flushPromises()
+    checkFallback()
+    expect(drawer.textContent).toContain('Could not load additional bank evidence.')
+    const retry = [...drawer.querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === 'Retry bank evidence')!
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+    expect(retry.classList.contains('n-button')).toBe(true)
+    retry.click()
+    await flushPromises()
+    expect(readEvidence.mock.calls).toEqual([[winter.id], [winter.id]])
+    expect(drawer.textContent).toContain('Supplemental note')
+    expect(drawer.textContent).not.toContain('Could not load additional bank evidence.')
+    checkFallback()
+  })
+
   it('names the real selection controls and toggles only the current page with the header', async () => {
     const third = { ...summer, id: 'bc000000-0000-4000-8000-000000000004' }
     reviewMock.mockImplementation(async url => {

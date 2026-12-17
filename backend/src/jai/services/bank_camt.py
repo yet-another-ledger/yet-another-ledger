@@ -324,17 +324,23 @@ class _Reader:
                 )
         return references
 
-    def remittance(self, node: ET.Element) -> list[str]:
-        return [
-            text
-            for selector in (
-                "RmtInf/Ustrd",
-                "RmtInf/Strd/CdtrRefInf/Ref",
-                "RmtInf/Strd/AddtlRmtInf",
-            )
-            for item in self.all(node, selector)
-            if (text := _xml_text(item))
-        ]
+    def remittance_fields(self, node: ET.Element, path: str) -> list[BankCamtReference]:
+        fields = self.references(node, path, ("RmtInf/Ustrd",))
+        sections = self.all(node, "RmtInf/Strd")
+        for selector in ("CdtrRefInf/Ref", "AddtlRmtInf"):
+            for index, section in enumerate(sections, start=1):
+                fields.extend(self.references(section, f"{path}/RmtInf/Strd[{index}]", (selector,)))
+        return fields
+
+    def party_names(self, node: ET.Element, path: str) -> list[BankCamtReference]:
+        fields = []
+        name_path = "Nm" if self.version == "camt.053.001.02" else "Pty/Nm"
+        for role in ("Dbtr", "Cdtr"):
+            selector = f"RltdPties/{role}/{name_path}"
+            names = self.references(node, path, (selector,))
+            if len(names) == 1 and len(self.all(node, f"RltdPties/{role}")) == 1:
+                fields.append(names[0].model_copy(update={"kind": role}))
+        return fields
 
     def remittance_documents(
         self, node: ET.Element, path: str
@@ -390,6 +396,7 @@ class _Reader:
         return observations
 
     def detail(self, node: ET.Element, path: str) -> BankCamtTransactionDetail:
+        remittance = self.remittance_fields(node, path)
         direct = [
             BankCamtDetailAmountRead(
                 **_reported_amount(
@@ -411,7 +418,9 @@ class _Reader:
             currency=primary.currency if primary else None,
             amount_observations=amounts,
             direction=self.direction(node),
-            remittance=self.remittance(node),
+            remittance=[item.value for item in remittance],
+            remittance_fields=remittance,
+            party_names=self.party_names(node, path),
             remittance_documents=self.remittance_documents(node, path),
             references=self.detail_references(node, path),
             date_observations=self.dates(
@@ -443,7 +452,8 @@ class _Reader:
         if reported is not None:
             reported = reported.model_copy(update={"amount": amount})
         references = self.references(node, path, ("AcctSvcrRef", "NtryRef"))
-        remittance = self.remittance(node)
+        remittance_fields = self.remittance_fields(node, path)
+        remittance = [item.value for item in remittance_fields]
         external_details = self.external_details(node, path)
         blocks = [
             self.entry_details(block, f"{path}/NtryDtls[{index}]", issues)
@@ -483,6 +493,7 @@ class _Reader:
                 amount_observations=self.amount_details(node, path),
                 references=references,
                 remittance=remittance,
+                remittance_fields=remittance_fields,
                 external_details=external_details,
                 transaction_details=details,
                 entry_details=blocks,

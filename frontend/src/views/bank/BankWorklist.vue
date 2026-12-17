@@ -13,6 +13,7 @@ import { ChevronBackOutline, ChevronDownOutline, ChevronForwardOutline } from '@
 import { useBreakpoint } from '../../composables/useBreakpoint'
 import { useBankWorklistStore } from '../../stores/bankWorklist'
 import { formatDate, localDateStr } from '../../utils/date'
+import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
 
 const props = defineProps<{
   sources: BankSource[]
@@ -174,16 +175,21 @@ const reviewButton = (row: BankReviewRow) => h(NButton, {
 }, () => t('bankDecision.reviewEntry'))
 
 function inlineDetails(row: BankReviewRow) {
-  return h('dl', { class: 'bank-worklist-details' }, [
-    h('dt', t('bankImport.field.value_date')), h('dd', dateText(row.value_date)),
-    h('dt', t('bankImport.field.transaction_date')), h('dd', dateText(row.transaction_date)),
-    h('dt', t('bankLedger.evidenceCount')), h('dd', row.evidence_count ?? 0),
-    ...(row.close_severity ? [
-      h('dt', t('bankWorklist.closeSeverity')), h('dd', t(`bankWorklist.severity.${row.close_severity}`)),
-    ] : []),
-    ...row.reasons.flatMap(reason => [
-      h('dt', t('bankWorklist.reason')), h('dd', t(`bankWorklist.reasons.${reason}`)),
+  return h('div', [
+    h('dl', { class: 'bank-worklist-details' }, [
+      h('dt', t('bankImport.field.value_date')), h('dd', dateText(row.value_date)),
+      h('dt', t('bankImport.field.transaction_date')), h('dd', dateText(row.transaction_date)),
+      h('dt', t('bankLedger.evidenceCount')), h('dd', row.evidence_count ?? 0),
+      ...(row.close_severity ? [
+        h('dt', t('bankWorklist.closeSeverity')), h('dd', t(`bankWorklist.severity.${row.close_severity}`)),
+      ] : []),
+      ...row.reasons.flatMap(reason => [
+        h('dt', t('bankWorklist.reason')), h('dd', t(`bankWorklist.reasons.${reason}`)),
+      ]),
     ]),
+    ...(row.evidence_matches ?? []).map(match => h(BankReviewEvidenceFields, {
+      key: `${match.import_id}/${match.candidate_id}`, fields: match.fields, matches: match.fields,
+    })),
   ])
 }
 

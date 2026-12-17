@@ -19,6 +19,9 @@ export function withBankWorklist(fetch: typeof globalThis.fetch): typeof globalT
   let entries: BankEntry[] = []
   return async (input, init) => {
     const url = String(input)
+    if (url.startsWith('/api/v1/bank/review/')) {
+      return new Response(JSON.stringify({ detail: 'BANK_ENTRY_NOT_FOUND' }), { status: 404 })
+    }
     if (url.startsWith('/api/v1/bank/review?')) {
       return new Response(JSON.stringify(worklistSnapshot(entries)))
     }

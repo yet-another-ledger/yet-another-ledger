@@ -8,7 +8,7 @@ from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from jai.models.bank_import import BankImportFile, BankImportStatementRevision
+from jai.models.bank_import import BankImport, BankImportFile, BankImportStatementRevision
 from jai.models.bank_posting import (
     BankEntryIdentity,
     BankImportConfirmation,
@@ -19,7 +19,13 @@ from jai.models.bank_posting import (
 from jai.schemas.bank import BankEntryRead
 from jai.schemas.bank_import import BankStatementFormat, BankStatementGroupRead
 from jai.services.bank_posting_chain import Period
-from jai.services.bank_posting_evidence import Candidate, Identity, observation, source_candidate
+from jai.services.bank_posting_evidence import (
+    Candidate,
+    Identity,
+    OriginalBankFile,
+    observation,
+    source_candidate,
+)
 from jai.services.bank_posting_match import AccountEvidence, ExistingEntry, with_neighbor_evidence
 from jai.services.money import quantize_to_minor_unit
 
@@ -50,7 +56,7 @@ async def read_accounts(
             await session.execute(
                 select(
                     BankPostedStatement, BankImportStatementRevision, BankImportFile,
-                    original_snapshot,
+                    original_snapshot, BankImport.sha256,
                 )
                 .join(
                     BankImportStatementRevision,
@@ -76,6 +82,13 @@ async def read_accounts(
                     and_(
                         BankImportFile.company_id == BankPostedStatement.company_id,
                         BankImportFile.import_id == BankPostedStatement.import_id,
+                    ),
+                )
+                .join(
+                    BankImport,
+                    and_(
+                        BankImport.company_id == BankImportFile.company_id,
+                        BankImport.id == BankImportFile.import_id,
                     ),
                 )
                 .join(
@@ -131,7 +144,7 @@ async def read_accounts(
     for link, amount in links:
         grouped[link.import_id, link.statement_id][link.candidate_id] = link, amount
 
-    for group, snapshot, file, initial_snapshot in posted_groups:
+    for group, snapshot, file, initial_snapshot, sha256 in posted_groups:
         statement = _statement(snapshot)
         initial = statement if snapshot.version == initial_snapshot.version else (
             _statement(initial_snapshot)
@@ -139,6 +152,7 @@ async def read_accounts(
         originals = {original.id: original for original in initial.candidates}
         rows = {}
         format_name = _FORMAT.validate_python(file.format)
+        original_file = OriginalBankFile(file.storage_key, file.size_bytes, sha256)
         group_links = grouped[group.import_id, group.statement_id]
         for reviewed in statement.candidates:
             link, amount = group_links[reviewed.id]
@@ -156,6 +170,7 @@ async def read_accounts(
                 reversal=link.reversal,
                 original=source_candidate(statement, reviewed, originals.get(reviewed.id)),
                 establishes_entry=link.action in {"CREATE", "KEEP_BOTH"},
+                original_file=original_file,
             )
         rows = dict(zip(rows, with_neighbor_evidence(list(rows.values())), strict=True))
         period = Period(

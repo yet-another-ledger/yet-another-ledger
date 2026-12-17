@@ -1446,6 +1446,7 @@ async def test_company_rls_and_composite_posting_relationships(
             await session.execute(text("UPDATE bank_posted_observation SET action = action"))
         await session.rollback()
 
+    entry, = (await _get(db_client, ENTRIES))["entries"]
     db_client.cookies.clear()
     db_client.cookies.set("jai_session", token)
     assert (await db_client.get(f"{path}/confirmation-plan")).status_code == 404
@@ -1453,6 +1454,8 @@ async def test_company_rls_and_composite_posting_relationships(
     assert (await db_client.get(ENTRIES, params={"source_id": first_source})).status_code == 404
     assert (await _get(db_client, ENTRIES))["entries"] == []
     review_path = "/api/v1/bank/review"
+    assert (await db_client.get(f"{review_path}/{entry['id']}")).status_code == 404
+    assert (await db_client.get(f"{path}/original")).status_code == 404
     assert (await db_client.get(review_path, params={"source_id": first_source})).json() == {
         "detail": "BANK_SOURCE_NOT_FOUND",
     }

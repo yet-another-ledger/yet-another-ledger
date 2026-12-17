@@ -261,7 +261,15 @@ async def test_review_edits_survive_reapproval_and_cannot_be_erased_by_remapping
     assert retained["description"] == "Owner's note"
     assert retained["csv"]["fields"]["DESCRIPTION"] == "Cedar refund"
 
-    remap = {**mapping, "columns": {**mapping["columns"], "description": "COUNTERPARTY"}}
+    columns = {**mapping["columns"], "description": "COUNTERPARTY"}
+    rejected = await db_client.post(
+        f"{path}/csv/preview",
+        json={**body, "expected_review_version": 4, "mapping": {**mapping, "columns": columns}},
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["detail"][0]["loc"] == ["body", "mapping", "columns"]
+
+    remap = {**mapping, "columns": {**columns, "party": None}}
     proposed = {**body, "expected_review_version": 4, "mapping": remap}
     preview = await db_client.post(f"{path}/csv/preview", json=proposed)
     assert preview.status_code == 200, preview.text

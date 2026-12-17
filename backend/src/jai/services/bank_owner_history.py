@@ -30,6 +30,7 @@ from jai.schemas.bank_owner import (
     BankTransferCandidateRead,
 )
 from jai.services.bank import read_sources
+from jai.services.bank_evidence_text import display_text
 from jai.services.bank_posting_chain import DaySpan, booking_spans
 from jai.services.bank_posting_evidence import Candidate
 from jai.services.bank_posting_history import entry_read, read_accounts
@@ -118,6 +119,27 @@ def classification_observation(evidence: Candidate) -> BankClassificationObserva
         reference=raw.reference,
     )
     return BankClassificationObservation(original=original, reviewed=evidence.observation)
+
+
+def display_observation(evidence: Candidate) -> BankClassificationObservation:
+    """Clean response copies while classification_observation remains a snapshot projection."""
+    fact = classification_observation(evidence)
+    reviewed = fact.reviewed.model_copy(update={
+        "filename": display_text(fact.reviewed.filename) or str(fact.reviewed.import_id),
+        "description": display_text(fact.reviewed.description),
+        "reference": display_text(fact.reviewed.reference),
+    })
+    original = fact.original
+    if original is not None:
+        original = original.model_copy(update={
+            "description": display_text(original.description),
+            "reference": display_text(original.reference),
+        })
+    return BankClassificationObservation(original=original, reviewed=reviewed)
+
+
+def _display_entry(entry: BankEntryRead) -> BankEntryRead:
+    return entry.model_copy(update={"description": display_text(entry.description)})
 
 
 def manual_revision_read(row: BankOwnerMovementRevision) -> BankOwnerMovementRevisionRead:
@@ -394,7 +416,7 @@ async def classification_detail(
     transfer_candidates = sorted(
         (
             BankTransferCandidateRead(
-                entry=facts[candidate.id].entry,
+                entry=_display_entry(facts[candidate.id].entry),
                 version=versions[candidate.id].version if candidate.id in versions else 0,
             )
             for candidate in transfer_rows
@@ -407,11 +429,11 @@ async def classification_detail(
     if linked_manual is None and current.counterpart_entry_id is None:
         matching_manual = await manual_candidates(session, selected.entry, link_dates)
     return BankEntryClassificationRead(
-        entry=selected.entry,
+        entry=_display_entry(selected.entry),
         bank_effect=bank_effect(selected.entry.booking_date, selected.opening),
         current=current,
         history=history,
-        observations=[classification_observation(row) for row in selected.evidence.observations],
+        observations=[display_observation(row) for row in selected.evidence.observations],
         manual_link_dates=link_dates,
         manual_candidates=matching_manual,
         transfer_candidates=transfer_candidates,

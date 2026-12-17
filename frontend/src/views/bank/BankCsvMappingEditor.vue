@@ -56,7 +56,7 @@ type ReviewField = keyof ReviewDraft
 const dateColumns = ['booking_date', 'value_date', 'transaction_date'] as const
 const optionalColumns = [
   'direction', ...dateColumns, 'balance_before', 'balance_after',
-  'description', 'reference', 'account_identifier',
+  'description', 'reference', 'party', 'remittance', 'account_identifier',
 ] as const
 const columnKeys = ['amount', 'currency', ...optionalColumns] as const
 const coverageFields = ['coverage_start', 'coverage_end'] as const
@@ -73,6 +73,7 @@ function mappingDraft(mapping?: BankCsvMapping | null): MappingDraft {
       booking_date: null, value_date: null, transaction_date: null,
       balance_before: null, balance_after: null, description: null, reference: null,
       account_identifier: null,
+      party: null, remittance: null,
       ...mapping?.columns,
     },
     delimiter: mapping?.delimiter ?? ',',
@@ -235,7 +236,7 @@ function columnOptions(key: keyof Columns) {
 }
 
 function columnLabel(key: keyof Columns) {
-  return ['direction', 'currency', 'account_identifier', 'amount'].includes(key)
+  return ['direction', 'currency', 'account_identifier', 'amount', 'party', 'remittance'].includes(key)
     ? t(`bankImport.csv.column.${key}`)
     : t(`bankImport.field.${key}`)
 }

@@ -1,7 +1,6 @@
 """Plan and atomically post all independently reconciled groups in a bank file."""
 
 import asyncio
-import hashlib
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
@@ -197,7 +196,7 @@ async def _original_camt(
         raw = await asyncio.to_thread(bank_import._open_file, file, storage)
     except bank_import.BankImportNotFound:
         raw = b""
-    if len(raw) != file.size_bytes or hashlib.sha256(raw).hexdigest() != item.sha256:
+    if not bank_import.original_matches(raw, file.size_bytes, item.sha256):
         return {}, [
             BankPostingIssue(
                 code="REVIEW_INCOMPLETE",

@@ -16,11 +16,13 @@ from test_bank_posting_integration import (
     Movement,
     Statement,
     _camt,
+    _csv,
     _get,
     _new_import,
     _pdf,
     _ready,
     _source,
+    _upload,
 )
 from test_bank_posting_integration import statement_storage as statement_storage
 from test_book_balance_integration import _setup
@@ -214,3 +216,357 @@ async def test_worklist_cross_year_unknown_booking_date(
         assert ranged.json()["unknown_booking_dates_excluded"] == 1
         assert ranged.json()["total"] == 0
         assert ranged.json()["items"] == []
+
+
+@pytest.mark.parametrize("version", ["02", "08"])
+async def test_camt_search_retains_detail_locations_and_one_booked_entry(
+    db_client: AsyncClient, statement_storage, monkeypatch, version: str,
+):
+    from jai.services import bank_camt
+
+    await _setup(db_client)
+    await _source(db_client, ALPHA, 100)
+    row = replace(JAN_ROW, detail_count=2, description="Batch receipt")
+    next_row = replace(JAN_ROW, ref="synthetic-without-parties", before=120, description="Solo")
+    party = (
+        "<Dbtr><Nm>Harbor Studio</Nm></Dbtr>"
+        if version == "02"
+        else "<Dbtr><Pty><Nm>Harbor Studio</Nm></Pty></Dbtr>"
+    )
+    synthetic = _camt(Statement("Batch", ALPHA, JAN, 100, (row, next_row)), version=version)
+    start = synthetic.index(b"<TxDtls>")
+    end = synthetic.index(b"</NtryDtls>", start)
+    copied = synthetic[start:end].replace(
+        b"<TxId>bay-1</TxId>", b"<EndToEndId>SYNTH-SECOND-LINE</EndToEndId>",
+    ).replace(b"Batch receipt", b"Supplemental remittance")
+    copied = copied.replace(b"<RmtInf>", f"<RltdPties>{party}</RltdPties><RmtInf>".encode())
+    synthetic = synthetic[:end] + copied + synthetic[end:]
+    extract = bank_camt.extract
+
+    def before_step_two(content: bytes):
+        extraction = extract(content)
+        for group in extraction.statements:
+            for candidate in group.candidates:
+                candidate.camt.remittance_fields = None
+                for item in candidate.camt.transaction_details:
+                    item.remittance_fields = None
+                    item.party_names = None
+        return extraction
+
+    if version == "02":
+        monkeypatch.setattr(bank_camt, "extract", before_step_two)
+    path = await _new_import(db_client, "xml", synthetic)
+    confirmed = await _ready(db_client, path)
+    assert confirmed["new_entries"] == 2
+
+    duplicate = await _upload(
+        db_client, filename="duplicate.xml", content=synthetic, content_type="application/xml",
+    )
+    assert duplicate.json()["duplicate"]
+
+    reads = []
+
+    def track_extract(content: bytes):
+        reads.append(len(content))
+        return extract(content)
+
+    monkeypatch.setattr(bank_camt, "extract", track_extract)
+    ledger_before = await _get(db_client, "/api/v1/bank/entries")
+    for term, kind in [
+        ("Harbor Studio", "debtor"), ("SYNTH-SECOND-LINE", "reference"),
+        ("supplemental remittance", "remittance"),
+    ]:
+        reads.clear()
+        audit = await db_client.post(f"{REVIEW}/search", json={"text": term})
+        assert audit.status_code == 200 and audit.headers["cache-control"] == "private, no-store"
+        assert len(reads) == (1 if version == "02" else 0)
+        data = audit.json()
+        match, = data["items"]
+        assert data["total"] == 1 and data["signed_total"] == "20.00"
+        assert data["counts"]["needs_review"] == 1
+        assert "bank_evidence_batch" in match["reasons"]
+        evidence, = match["evidence_matches"]
+        field, = [field for field in evidence["fields"] if field["kind"] == kind]
+        assert "/TxDtls[2]/" in field["location"]["xml_path"]
+
+    detail = await _get(db_client, f"{REVIEW}/{match['id']}")
+    observation, = detail["observations"]
+    assert detail["booking_date"] == "2026-01-02"
+    assert {date["meaning"] for date in observation["dates"]} == {"BOOKING", "VALUE", "TRANSACTION"}
+    assert (await db_client.get(f"{path}/original")).content == synthetic
+
+    solo = next(item for item in ledger_before["entries"] if item["id"] != match["id"])
+    solo_evidence = (await _get(db_client, f"{REVIEW}/{solo['id']}"))["observations"][0]
+    assert not any(field["kind"] in {"debtor", "creditor"} for field in solo_evidence["fields"])
+    assert await _get(db_client, "/api/v1/bank/entries") == ledger_before
+
+    if version == "02":
+        open_file = statement_storage.open
+        wrong = synthetic.replace(b"Batch receipt", b"Wrong payment")
+        assert len(wrong) == len(synthetic) and wrong != synthetic
+        for content in (wrong, wrong + b"\n"):
+            monkeypatch.setattr(statement_storage, "open", lambda key, data=content: data)
+            reads.clear()
+            rejected = await db_client.post(f"{REVIEW}/search", json={"text": "Wrong payment"})
+            assert rejected.status_code == 200 and rejected.json()["total"] == 0
+            retained = await db_client.post(f"{REVIEW}/search", json={"text": "Batch receipt"})
+            assert retained.status_code == 200
+            assert [item["id"] for item in retained.json()["items"]] == [match["id"]]
+            assert reads == []
+        monkeypatch.setattr(statement_storage, "open", open_file)
+
+
+async def test_camt_compares_references_between_observations_at_the_same_level(
+    db_client: AsyncClient, statement_storage,
+):
+    await _setup(db_client)
+    await _source(db_client, ALPHA, 100)
+    for label, e2e, has_conflict in (
+        ("initial", "REF&amp;copy2026", False),
+        ("placeholder", "NOTPROVIDED", False),
+        ("same", "REF&amp;copy2026", False),
+        ("conflict", "B1000", True),
+    ):
+        synthetic = _camt(Statement(label, ALPHA, JAN, 100, (JAN_ROW,))).replace(
+            b"</Refs>",
+            f"<AcctSvcrRef>detail-id</AcctSvcrRef><EndToEndId>{e2e}</EndToEndId></Refs>".encode(),
+        )
+        await _ready(db_client, await _new_import(db_client, "xml", synthetic))
+        response = await db_client.post(f"{REVIEW}/search", json={"text": "REF&copy2026"})
+        assert response.status_code == 200, response.text
+        row, = response.json()["items"]
+        assert ("bank_evidence_conflict" in row["reasons"]) == has_conflict
+        assert response.json()["counts"]["needs_review"] == int(has_conflict)
+        assert all(
+            field["value"] == "REF&copy2026"
+            for hit in row["evidence_matches"] for field in hit["fields"]
+        )
+
+        detail = await _get(db_client, f"{REVIEW}/{row['id']}")
+        assert detail["reasons"] == row["reasons"]
+        fields = detail["observations"][0]["fields"]
+        assert {
+            field["value"] for field in fields if field["source_label"] == "AcctSvcrRef"
+        } == {"bay-1-book", "detail-id"}
+
+
+@pytest.mark.parametrize("version", ["02", "08"])
+@pytest.mark.parametrize("kind", ["document", "creditor"])
+async def test_camt_compares_structured_remittance_references(
+    db_client: AsyncClient, statement_storage, version: str, kind: str,
+):
+    await _setup(db_client)
+    await _source(db_client, ALPHA, 100)
+
+    def reference(value: str, code: str | None = "CINV") -> str:
+        if kind == "creditor":
+            return f"<CdtrRefInf><Ref>{value}</Ref></CdtrRefInf>"
+        document_type = f"<Tp><CdOrPrtry><Cd>{code}</Cd></CdOrPrtry></Tp>" if code else ""
+        return f"<RfrdDocInf>{document_type}<Nb>{value}</Nb></RfrdDocInf>"
+
+    different_semantics = (
+        reference("SYNTH-OTHER", "CREN") + reference("SYNTH-UNTYPED", None)
+        if kind == "document" else "<AddtlRmtInf>SYNTH-OTHER</AddtlRmtInf>"
+    )
+    for label, structured, entry_level, has_conflict in (
+        ("initial", reference("SYNTH-001") + reference("SYNTH-002"), "", False),
+        ("same", reference("SYNTH-002"), "", False),
+        ("missing", "", "", False),
+        ("placeholder", reference("NOTPROVIDED"), "", False),
+        ("different", different_semantics, "", False),
+        ("entry-level", "", "<CdtrRefInf><Ref>SYNTH-ENTRY</Ref></CdtrRefInf>", False),
+        ("conflict", reference("SYNTH-003"), "", True),
+    ):
+        synthetic = _camt(
+            Statement(label, ALPHA, JAN, 100, (JAN_ROW,)), version=version,
+        ).replace(
+            b"</RmtInf>", f"<Strd>{structured}</Strd></RmtInf>".encode(),
+        )
+        if entry_level:
+            synthetic = synthetic.replace(
+                b"</Ntry>", f"<RmtInf><Strd>{entry_level}</Strd></RmtInf></Ntry>".encode(),
+            )
+        await _ready(db_client, await _new_import(db_client, "xml", synthetic))
+
+        worklist = await _get(db_client, REVIEW)
+        row, = worklist["items"]
+        assert row["amount"] == "20.00"
+        assert ("bank_evidence_conflict" in row["reasons"]) == has_conflict
+        assert worklist["counts"]["needs_review"] == int(has_conflict)
+        detail = await _get(db_client, f"{REVIEW}/{row['id']}")
+        assert detail["reasons"] == row["reasons"]
+        if label == "initial":
+            observation, = detail["observations"]
+            values = {
+                field["value"] for field in observation["fields"]
+                if field["source_label"] == ("RfrdDocInf/Nb" if kind == "document" else "Ref")
+            }
+            assert values == {"SYNTH-001", "SYNTH-002"}
+
+
+async def test_classification_and_review_clean_display_without_rewriting_observations(
+    db_client: AsyncClient, statement_storage,
+):
+    await _setup(db_client)
+    await _source(db_client, ALPHA, 100)
+    original_description = "<b>Original &copy bank</b><script>hidden</script>\u202e"
+    original_reference = "original\u202eref"
+    synthetic = _camt(
+        Statement("Original source", ALPHA, JAN, 100, (
+            replace(JAN_ROW, description=original_description),
+        )),
+    ).replace(
+        b"<AcctSvcrRef>bay-1-book</AcctSvcrRef>",
+        f"<AcctSvcrRef>{original_reference}</AcctSvcrRef>".encode(),
+    )
+    path = await _new_import(db_client, "xml", synthetic)
+    preview = await _get(db_client, f"{path}/preview")
+    statement, = preview["statements"]
+    candidate, = statement["candidates"]
+    assert (candidate["description"], candidate["reference"]) == (
+        original_description, original_reference,
+    )
+    edited = await db_client.patch(f"{path}/review", json={
+        "expected_review_version": preview["review_version"], "reason": "Synthetic correction",
+        "statements": [{"id": statement["id"], "candidates": [{
+            "id": candidate["id"], "description": "Reviewed<em> bank</em>\u202e",
+            "reference": "Reviewed\u202eref",
+        }]}],
+    })
+    assert edited.status_code == 200, edited.text
+    await _ready(db_client, path)
+
+    row, = (await _get(db_client, REVIEW))["items"]
+    response = await _get(db_client, f"/api/v1/bank/entries/{row['id']}/classification")
+    observation, = response["observations"]
+    assert response["entry"]["description"] == "Reviewed bank"
+    assert observation["original"]["description"] == "Original &copy bank"
+    assert observation["original"]["reference"] == "originalref"
+    assert observation["reviewed"]["description"] == "Reviewed bank"
+    assert observation["reviewed"]["reference"] == "Reviewedref"
+    rich = await _get(db_client, f"{REVIEW}/{row['id']}")
+    assert rich["description"] == response["entry"]["description"]
+    assert rich["observations"][0]["original"] == observation["original"]
+    assert rich["observations"][0]["reviewed"] == observation["reviewed"]
+    assert (await db_client.get(f"{path}/original")).content == synthetic
+    raw, = (await _get(db_client, "/api/v1/bank/entries"))["entries"]
+    assert raw["description"] == "Reviewed<em> bank</em>\u202e"
+
+    await _source(db_client, BRAVO, 100)
+    counterpart = replace(JAN_ROW, amount=-20, description="<b>Synthetic transfer</b>\u202e")
+    await _ready(db_client, await _new_import(
+        db_client, "xml", _camt(Statement("Counterpart", BRAVO, JAN, 100, (counterpart,))),
+    ))
+    response = await _get(db_client, f"/api/v1/bank/entries/{row['id']}/classification")
+    transfer, = response["transfer_candidates"]
+    assert transfer["entry"]["description"] == "Synthetic transfer"
+
+
+async def test_csv_compares_only_meaningful_references_from_the_same_mapped_column(
+    db_client: AsyncClient, statement_storage,
+):
+    await _setup(db_client)
+    source = await _source(db_client, ALPHA, 100)
+    headers, values = _csv((JAN_ROW,)).splitlines()
+    for header, reference, has_conflict in (
+        ("Reference", "A&notable<em>2026</em><script>hidden</script>", False),
+        ("Different", "OTHER", False),
+        ("Reference", "", False),
+        ("Reference", "B1000", True),
+    ):
+        data = headers + f",{header}\n".encode() + values + f",{reference}\n".encode()
+        path = await _new_import(db_client, "csv", data)
+        preview = await _get(db_client, f"{path}/preview")
+        mapped = await db_client.put(f"{path}/csv-mapping", json={
+            "expected_review_version": preview["review_version"], "source_id": source,
+            "coverage_start": JAN[0], "coverage_end": JAN[1],
+            "mapping": {"columns": {
+                "booking_date": "Booked", "value_date": "Value", "transaction_date": "Activity",
+                "amount": "Amount", "currency": "Currency", "balance_before": "Before",
+                "balance_after": "After", "description": "Description", "reference": header,
+            }},
+        })
+        assert mapped.status_code == 200, mapped.text
+        await _ready(db_client, path)
+        response = await db_client.post(f"{REVIEW}/search", json={"text": "A&notable2026"})
+        assert response.status_code == 200, response.text
+        row, = response.json()["items"]
+        assert ("bank_evidence_conflict" in row["reasons"]) == has_conflict
+        hit, = row["evidence_matches"]
+        field, = hit["fields"]
+        assert field["value"] == "A&notable2026"
+
+
+async def test_csv_search_preserves_mapping_and_reviewed_revisions_alongside_pdf(
+    db_client: AsyncClient, statement_storage,
+):
+    await _setup(db_client)
+    source = await _source(db_client, ALPHA, 100)
+    data = (
+        b"Booked,Value,Activity,Amount,Currency,Before,After,Description,"
+        b"Empty reference,Name,Note,Unmapped\n"
+        b"2026-01-02,2026-01-01,2025-12-31,20.00,EUR,100.00,120.00,Paper shop,,"
+        b"<script>bad-script</script>Fir Supplies,Original note,UNMAPPED-SECRET\n"
+    )
+    path = await _new_import(db_client, "csv", data)
+    preview = await _get(db_client, f"{path}/preview")
+    approved = await db_client.put(f"{path}/csv-mapping", json={
+        "expected_review_version": preview["review_version"], "source_id": source,
+        "coverage_start": JAN[0], "coverage_end": JAN[1],
+        "mapping": {"columns": {
+            "booking_date": "Booked", "value_date": "Value", "transaction_date": "Activity",
+            "amount": "Amount", "currency": "Currency",
+            "balance_before": "Before", "balance_after": "After", "description": "Description",
+            "reference": "Empty reference", "party": "Name", "remittance": "Note",
+        }},
+    })
+    assert approved.status_code == 200, approved.text
+    preview = approved.json()["preview"]
+    statement, = preview["statements"]
+    edited = await db_client.patch(f"{path}/review", json={
+        "expected_review_version": preview["review_version"], "reason": "Synthetic correction",
+        "statements": [{"id": statement["id"], "candidates": [{
+            "id": statement["candidates"][0]["id"], "reference": "Reviewed-Reference",
+        }]}],
+    })
+    assert edited.status_code == 200, edited.text
+    await _ready(db_client, path)
+    ledger = await _get(db_client, "/api/v1/bank/entries")
+    pdf = await _new_import(
+        db_client, "pdf", _pdf(Statement("Corroboration", ALPHA, JAN, 100, (JAN_ROW,))),
+    )
+    await _ready(db_client, pdf)
+    camt = _camt(Statement("Conflicting party", ALPHA, JAN, 100, (JAN_ROW,))).replace(
+        b"<RmtInf>",
+        b"<RltdPties><Dbtr><Pty><Nm>Orchard Books</Nm></Pty></Dbtr></RltdPties><RmtInf>",
+    )
+    await _ready(db_client, await _new_import(db_client, "xml", camt))
+
+    for term, kind, is_reviewed in [
+        ("Fir Supplies", "party", False), ("Original note", "remittance", False),
+        ("Reviewed-Reference", "reference", True),
+    ]:
+        response = await db_client.post(f"{REVIEW}/search", json={"text": term})
+        item, = response.json()["items"]
+        assert item["id"] == ledger["entries"][0]["id"] and item["evidence_count"] == 3
+        assert "bank_evidence_conflict" in item["reasons"]
+        evidence, = item["evidence_matches"]
+        field, = evidence["fields"]
+        assert field["kind"] == kind and field["reviewed"] == is_reviewed
+        assert field["location"]["row"] == 2
+
+    for trap in ("bad-script", "UNMAPPED-SECRET"):
+        response = await db_client.post(f"{REVIEW}/search", json={"text": trap})
+        assert response.json()["items"] == []
+    detail = await _get(db_client, f"{REVIEW}/{item['id']}")
+    csv, pdf_observation, _ = detail["observations"]
+    assert csv["original"]["reference"] is None
+    assert csv["reviewed"]["reference"] == "Reviewed-Reference"
+    assert pdf_observation["original"]["booking_date"] is None
+    assert pdf_observation["dates"][0]["source_location"]["page"] == 1
+    assert "<script>" not in str(detail)
+    latest = await _get(db_client, "/api/v1/bank/entries")
+    assert [row["id"] for row in latest["entries"]] == [row["id"] for row in ledger["entries"]]
+    assert latest["balances"][0]["balance"] == ledger["balances"][0]["balance"] == "120.00"
+    missing = await db_client.get(f"{REVIEW}/00000000-0000-0000-0000-000000000001")
+    assert missing.status_code == 404 and missing.json()["detail"] == "BANK_ENTRY_NOT_FOUND"

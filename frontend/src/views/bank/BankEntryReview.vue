@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NSelect, NSpin, NTag } from 'naive-ui'
 import {
   classifyBankEntry,
   linkBankOwnerHistory,
   readBankEntryClassification,
+  readBankReviewDetail,
   unlinkBankOwnerHistory,
   type BankClassification,
   type BankEntry,
   type BankEntryClassification,
   type BankOwnerMovement,
+  type BankReviewDetail,
+  type BankReviewEvidenceMatch,
 } from '../../api/bank'
 import BankBusinessLinks from './BankBusinessLinks.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
 import BankPostingObservation from './BankPostingObservation.vue'
+import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
 import { useBankObservationPresentation } from './bankImportPresentation'
 import { useBankDecisionDetail } from './useBankDecisionDetail'
 
@@ -30,7 +34,12 @@ type Draft =
   | { kind: 'link'; reason: string; movementId: string }
   | { kind: 'unlink' | 'unpair'; reason: string; targetId: string }
 
-const props = defineProps<{ entryId: string; refreshVersion: number; sourceName: (id: string) => string }>()
+const props = defineProps<{
+  entryId: string
+  refreshVersion: number
+  sourceName: (id: string) => string
+  evidenceMatches?: BankReviewEvidenceMatch[]
+}>()
 const emit = defineEmits<{ close: []; changed: []; guard: [blocked: boolean] }>()
 const { t } = useI18n()
 const { evidenceLocation, showValue } = useBankObservationPresentation()
@@ -63,6 +72,36 @@ const decision = useBankDecisionDetail<BankEntryClassification>(
   },
 )
 const { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview, canReviewLatest } = decision
+const evidence = ref<BankReviewDetail | null>(null)
+const evidenceLoading = ref(false)
+const evidenceFailed = ref(false)
+const evidenceRetry = ref(0)
+const observations = computed(() => evidence.value?.observations ?? detail.value?.observations.map(item => ({
+  ...item, fields: [], dates: [],
+})) ?? [])
+const evidenceReasons = computed(() => evidence.value?.reasons.filter(reason =>
+  reason === 'bank_evidence_batch' || reason === 'bank_evidence_conflict',
+) ?? [])
+watch([() => props.entryId, () => props.refreshVersion, evidenceRetry], async ([entryId], _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  if (evidence.value?.id !== entryId) evidence.value = null
+  evidenceLoading.value = true
+  evidenceFailed.value = false
+  try {
+    const result = await readBankReviewDetail(entryId)
+    if (active) evidence.value = result
+  } catch {
+    if (active) evidenceFailed.value = true
+  } finally {
+    if (active) evidenceLoading.value = false
+  }
+}, { immediate: true })
+
+function matchedFields(observation: BankEntryClassification['observations'][number]) {
+  return props.evidenceMatches?.find(match => match.import_id === observation.reviewed.import_id &&
+    match.candidate_id === observation.reviewed.candidate_id)?.fields
+}
 const closeBlocked = computed(() => saving.value || !!draft.value || businessLinksSaving.value || businessLinksDirty.value)
 watch(closeBlocked, blocked => emit('guard', blocked))
 const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value)
@@ -308,7 +347,7 @@ onMounted(() => {
           </div>
           <div>
             <dt>{{ t('bankDecision.reviewedDescription') }}</dt>
-            <dd>{{ showValue(detail.entry.description ?? null) }}</dd>
+            <dd>{{ showValue(evidence ? evidence.description ?? null : detail.entry.description ?? null) }}</dd>
           </div>
           <div>
             <dt>{{ t('bankDecision.currentClassification') }}</dt>
@@ -442,13 +481,24 @@ onMounted(() => {
 
         <section class="bank-decision-stack" aria-labelledby="bank-entry-observations">
           <h4 id="bank-entry-observations">{{ t('bankDecision.bankEvidence') }}</h4>
-          <p v-if="!detail.observations.length">{{ t('bankDecision.noObservations') }}</p>
-          <ul v-else class="bank-decision-history">
-            <li v-for="observation in detail.observations"
+          <n-alert v-for="reason in evidenceReasons" :key="reason" type="warning">
+            {{ t(`bankWorklist.reasons.${reason}`) }}
+          </n-alert>
+          <n-spin v-if="evidenceLoading" size="small" role="status" :aria-label="t('bankWorklist.evidence.loading')" />
+          <n-alert v-if="evidenceFailed" type="error">
+            {{ t('bankWorklist.evidence.loadFailed') }}
+            <n-button text @click="evidenceRetry++">{{ t('bankWorklist.evidence.retry') }}</n-button>
+          </n-alert>
+          <p v-if="!observations.length && !evidenceLoading">{{ t('bankDecision.noObservations') }}</p>
+          <ul v-if="observations.length" class="bank-decision-history">
+            <li v-for="observation in observations"
                 :key="`${observation.reviewed.import_id}/${observation.reviewed.candidate_id}`">
               <BankPostingObservation
                 :observation="observation.reviewed" :original="observation.original" currency="EUR"
                 :evidence-location="evidenceLocation" :show-value="showValue"
+              />
+              <BankReviewEvidenceFields
+                :fields="observation.fields ?? []" :dates="observation.dates" :matches="matchedFields(observation)"
               />
             </li>
           </ul>

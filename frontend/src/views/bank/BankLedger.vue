@@ -666,6 +666,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
           v-if="reviewingEntryId"
           :key="reviewingEntryId"
           :entry-id="reviewingEntryId"
+          :evidence-matches="worklist.result?.items.find(row => row.id === reviewingEntryId)?.evidence_matches"
           :refresh-version="entryRefreshVersion"
           :source-name="sourceName"
           @guard="reviewBlocked = $event"

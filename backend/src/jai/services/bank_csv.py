@@ -49,6 +49,9 @@ _DATE_MEANINGS: tuple[tuple[str, Literal["BOOKING", "VALUE", "TRANSACTION"]], ..
     ("value_date", "VALUE"),
     ("transaction_date", "TRANSACTION"),
 )
+_TEXT_COLUMNS: tuple[Literal["description", "reference", "party", "remittance"], ...] = (
+    "description", "reference", "party", "remittance",
+)
 _AMOUNT: TypeAdapter[Decimal] = TypeAdapter(BankAmountInput)
 _MOLLIE_HEADERS = {
     "TRANSACTION_DATE",
@@ -76,6 +79,8 @@ _ALIASES = {
     "balance_after": ("after_balance", "balance_after"),
     "description": ("description", "memo", "omschrijving"),
     "reference": ("reference", "payment_reference", "referentie"),
+    "party": ("counterparty", "counterparty_name", "tegenpartij"),
+    "remittance": ("remittance", "remittance_information"),
     "account_identifier": ("account_iban", "own_iban"),
 }
 _MODEL_AMOUNTS = {*_ALIASES["amount"], "gross", "gross_amount", "net_amount"}
@@ -380,7 +385,16 @@ def _candidate(
             ),
             description=cell(columns.description),
             reference=cell(columns.reference),
-            csv=BankCsvCandidateRead(currency=currency, direction=direction, fields=values),
+            csv=BankCsvCandidateRead(
+                currency=currency,
+                direction=direction,
+                fields=values,
+                text_columns={
+                    key: header
+                    for key in _TEXT_COLUMNS
+                    if (header := getattr(columns, key)) is not None
+                },
+            ),
         ),
         account,
         diagnostics,

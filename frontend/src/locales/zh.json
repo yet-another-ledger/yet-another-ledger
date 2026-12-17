@@ -544,6 +544,8 @@
         "amount": "金额",
         "currency": "币种",
         "direction": "借记或贷记",
+        "party": "交易对方名称",
+        "remittance": "汇款附言",
         "account_identifier": "对账单账户标识（IBAN）"
       },
       "unmapped": "未映射",
@@ -768,10 +770,20 @@
     "closeSeverity": "关账影响",
     "severity": {"blocker": "阻塞关账", "notice": "提示"},
     "reasons": {
+      "bank_evidence_batch": "批次或另行提供的交易明细需要复核",
+      "bank_evidence_conflict": "银行证据存在冲突",
       "booking_date_unknown": "入账日期未知",
       "optional_business_link_missing": "缺少可选业务关联",
       "bank_cutoff_unresolved": "入账日期需要复核",
       "classification_unresolved": "需要分类"
+    },
+    "evidence": {
+      "match": "命中字段",
+      "loading": "正在加载银行证据",
+      "loadFailed": "无法加载补充银行证据。",
+      "retry": "重试加载银行证据",
+      "field": {"description": "摘要", "reference": "参考号", "remittance": "汇款附言", "party": "交易对方", "debtor": "付款方", "creditor": "收款方"},
+      "date": {"BOOKING": "原始入账日期", "VALUE": "原始起息日期", "TRANSACTION": "原始交易日期", "UNKNOWN": "日期含义不明"}
     },
     "noHits": "没有符合筛选条件的流水",
     "unknownExcluded": "因入账日期不明而排除 {count} 笔流水",

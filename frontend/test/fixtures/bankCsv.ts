@@ -20,6 +20,7 @@ export const mollieMapping = {
     description: 'DESCRIPTION',
     reference: 'REFERENCE',
     account_identifier: null,
+    party: 'COUNTERPARTY', remittance: null,
   },
   delimiter: ';',
   decimal_separator: ',',

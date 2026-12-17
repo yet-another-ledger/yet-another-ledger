@@ -8,8 +8,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from jai.schemas.bank import BankAmountInput, BankEntryRead
+from jai.schemas.bank_import import BankDateObservation, BankEvidenceLocation
 from jai.schemas.bank_links import BankBusinessLinkKind
-from jai.schemas.bank_owner import BankClassification
+from jai.schemas.bank_owner import BankClassification, BankClassificationObservation
 
 type BankReviewView = Literal[
     "all",
@@ -26,6 +27,8 @@ type BankReviewReason = Literal[
     "bank_cutoff_unresolved",
     "classification_unresolved",
     "optional_business_link_missing",
+    "bank_evidence_batch",
+    "bank_evidence_conflict",
 ]
 type BankReviewText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -86,6 +89,31 @@ class BankReviewSourceNotFound(BaseModel):
     detail: Literal["BANK_SOURCE_NOT_FOUND"]
 
 
+class BankReviewEntryNotFound(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"detail": "BANK_ENTRY_NOT_FOUND"}]})
+
+    detail: Literal["BANK_ENTRY_NOT_FOUND"]
+
+
+type BankEvidenceKind = Literal[
+    "description", "reference", "remittance", "party", "debtor", "creditor"
+]
+
+
+class BankReviewEvidenceField(BaseModel):
+    kind: BankEvidenceKind
+    value: str
+    location: BankEvidenceLocation
+    source_label: str | None = None
+    reviewed: bool = False
+
+
+class BankReviewEvidenceMatch(BaseModel):
+    import_id: UUID
+    candidate_id: UUID
+    fields: list[BankReviewEvidenceField]
+
+
 class BankReviewRow(BankEntryRead):
     direction: BankReviewDirection
     classification: BankClassification
@@ -94,6 +122,35 @@ class BankReviewRow(BankEntryRead):
     link_version: int
     reasons: list[BankReviewReason]
     close_severity: Literal["blocker", "notice"] | None = None
+    evidence_matches: list[BankReviewEvidenceMatch] = Field(default_factory=list)
+
+
+class BankReviewObservation(BankClassificationObservation):
+    fields: list[BankReviewEvidenceField] = Field(default_factory=list)
+    dates: list[BankDateObservation] = Field(default_factory=list)
+
+
+class BankReviewDetail(BankReviewRow):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "source_id": "00000000-0000-4000-8000-000000000002",
+            "amount": "20.00",
+            "booking_date": "2026-01-02",
+            "value_date": None,
+            "transaction_date": None,
+            "direction": "inflow",
+            "classification": "UNCLASSIFIED",
+            "classification_version": 0,
+            "link_status": "unlinked",
+            "link_version": 0,
+            "reasons": ["classification_unresolved"],
+            "observations": [],
+            "evidence_matches": [],
+        }]},
+    )
+
+    observations: list[BankReviewObservation] = Field(default_factory=list)
 
 
 class BankReviewCounts(BaseModel):

@@ -83,6 +83,8 @@ from jai.schemas.bank_posting import (
     BankPostingReviewRequest,
 )
 from jai.schemas.bank_review import (
+    BankReviewDetail,
+    BankReviewEntryNotFound,
     BankReviewFilters,
     BankReviewLinkSearch,
     BankReviewList,
@@ -256,17 +258,33 @@ async def list_bank_review(
 @router.post("/review/search", responses={404: {"model": BankReviewSourceNotFound}})
 async def search_bank_review(
     filters: BankReviewSearch,
+    response: Response,
     user: User = Depends(_owner),
     session: AsyncSession = Depends(get_session, use_cache=False),
 ) -> BankReviewList:
+    response.headers["Cache-Control"] = "private, no-store"
     return await _bank_review(session, user, filters)
+
+
+@router.get("/review/{entry_id}", responses={404: {"model": BankReviewEntryNotFound}})
+async def get_bank_review(
+    entry_id: UUID,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankReviewDetail:
+    response.headers["Cache-Control"] = "private, no-store"
+    result = await bank_review.read_detail(session, _company(user), entry_id, get_storage())
+    if result is None:
+        raise HTTPException(status_code=404, detail="BANK_ENTRY_NOT_FOUND")
+    return result
 
 
 async def _bank_review(
     session: AsyncSession, user: User, filters: BankReviewSearch,
 ) -> BankReviewList:
     try:
-        return await bank_review.read_worklist(session, _company(user), filters)
+        return await bank_review.read_worklist(session, _company(user), filters, get_storage())
     except bank.BankSourceNotFound as exc:
         raise HTTPException(status_code=404, detail="BANK_SOURCE_NOT_FOUND") from exc
 

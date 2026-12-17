@@ -118,6 +118,8 @@ class BankCamtTransactionDetail(BaseModel):
     )
     direction: Literal["CRDT", "DBIT"] | None
     remittance: list[str]
+    remittance_fields: list[BankCamtReference] | None = None
+    party_names: list[BankCamtReference] | None = None
     remittance_documents: list[BankCamtRemittanceDocumentRead] = Field(
         default_factory=list, description="Structured remittance document numbers in source order."
     )
@@ -168,6 +170,7 @@ class BankCamtEntryRead(BaseModel):
     )
     references: list[BankCamtReference]
     remittance: list[str]
+    remittance_fields: list[BankCamtReference] | None = None
     external_details: BankCamtExternalDetailsRead | None = Field(
         default=None,
         description="Source evidence that transaction details are reported separately.",
@@ -292,6 +295,8 @@ class BankCsvColumns(BaseModel):
     balance_after: NonBlankText | None = None
     description: NonBlankText | None = None
     reference: NonBlankText | None = None
+    party: NonBlankText | None = None
+    remittance: NonBlankText | None = None
     account_identifier: NonBlankText | None = None
 
     @model_validator(mode="after")
@@ -350,6 +355,9 @@ class BankCsvCandidateRead(BaseModel):
     currency: str | None
     direction: Literal["CREDIT", "DEBIT"] | None
     fields: dict[str, str] = Field(description="Original cells by normalized header.")
+    text_columns: dict[Literal["description", "reference", "party", "remittance"], str] = Field(
+        default_factory=dict,
+    )
 
 
 class BankCsvStatementRead(BaseModel):

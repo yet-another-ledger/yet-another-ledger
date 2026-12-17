@@ -36,6 +36,9 @@ export type BankPostingDecision = BankSchemas['BankPostingDecision']
 export type BankPostingRequest = BankSchemas['BankPostingRequest']
 export type BankPostingResult = BankSchemas['BankPostingResult']
 export type BankReviewRow = BankSchemas['BankReviewRow']
+export type BankReviewDetail = BankSchemas['BankReviewDetail']
+export type BankReviewEvidenceMatch = BankSchemas['BankReviewEvidenceMatch']
+export type BankReviewEvidenceField = BankSchemas['BankReviewEvidenceField']
 export type BankReviewList = BankSchemas['BankReviewList']
 export type BankReviewSearch = BankSchemas['BankReviewSearch']
 export type BankReviewView = BankSchemas['BankReviewView']
@@ -120,6 +123,10 @@ export function readBankWorklist(filters: BankReviewSearch): Promise<BankReviewL
     if (value != null) query.set(key, String(value))
   }
   return get(query.size ? `${path}?${query}` : path)
+}
+
+export function readBankReviewDetail(id: string): Promise<BankReviewDetail> {
+  return get(`/api/v1/bank/review/${encodeURIComponent(id)}`)
 }
 
 export function confirmBankBusinessLinks(id: string, body: BankSchemas['BankBusinessLinkConfirm']): Promise<BankBusinessLinks> {

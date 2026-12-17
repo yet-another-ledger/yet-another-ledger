@@ -2320,6 +2320,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/review/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Bank Review */
+        get: operations["get_bank_review_api_v1_bank_review__entry_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/entries/{entry_id}/links": {
         parameters: {
             query?: never;
@@ -5469,6 +5486,8 @@ export interface components {
             references: components["schemas"]["BankCamtReference"][];
             /** Remittance */
             remittance: string[];
+            /** Remittance Fields */
+            remittance_fields?: components["schemas"]["BankCamtReference"][] | null;
             /** @description Source evidence that transaction details are reported separately. */
             external_details?: components["schemas"]["BankCamtExternalDetailsRead"] | null;
             /**
@@ -5590,6 +5609,10 @@ export interface components {
             direction: ("CRDT" | "DBIT") | null;
             /** Remittance */
             remittance: string[];
+            /** Remittance Fields */
+            remittance_fields?: components["schemas"]["BankCamtReference"][] | null;
+            /** Party Names */
+            party_names?: components["schemas"]["BankCamtReference"][] | null;
             /**
              * Remittance Documents
              * @description Structured remittance document numbers in source order.
@@ -5690,6 +5713,10 @@ export interface components {
             fields: {
                 [key: string]: string;
             };
+            /** Text Columns */
+            text_columns?: {
+                [key: string]: string;
+            };
         };
         /** BankCsvColumns */
         BankCsvColumns: {
@@ -5703,6 +5730,8 @@ export interface components {
             balance_after?: components["schemas"]["NonBlankText"] | null;
             description?: components["schemas"]["NonBlankText"] | null;
             reference?: components["schemas"]["NonBlankText"] | null;
+            party?: components["schemas"]["NonBlankText"] | null;
+            remittance?: components["schemas"]["NonBlankText"] | null;
             account_identifier?: components["schemas"]["NonBlankText"] | null;
         };
         /** BankCsvConfirmationRead */
@@ -5992,6 +6021,8 @@ export interface components {
              */
             evidence_count?: number;
         };
+        /** @enum {string} */
+        BankEvidenceKind: "description" | "reference" | "remittance" | "party" | "debtor" | "creditor";
         /** BankEvidenceLocation */
         BankEvidenceLocation: {
             /**
@@ -6898,6 +6929,67 @@ export interface components {
             /** Classified */
             classified: number;
         };
+        /**
+         * BankReviewDetail
+         * @example {
+         *       "amount": "20.00",
+         *       "booking_date": "2026-01-02",
+         *       "classification": "UNCLASSIFIED",
+         *       "classification_version": 0,
+         *       "direction": "inflow",
+         *       "evidence_matches": [],
+         *       "id": "00000000-0000-4000-8000-000000000001",
+         *       "link_status": "unlinked",
+         *       "link_version": 0,
+         *       "observations": [],
+         *       "reasons": [
+         *         "classification_unresolved"
+         *       ],
+         *       "source_id": "00000000-0000-4000-8000-000000000002"
+         *     }
+         */
+        BankReviewDetail: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Amount */
+            amount: string;
+            /** Value Date */
+            value_date?: string | null;
+            /** Transaction Date */
+            transaction_date?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Evidence Count
+             * @default 0
+             */
+            evidence_count?: number;
+            direction: components["schemas"]["BankReviewDirection"];
+            classification: components["schemas"]["BankClassification"];
+            /** Classification Version */
+            classification_version: number;
+            link_status: components["schemas"]["BankReviewLinkStatus"];
+            /** Link Version */
+            link_version: number;
+            /** Reasons */
+            reasons: components["schemas"]["BankReviewReason"][];
+            /** Close Severity */
+            close_severity?: ("blocker" | "notice") | null;
+            /** Evidence Matches */
+            evidence_matches?: components["schemas"]["BankReviewEvidenceMatch"][];
+            /** Observations */
+            observations?: components["schemas"]["BankReviewObservation"][];
+        };
         /** BankReviewDiagnostic */
         BankReviewDiagnostic: {
             /** Code */
@@ -6914,6 +7006,48 @@ export interface components {
         };
         /** @enum {string} */
         BankReviewDirection: "inflow" | "outflow" | "zero";
+        /**
+         * BankReviewEntryNotFound
+         * @example {
+         *       "detail": "BANK_ENTRY_NOT_FOUND"
+         *     }
+         */
+        BankReviewEntryNotFound: {
+            /**
+             * Detail
+             * @constant
+             */
+            detail: "BANK_ENTRY_NOT_FOUND";
+        };
+        /** BankReviewEvidenceField */
+        BankReviewEvidenceField: {
+            kind: components["schemas"]["BankEvidenceKind"];
+            /** Value */
+            value: string;
+            location: components["schemas"]["BankEvidenceLocation"];
+            /** Source Label */
+            source_label?: string | null;
+            /**
+             * Reviewed
+             * @default false
+             */
+            reviewed?: boolean;
+        };
+        /** BankReviewEvidenceMatch */
+        BankReviewEvidenceMatch: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /**
+             * Candidate Id
+             * Format: uuid
+             */
+            candidate_id: string;
+            /** Fields */
+            fields: components["schemas"]["BankReviewEvidenceField"][];
+        };
         /** BankReviewLinkSearch */
         BankReviewLinkSearch: {
             kind?: components["schemas"]["BankBusinessLinkKind"] | null;
@@ -6958,8 +7092,17 @@ export interface components {
             /** Page Size */
             page_size: number;
         };
+        /** BankReviewObservation */
+        BankReviewObservation: {
+            original: components["schemas"]["BankOriginalObservation"] | null;
+            reviewed: components["schemas"]["BankPostingObservation"];
+            /** Fields */
+            fields?: components["schemas"]["BankReviewEvidenceField"][];
+            /** Dates */
+            dates?: components["schemas"]["BankDateObservation"][];
+        };
         /** @enum {string} */
-        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing";
+        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing" | "bank_evidence_batch" | "bank_evidence_conflict";
         /** BankReviewRow */
         BankReviewRow: {
             /**
@@ -6998,6 +7141,8 @@ export interface components {
             reasons: components["schemas"]["BankReviewReason"][];
             /** Close Severity */
             close_severity?: ("blocker" | "notice") | null;
+            /** Evidence Matches */
+            evidence_matches?: components["schemas"]["BankReviewEvidenceMatch"][];
         };
         /**
          * BankReviewSearch
@@ -23434,6 +23579,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankReviewSourceNotFound"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_bank_review_api_v1_bank_review__entry_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReviewDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankReviewEntryNotFound"];
                 };
             };
             /** @description Validation Error */

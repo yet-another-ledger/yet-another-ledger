@@ -544,6 +544,8 @@
         "amount": "Amount",
         "currency": "Currency",
         "direction": "Debit or credit",
+        "party": "Counterparty name",
+        "remittance": "Remittance information",
         "account_identifier": "Statement account identifier (IBAN)"
       },
       "unmapped": "Unmapped",
@@ -768,10 +770,20 @@
     "closeSeverity": "Close impact",
     "severity": {"blocker": "Blocks close", "notice": "Notice"},
     "reasons": {
+      "bank_evidence_batch": "Batch or separately reported transaction details require review",
+      "bank_evidence_conflict": "Bank observations disagree",
       "booking_date_unknown": "Booking date unknown",
       "optional_business_link_missing": "Optional business link missing",
       "bank_cutoff_unresolved": "Booking date needs review",
       "classification_unresolved": "Classification required"
+    },
+    "evidence": {
+      "match": "Matched field",
+      "loading": "Loading bank evidence",
+      "loadFailed": "Could not load additional bank evidence.",
+      "retry": "Retry bank evidence",
+      "field": {"description": "Description", "reference": "Reference", "remittance": "Remittance", "party": "Counterparty", "debtor": "Debtor", "creditor": "Creditor"},
+      "date": {"BOOKING": "Reported booking date", "VALUE": "Reported value date", "TRANSACTION": "Reported transaction date", "UNKNOWN": "Printed date with unknown meaning"}
     },
     "noHits": "No entries match the filters",
     "unknownExcluded": "Entries excluded because the booking date is unknown: {count}",

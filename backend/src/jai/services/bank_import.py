@@ -790,6 +790,10 @@ async def open_original(
     return file.filename, _open_file(file, storage)
 
 
+def original_matches(content: bytes, size_bytes: int, sha256: str) -> bool:
+    return len(content) == size_bytes and hashlib.sha256(content).hexdigest() == sha256
+
+
 def _open_file(file: BankImportFile, storage: Storage) -> bytes:
     try:
         return storage.open(file.storage_key)

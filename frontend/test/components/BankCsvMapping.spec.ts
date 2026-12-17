@@ -133,6 +133,11 @@ describe('CSV mapping in the statement review', () => {
     )
     expect(column?.props('options').map(item => item.value)).toEqual(csvHeaders.filter(header => header !== 'COUNTERPARTY_IBAN' && header !== 'COUNTERPARTY'))
     expect(column?.props('value')).toBeNull()
+    const party = view.findAllComponents(NSelect).find(select =>
+      select.attributes('id') === 'bank-import-csv-column-select-party',
+    )
+    expect(party?.props('value')).toBe('COUNTERPARTY')
+    expect(view.get('label[for="bank-import-csv-column-party"]').text()).toBe('Counterparty name')
     expect(view.text()).toContain('The statement account has not been selected.')
     expect(view.find('#bank-import-csv-confirm').exists()).toBe(false)
     expect(sent(savedPath, 'GET')).toHaveLength(0)
@@ -233,7 +238,7 @@ describe('CSV mapping in the statement review', () => {
     await click(view, 'confirm')
     expect(sent(confirmPath, 'PUT')).toHaveLength(0)
 
-    setColumn(view, 'description', 'COUNTERPARTY')
+    setColumn(view, 'description', 'STATUS')
     await flushPromises()
     expect(view.find('#bank-import-csv-confirm').exists()).toBe(false)
     await setCoverage(view, '2026-04-30', '2026-04-01')
@@ -245,7 +250,7 @@ describe('CSV mapping in the statement review', () => {
       statements: [{ ...csvGroup, candidates: csvGroup.candidates.map(row => ({ ...row, balance_before: null })) }],
     })
     await click(view, 'dry-preview')
-    expect(bodies(previewPath, 'POST')[1].mapping.columns.description).toBe('COUNTERPARTY')
+    expect(bodies(previewPath, 'POST')[1].mapping.columns.description).toBe('STATUS')
     expect(view.text()).toContain('Running balances match')
     expect(confirmButton(view).disabled).toBe(false)
   })
@@ -268,7 +273,7 @@ describe('CSV mapping in the statement review', () => {
 
     const suggested = {
       status: 'SUGGESTED',
-      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'COUNTERPARTY' } },
+      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'STATUS' } },
     } satisfies S['BankCsvSuggestionRead']
     reply(suggestPath, 'POST', suggested)
     await click(view, 'ask-model')
@@ -292,7 +297,7 @@ describe('CSV mapping in the statement review', () => {
   it('retries the requested separator after a header read fails without replacing the edited draft', async () => {
     const view = await open()
     await setCoverage(view)
-    setColumn(view, 'description', 'COUNTERPARTY')
+    setColumn(view, 'description', 'STATUS')
     const pipeInspection = `${inspectionPath}?delimiter=%7C`
     const wrongFormat = { detail: { code: 'BANK_CSV_FORMAT', diagnostics: [] } } satisfies S['BankCsvErrorResponse']
     reply(pipeInspection, 'GET', wrongFormat, 400)
@@ -308,7 +313,7 @@ describe('CSV mapping in the statement review', () => {
     reply(previewPath, 'POST', csvDryPreview)
     await click(view, 'dry-preview')
     expect(bodies(previewPath, 'POST')[0]).toMatchObject({
-      mapping: { delimiter: '|', columns: { description: 'COUNTERPARTY' } }, coverage_start: '2026-04-01',
+      mapping: { delimiter: '|', columns: { description: 'STATUS' } }, coverage_start: '2026-04-01',
     })
   })
 
@@ -331,13 +336,13 @@ describe('CSV mapping in the statement review', () => {
 
     const updatedMapping: S['BankCsvMappingRead'] = {
       ...savedCsvMapping, version: 2,
-      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'COUNTERPARTY' } },
+      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'STATUS' } },
     }
     reply(savedPath, 'GET', updatedMapping)
     await click(view, 'refresh-mapping')
     expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-30')
     expect(view.text()).toContain('Version 2')
-    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
+    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('STATUS')
     expect(view.get<HTMLButtonElement>('#bank-import-csv-dry-preview').element.disabled).toBe(true)
 
     await click(view, 'keep-latest-mapping')
@@ -360,13 +365,13 @@ describe('CSV mapping in the statement review', () => {
     await click(view, 'dry-preview')
     const latest = csvConfirmed(3, null).preview
     const statement = latest.statements[0]!
-    const latestMapping = { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'COUNTERPARTY' } }
+    const latestMapping = { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'STATUS' } }
     statement.csv = { ...csvGroup.csv, mapping_confirmed: true, mapping: latestMapping }
     reply(`${importPath}/preview`, 'GET', latest)
     reply(savedPath, 'GET', noSavedCsvMapping)
     await click(view, 'refresh-review')
     expect(getSelect(view, 'bank-import-csv-source-select').props('value')).toBe(sourceId)
-    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
+    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('STATUS')
     expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-01')
     expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-30')
     expect(view.find('#bank-import-csv-reapply-draft-mapping').exists()).toBe(false)
@@ -397,13 +402,13 @@ describe('CSV mapping in the statement review', () => {
     statement.coverage_start = '2026-04-03'
     statement.csv = {
       ...csvGroup.csv, mapping_confirmed: true,
-      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'COUNTERPARTY' } },
+      mapping: { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'STATUS' } },
     }
     reply(`${importPath}/preview`, 'GET', latest)
     reply(`${sourcesPath}/${reviewedSource.id}/csv-mapping`, 'GET', { ...noSavedCsvMapping, source_id: reviewedSource.id })
     await click(view, 'refresh-review')
     expect(getSelect(view, 'bank-import-csv-source-select').props('value')).toBe(reviewedSource.id)
-    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
+    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('STATUS')
     expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-03')
     expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-28')
     expect(view.find('#bank-import-csv-keep-latest-coverage_end').exists()).toBe(false)
@@ -428,7 +433,7 @@ describe('CSV mapping in the statement review', () => {
     const draftMapping = {
       ...mollieMapping, delimiter: '|' as const, columns: { ...mollieMapping.columns, description: 'PAYMENT_TYPE' },
     }
-    const reviewedMapping = { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'COUNTERPARTY' } }
+    const reviewedMapping = { ...mollieMapping, columns: { ...mollieMapping.columns, description: 'STATUS' } }
     const draftHeadersPath = `${inspectionPath}?delimiter=%7C`
     setColumn(view, 'description', 'PAYMENT_TYPE')
     reply(draftHeadersPath, 'GET', { ...csvInspection, delimiter: '|', review_version: 2 })
@@ -449,7 +454,7 @@ describe('CSV mapping in the statement review', () => {
     reply(`${inspectionPath}?delimiter=%3B`, 'GET', { ...csvInspection, review_version: 4 })
     await click(view, 'refresh-review')
     expect(view.text()).toContain('The server reported review version 4.')
-    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
+    expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('STATUS')
     expect(view.get<HTMLButtonElement>('#bank-import-csv-reapply-draft-mapping').element.disabled).toBe(true)
 
     const latest = {
@@ -468,7 +473,7 @@ describe('CSV mapping in the statement review', () => {
     if (serverUsesDraft) {
       expect(view.find('#bank-import-csv-reapply-draft-mapping').exists()).toBe(false)
     } else {
-      expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
+      expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('STATUS')
       expect(view.get<HTMLButtonElement>('#bank-import-csv-dry-preview').element.disabled).toBe(true)
       reply(draftHeadersPath, 'GET', { ...csvInspection, delimiter: '|', review_version: 4 })
       await click(view, 'reapply-draft-mapping')
@@ -488,7 +493,7 @@ describe('CSV mapping in the statement review', () => {
   it('recovers from review conflicts and server validation while retaining the draft', async () => {
     const view = await open()
     await setCoverage(view)
-    setColumn(view, 'description', 'COUNTERPARTY')
+    setColumn(view, 'description', 'STATUS')
     const stale = {
       detail: { code: 'BANK_IMPORT_VERSION_CONFLICT', current_review_version: 3, status: 'READY' },
     } satisfies S['BankCsvConflictResponse']
@@ -504,7 +509,7 @@ describe('CSV mapping in the statement review', () => {
     reply(previewPath, 'POST', { ...csvDryPreview, review_version: 3 })
     await click(view, 'dry-preview')
     expect(bodies(previewPath, 'POST')[1]).toMatchObject({
-      expected_review_version: 3, mapping: { columns: { description: 'COUNTERPARTY' } },
+      expected_review_version: 3, mapping: { columns: { description: 'STATUS' } },
     })
     const invalid = {
       detail: {
