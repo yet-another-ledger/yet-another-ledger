@@ -1,0 +1,34 @@
+.bank-page {
+  display: grid;
+  gap: 16px;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px;
+  min-width: 0;
+}
+
+.bank-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bank-page-header h2 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bank-section-title {
+  margin: 0;
+  font: inherit;
+}
+
+@media (max-width: 640px) {
+  .bank-page {
+    padding: 14px;
+  }
+}

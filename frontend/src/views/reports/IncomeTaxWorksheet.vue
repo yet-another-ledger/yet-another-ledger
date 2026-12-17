@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { NAlert, NButton, NCard } from 'naive-ui'
+import { NAlert, NButton, NCard, NInputNumber } from 'naive-ui'
 import {
   fetchIncomeTaxWorksheet, type AnnualIncomeTaxWorksheet, type BookBalanceRow, type BookPosition,
   type IncomeTaxRow, type IncomeTaxSource,
@@ -36,8 +36,8 @@ const currentYear = Number(new Intl.DateTimeFormat('en-GB', {
   year: 'numeric',
   timeZone: 'Europe/Amsterdam',
 }).format(new Date()))
-const year = ref<number | ''>(readYear(route.query.year) ?? currentYear)
-const yearInput = ref<HTMLInputElement | null>(null)
+const year = ref<number | null>(readYear(route.query.year) ?? currentYear)
+const yearInput = ref<{ focus: () => void } | null>(null)
 const liveWorksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
 const worksheet = computed(() => props.snapshot ?? liveWorksheet.value)
 const selectedYear = computed(() => readYear(route.query.year))
@@ -150,7 +150,7 @@ async function load(selectedYear: number, savedKind: WorksheetEdit['kind'] | nul
   }
 }
 
-function loadYear(selectedYear: number | '') {
+function loadYear(selectedYear: number | null) {
   if (!isValidYear(selectedYear) || busy.value || editing.value) return
   if (selectedYear === readYear(route.query.year)) {
     void load(selectedYear)
@@ -185,29 +185,35 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
 </script>
 
 <template>
-  <NCard>
+  <div :class="{ 'worksheet-page': !snapshot }">
     <div class="worksheet">
       <header class="worksheet-header">
         <h2 v-if="snapshot">{{ t('bookYear.frozenWorksheet') }}</h2>
-        <div v-else>
+        <template v-else>
           <h1>{{ t('incomeTax.title') }}</h1>
           <nav v-if="selectedYear && !editing" class="annual-navigation" :aria-label="t('bookYear.navigation')">
-            <RouterLink :to="filingWorksheetLink(selectedYear)" data-filing-action="open">{{ t('incomeTax.filing.title') }}</RouterLink>
-            <RouterLink :to="{ name: 'report-book-year-preview', params: { year: selectedYear } }">
-              {{ t('bookYear.preview') }}
+            <RouterLink :to="filingWorksheetLink(selectedYear)" custom v-slot="{ href, navigate }">
+              <NButton tag="a" :href="href" data-filing-action="open" @click="navigate">{{ t('incomeTax.filing.title') }}</NButton>
+            </RouterLink>
+            <RouterLink :to="{ name: 'report-book-year-preview', params: { year: selectedYear } }" custom v-slot="{ href, navigate }">
+              <NButton tag="a" :href="href" @click="navigate">{{ t('bookYear.preview') }}</NButton>
             </RouterLink>
           </nav>
-        </div>
-        <form v-if="!snapshot" class="year-form" @submit.prevent="loadYear(year)">
-          <label>
-            {{ t('incomeTax.year') }}
-            <input ref="yearInput" v-model="year" type="number" :min="minYear" :max="maxYear" required :disabled="busy || !!editing" />
-          </label>
+        </template>
+      </header>
+
+      <NCard v-if="!snapshot" size="small">
+        <form class="year-form" @submit.prevent="loadYear(year)">
+          <label for="income-tax-year">{{ t('incomeTax.year') }}</label>
+          <NInputNumber
+            ref="yearInput" v-model:value="year" :min="minYear" :max="maxYear" :show-button="false"
+            :input-props="{ id: 'income-tax-year', inputmode: 'numeric', required: true }" :disabled="busy || !!editing"
+          />
           <NButton attr-type="submit" :loading="busy" :disabled="!validYear || busy || !!editing">
             {{ t('incomeTax.loadYear') }}
           </NButton>
         </form>
-      </header>
+      </NCard>
 
       <p v-if="saved" ref="savedNotice" tabindex="-1" role="status">{{ t(savedMessages[saved]) }}</p>
       <NAlert v-if="failed" type="error" role="alert">
@@ -216,7 +222,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
       <p v-if="busy" role="status">{{ t('incomeTax.loading') }}</p>
 
       <template v-if="worksheet">
-        <section aria-labelledby="accounting-basis-title">
+        <NCard tag="section" size="small" aria-labelledby="accounting-basis-title">
           <h2 id="accounting-basis-title" tabindex="-1">{{ t('incomeTax.accountingBasis') }}</h2>
           <dl class="worksheet-basis">
             <div>
@@ -264,9 +270,9 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
               </NButton>
             </div>
           </NAlert>
-        </section>
+        </NCard>
 
-        <section aria-labelledby="accrued-figures-title">
+        <NCard tag="section" size="small" aria-labelledby="accrued-figures-title">
           <h2 id="accrued-figures-title" tabindex="-1">
             {{ worksheet.currency ? t('incomeTax.accruedFigures', { currency: worksheet.currency }) : t('incomeTax.accruedFiguresNoCurrency') }}
           </h2>
@@ -312,7 +318,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
               <dd><IncomeTaxAmount :amount="worksheet.profit_loss.period_result" copyable /></dd>
             </div>
           </dl>
-        </section>
+        </NCard>
 
         <IncomeTaxAllocationEditor
           v-if="editing?.kind === 'allocation'"
@@ -352,7 +358,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         />
 
         <template v-if="worksheet.edition && worksheet.availability === 'supported' && !accountingBasisUnavailable && worksheet.profit_loss">
-          <section aria-labelledby="unmapped-title">
+          <NCard tag="section" size="small" aria-labelledby="unmapped-title">
             <h2 id="unmapped-title" tabindex="-1">{{ t('incomeTax.unmapped') }}</h2>
             <dl class="worksheet-basis">
               <div>
@@ -370,29 +376,29 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
               v-else :sources="unmapped" :labels="labels" :disabled="!!editing" :read-only="!!snapshot"
               @edit="startEditing({ kind: 'allocation', source: $event })"
             />
-          </section>
+          </NCard>
 
-          <section aria-labelledby="filing-rows-title">
+          <NCard tag="section" size="small" aria-labelledby="filing-rows-title">
             <h2 id="filing-rows-title" tabindex="-1">{{ t('incomeTax.filingRows') }}</h2>
             <details v-for="[section, rows] in sections" :key="section" class="filing-section" :open="section === 'profit_loss'">
               <summary>{{ t(`incomeTax.section.${section}`) }}</summary>
               <div class="filing-table-wrapper" role="region" :aria-label="t(`incomeTax.section.${section}`)" tabindex="0">
-                <table class="filing-table" :aria-label="t(`incomeTax.section.${section}`)">
-                  <thead>
-                    <tr>
-                      <th scope="col">{{ t('incomeTax.field') }}</th>
-                      <th scope="col">{{ t('incomeTax.systemAmount') }}</th>
-                      <th scope="col">{{ t('incomeTax.allocationDelta') }}</th>
-                      <th scope="col">{{ t('incomeTax.supplementalDelta') }}</th>
-                      <th scope="col">{{ t('incomeTax.resultAmount') }}</th>
-                      <th scope="col">{{ t('incomeTax.inputStatus') }}</th>
-                      <th scope="col">{{ t('incomeTax.sources') }}</th>
+                <table class="filing-table" role="table" :aria-label="t(`incomeTax.section.${section}`)">
+                  <thead role="rowgroup">
+                    <tr role="row">
+                      <th scope="col" role="columnheader">{{ t('incomeTax.field') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.systemAmount') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.allocationDelta') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.supplementalDelta') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.resultAmount') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.inputStatus') }}</th>
+                      <th scope="col" role="columnheader">{{ t('incomeTax.sources') }}</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody role="rowgroup">
                     <template v-for="row in rows" :key="row.id">
-                      <tr :id="`income-tax-row-${row.id}`" :data-field-id="row.id" tabindex="-1">
-                        <th scope="row">
+                      <tr :id="`income-tax-row-${row.id}`" :data-field-id="row.id" role="row" tabindex="-1">
+                        <th scope="row" role="rowheader">
                           <div :class="{ 'filing-detail': parentLabels.has(row.id) }">
                             <span class="filing-label" :lang="filingLabelLanguage">{{ row.label }}</span>
                             <small v-if="parentLabels.has(row.id)" class="row-meta">
@@ -414,11 +420,12 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                             </a>
                           </div>
                         </th>
-                        <td><IncomeTaxAmount :amount="row.system_amount" /></td>
-                        <td><IncomeTaxAmount :amount="row.allocation_delta" /></td>
-                        <td><IncomeTaxAmount :amount="row.supplemental_delta" /></td>
-                        <td><IncomeTaxAmount :amount="row.amount" copyable /></td>
-                        <td>
+                        <td role="cell"><span class="filing-mobile-label" aria-hidden="true">{{ t('incomeTax.systemAmount') }}</span><IncomeTaxAmount :amount="row.system_amount" /></td>
+                        <td role="cell"><span class="filing-mobile-label" aria-hidden="true">{{ t('incomeTax.allocationDelta') }}</span><IncomeTaxAmount :amount="row.allocation_delta" /></td>
+                        <td role="cell"><span class="filing-mobile-label" aria-hidden="true">{{ t('incomeTax.supplementalDelta') }}</span><IncomeTaxAmount :amount="row.supplemental_delta" /></td>
+                        <td role="cell"><span class="filing-mobile-label" aria-hidden="true">{{ t('incomeTax.resultAmount') }}</span><IncomeTaxAmount :amount="row.amount" copyable /></td>
+                        <td role="cell" class="filing-status">
+                          <span class="filing-mobile-label" aria-hidden="true">{{ t('incomeTax.inputStatus') }}</span>
                           {{ t(`incomeTax.status.${row.input_status}`) }}
                           <small v-if="row.provisional">{{ t('incomeTax.basisStatus.provisional') }}</small>
                           <small v-if="row.supplement_needs_review">{{ t('incomeTax.supplement.needsReview') }}</small>
@@ -426,7 +433,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                             {{ t('incomeTax.inputUnavailable') }}
                           </small>
                         </td>
-                        <td>
+                        <td role="cell" class="filing-actions">
                           <NButton
                             v-if="row.source_ids.length"
                             size="small"
@@ -458,8 +465,9 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                         v-show="expandedRowId === row.id"
                         :id="`income-tax-source-row-${row.id}`"
                         class="filing-source-row"
+                        role="row"
                       >
-                        <td colspan="7">
+                        <td colspan="7" role="cell">
                           <IncomeTaxSources
                             v-if="expandedRowId === row.id"
                             :sources="findSources(row.source_ids)"
@@ -475,53 +483,54 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
                 </table>
               </div>
             </details>
-          </section>
+          </NCard>
         </template>
       </template>
     </div>
-  </NCard>
+  </div>
 </template>
 
 <style scoped>
+.worksheet-page {
+  max-width: 960px;
+  margin-inline: auto;
+  padding: 24px 16px;
+}
 .worksheet {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1.5rem;
+  gap: 16px;
+  overflow-wrap: anywhere;
 }
-.worksheet h1, .worksheet h2 { margin: 0 0 0.5rem; }
-.worksheet h1 { font-size: 1.5rem; }
-.worksheet h2 { font-size: 1.15rem; }
-.worksheet-header, .year-form, .year-form label, .published-years {
+.worksheet h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.worksheet h2 { margin: 0 0 0.5rem; font-size: 1.15rem; }
+.worksheet > p { margin: 0; }
+.worksheet :deep(.worksheet-amount) { max-width: 100%; }
+.worksheet :deep(.worksheet-amount code) { min-width: 0; white-space: normal; }
+.worksheet-header, .annual-navigation, .year-form, .published-years {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 8px 12px;
 }
 .worksheet-header { justify-content: space-between; }
-.worksheet-header a { color: inherit; }
-.annual-navigation { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
-.year-form input {
-  box-sizing: border-box;
-  width: 6rem;
-  border: 1px solid var(--n-border-color, #bbb);
-  border-radius: 0.2rem;
-  background: var(--n-color, Canvas);
-  color: inherit;
-  font: inherit;
-  padding: 0.25rem 0.5rem;
-}
+.year-form .n-input-number { width: 7rem; }
 .published-years { margin-top: 0.5rem; }
 .worksheet-basis, .figure-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.5rem;
+  gap: 0.75rem 1rem;
   margin: 0.5rem 0;
 }
+.worksheet-basis {
+  display: flex;
+  flex-wrap: wrap;
+}
+.figure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+}
+.worksheet-basis dt, .figure-grid dt { font-size: 0.875rem; }
 .figure-grid > div {
-  flex: 1 0 10rem;
-  padding: 0.65rem 0.85rem;
-  border: 1px solid var(--n-border-color, #ddd);
-  border-radius: 0.25rem;
+  padding: 0.5rem 0;
 }
 .figure-grid dd { font-size: 1.1rem; font-weight: 600; }
 .figure-grid small { font-weight: normal; }
@@ -533,20 +542,30 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
   padding-block: 0.65rem;
   font-weight: 600;
 }
-.filing-table-wrapper { overflow-x: auto; }
+.filing-table-wrapper { container: filing-table / inline-size; }
 .filing-table {
   border-collapse: collapse;
-  min-width: 55rem;
+  table-layout: fixed;
   width: 100%;
   text-align: start;
 }
+.filing-table thead th { background: var(--n-th-color, rgba(127, 127, 127, 0.1)); }
+.filing-table thead th:first-child { width: 34%; }
+.filing-table thead th:nth-last-child(2) { width: 12%; }
+.filing-table thead th:last-child { width: 15%; }
 .filing-table th, .filing-table td {
   border-bottom: 1px solid var(--n-border-color, #ddd);
-  padding: 0.65rem;
+  padding: 0.55rem 0.4rem;
   text-align: start;
   vertical-align: top;
 }
-.filing-table th[scope='row'] { font-weight: normal; width: 40%; }
+.filing-table th[scope='row'] { font-weight: normal; }
+.filing-actions :deep(.n-button) {
+  max-width: 100%;
+  min-height: var(--n-height);
+  height: auto;
+  white-space: normal;
+}
 .filing-label { font-weight: 650; }
 .filing-detail { padding-inline-start: 1rem; }
 .explanation { margin-block: 0.25rem; }
@@ -554,6 +573,38 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
 .edit-supplement { display: flex; margin-block-start: 0.35rem; }
 .row-meta, small { opacity: 0.82; }
 small { display: block; font-size: 0.8em; }
-.guidance { color: inherit; display: inline-block; margin-inline-start: 0.65rem; }
+.guidance { color: inherit; display: inline-block; }
 .filing-source-row td { padding-inline: 1rem; }
+.filing-mobile-label { display: none; }
+
+@container filing-table (max-width: 46rem) {
+  .filing-table, .filing-table tbody { display: block; }
+  .filing-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .filing-table tbody tr:not(.filing-source-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-block-start: 1px solid var(--n-border-color);
+    padding-block: 0.5rem;
+  }
+  .filing-table th, .filing-table td { min-width: 0; border: 0; padding: 0.3rem 0.4rem; }
+  .filing-table th, .filing-status, .filing-actions { grid-column: 1 / -1; }
+  .filing-source-row, .filing-source-row td { display: block; }
+  .filing-detail { padding-inline-start: 0; }
+  .filing-mobile-label { display: block; font-size: 0.8rem; font-weight: 600; }
+}
+
+@media (max-width: 600px) {
+  .worksheet-page { padding: 16px 14px; }
+  .worksheet { gap: 12px; }
+  .worksheet-header { align-items: flex-start; flex-direction: column; }
+  .worksheet > .n-card > :deep(.n-card__content) { padding-inline: 12px; }
+  .figure-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

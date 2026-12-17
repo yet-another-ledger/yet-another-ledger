@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
 import {
   classifyBankEntry,
   linkBankOwnerHistory,
@@ -362,20 +362,16 @@ onMounted(() => {
         <form v-else class="bank-decision-stack bank-decision-form" @submit.prevent="save">
           <p v-if="draftTargetChanged" role="status">{{ t('bankDecision.targetChanged') }}</p>
           <template v-if="draft.kind === 'classify'">
-            <label class="bank-decision-field" for="bank-entry-classification">
-              {{ t('bankDecision.classificationLabel') }}
-              <select
-                id="bank-entry-classification" v-model="draft.classification"
-                class="bank-decision-control" :disabled="saving" required
-                @change="confirmedDistinct = false"
-              >
-                <option disabled value="">{{ t('bankDecision.chooseClassification') }}</option>
-                <option
-                  v-for="classification in classifications" :key="classification" :value="classification"
-                  :disabled="classification === detail.current.classification || classificationUnavailable(classification)"
-                >{{ t(`bankDecision.classification.${classification}`) }}</option>
-              </select>
-            </label>
+            <n-form-item :label="t('bankDecision.classificationLabel')"
+              :label-props="{ for: 'bank-entry-classification' }" required>
+              <n-select
+                :value="draft.classification || null" :input-props="{ id: 'bank-entry-classification' }"
+                :placeholder="t('bankDecision.chooseClassification')" :disabled="saving" filterable
+                :options="classifications.map(value => ({ value, label: t(`bankDecision.classification.${value}`),
+                  disabled: value === detail?.current.classification || classificationUnavailable(value) }))"
+                @update:value="draft.classification = $event; confirmedDistinct = false"
+              />
+            </n-form-item>
             <p v-if="!detail.entry.booking_date">{{ t('bankDecision.bookingNeeded') }}</p>
             <p v-if="!detail.transfer_candidates.length">{{ t('bankDecision.noCounterparts') }}</p>
             <template v-if="hasPossibleDuplicate">
@@ -387,56 +383,44 @@ onMounted(() => {
                 <n-button :disabled="!canStart || needsReview || draftTargetChanged" @click="start('link', draft.reason)">
                   {{ t('bankDecision.linkEvidence') }}
                 </n-button>
-                <label>
-                  <input v-model="confirmedDistinct" type="checkbox" :disabled="busy || loadFailed || needsReview" />
+                <n-checkbox v-model:checked="confirmedDistinct" :disabled="busy || loadFailed || needsReview">
                   {{ t('bankDecision.confirmSeparateMovement') }}
-                </label>
+                </n-checkbox>
               </div>
             </template>
             <template v-if="draft.classification === 'INTERNAL_TRANSFER'">
               <p>{{ t('bankDecision.transferHint') }}</p>
-              <label class="bank-decision-field" for="bank-entry-counterpart">
-                {{ t('bankDecision.counterpartLabel') }}
-                <select
-                  id="bank-entry-counterpart" v-model="draft.counterpartId"
-                  class="bank-decision-control" :disabled="saving" required
-                >
-                  <option disabled value="">{{ t('bankDecision.chooseCounterpart') }}</option>
-                  <option
-                    v-for="candidate in detail.transfer_candidates"
-                    :key="candidate.entry.id" :value="candidate.entry.id"
-                  >{{ entryLabel(candidate.entry) }}</option>
-                </select>
-              </label>
+              <n-form-item :label="t('bankDecision.counterpartLabel')" :label-props="{ for: 'bank-entry-counterpart' }" required>
+                <n-select
+                  :value="draft.counterpartId || null" :input-props="{ id: 'bank-entry-counterpart' }"
+                  :placeholder="t('bankDecision.chooseCounterpart')" :disabled="saving" filterable
+                  :options="detail.transfer_candidates.map(({ entry }) => ({ value: entry.id, label: entryLabel(entry) }))"
+                  @update:value="draft.counterpartId = $event"
+                />
+              </n-form-item>
               <p v-if="transferCandidate">{{ entryLabel(transferCandidate.entry) }}</p>
             </template>
           </template>
           <template v-else-if="draft.kind === 'link'">
             <p>{{ t('bankDecision.linkHint') }}</p>
             <p v-if="detail.current.classification !== 'UNCLASSIFIED'">{{ t('bankDecision.linkCorrectsClassification') }}</p>
-            <label class="bank-decision-field" for="bank-entry-manual">
-              {{ t('bankDecision.manualCandidate') }}
-              <select
-                id="bank-entry-manual" v-model="draft.movementId"
-                class="bank-decision-control" :disabled="saving" required
-              >
-                <option disabled value="">{{ t('bankDecision.chooseMovement') }}</option>
-                <option
-                  v-for="movement in detail.manual_candidates"
-                  :key="movement.id" :value="movement.id"
-                >{{ movementLabel(movement) }}</option>
-              </select>
-            </label>
+            <n-form-item :label="t('bankDecision.manualCandidate')" :label-props="{ for: 'bank-entry-manual' }" required>
+              <n-select
+                :value="draft.movementId || null" :input-props="{ id: 'bank-entry-manual' }"
+                :placeholder="t('bankDecision.chooseMovement')" :disabled="saving" filterable
+                :options="detail.manual_candidates.map(item => ({ value: item.id, label: movementLabel(item) }))"
+                @update:value="draft.movementId = $event"
+              />
+            </n-form-item>
             <BankOwnerMovementFacts v-if="manualCandidate" :movement="manualCandidate" />
           </template>
           <p v-else>{{ t(draft.kind === 'unlink' ? 'bankDecision.unlinkHint' : 'bankDecision.unpairHint') }}</p>
-          <label class="bank-decision-field" for="bank-entry-reason">
-            {{ t('bankDecision.reason') }}
-            <textarea
-              id="bank-entry-reason" v-model="draft.reason"
-              class="bank-decision-control" :disabled="saving" required
-            ></textarea>
-          </label>
+          <n-form-item :label="t('bankDecision.reason')" :label-props="{ for: 'bank-entry-reason' }" required>
+            <n-input
+              v-model:value="draft.reason" type="textarea"
+              :input-props="{ id: 'bank-entry-reason', required: true }" :disabled="saving"
+            />
+          </n-form-item>
           <div class="bank-decision-actions">
             <n-button :disabled="busy" @click="cancelDraft">{{ t('common.cancel') }}</n-button>
             <n-button attr-type="submit" type="primary" :loading="saving" :disabled="!canSave">

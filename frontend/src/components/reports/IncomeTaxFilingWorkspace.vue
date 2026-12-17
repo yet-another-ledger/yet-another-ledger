@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { NAlert, NButton } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
 import { ApiError } from '../../api/http'
 import {
   fetchFilingRevision, fetchFilingWorkspace, filingError, previewFiling, saveFiling,
@@ -47,7 +47,7 @@ const error = ref<LocalError | FilingErrorDetail['code'] | null>(null)
 const review = ref<{ command: FilingPreviewCommand; result: FilingPreview } | null>(null)
 const editHeading = ref<HTMLElement | null>(null)
 const reviewHeading = ref<HTMLElement | null>(null)
-const editTrigger = ref<HTMLElement | null>(null)
+const editTrigger = ref<{ $el: HTMLElement } | null>(null)
 const errorNotice = ref<HTMLElement | null>(null)
 const savedNotice = ref<HTMLElement | null>(null)
 const year = computed(() => workspace.value.basis.book_year.year)
@@ -135,6 +135,14 @@ async function loadReference(current: FilingWorkspace) {
   return fetchFilingRevision(current.basis.book_year.year, previous.version)
 }
 
+function decisionOptions(row: FilingRow) {
+  return (['unknown', 'amount', 'applicable', 'not_applicable'] as const).map(value => ({
+    value,
+    label: t(`incomeTax.filing.decisionKind.${value}`),
+    disabled: value === 'not_applicable' && row.applicability === 'always',
+  }))
+}
+
 function fieldLabel(key: FormField, kind: DraftValue['kind']) {
   if (key === 'source_reference' && kind === 'amount') return t('incomeTax.filing.amountSource')
   return t(`incomeTax.filing.formField.${key}`)
@@ -177,7 +185,7 @@ async function cancelEdit() {
   refreshed.value = false
   if (!stale.value) clearError()
   await nextTick()
-  editTrigger.value?.focus()
+  editTrigger.value?.$el.focus()
 }
 
 async function rejected(cause: unknown, fallback: 'previewFailed' | 'saveFailed') {
@@ -333,12 +341,12 @@ async function loadCurrent() {
     </div>
 
     <div v-if="!editing && !stale && !needsRefresh && workspace.state !== 'unavailable'">
-      <button ref="editTrigger" class="edit-trigger" type="button" data-filing-action="edit" :disabled="!!busy" @click="startEdit">
+      <NButton ref="editTrigger" type="primary" data-filing-action="edit" :disabled="!!busy" @click="startEdit">
         {{ t(workspace.basis.work_state === 'open' ? 'incomeTax.filing.editDraft' : 'incomeTax.filing.revise') }}
-      </button>
+      </NButton>
     </div>
 
-    <section v-if="editing" class="editor" aria-labelledby="filing-editor-heading">
+    <NCard v-if="editing" tag="section" size="small" class="editor" aria-labelledby="filing-editor-heading">
       <h2 id="filing-editor-heading" ref="editHeading" tabindex="-1">
         {{ t(workspace.basis.work_state === 'open' ? 'incomeTax.filing.editDraft' : 'incomeTax.filing.revise') }}
       </h2>
@@ -360,7 +368,7 @@ async function loadCurrent() {
         </dl>
       </section>
 
-      <form class="editor-form" @submit.prevent="preview">
+      <NForm class="editor-form" :disabled="!!busy || stale" @submit.prevent="preview">
         <fieldset v-for="row in rows" :key="row.id" :data-filing-edit-row="row.id" :disabled="!!busy || stale">
           <legend :lang="labelLanguage">{{ row.label }}</legend>
           <div v-if="refreshed && forms[row.id]" class="current-input">
@@ -368,42 +376,41 @@ async function loadCurrent() {
             <IncomeTaxFilingDecision :decision="currentDecision(row)" />
           </div>
           <div class="fields">
-            <label>
-              {{ t('incomeTax.filing.decision') }}
-              <select :value="formFor(row).kind" data-filing-field="decision"
-                @change="update(row, 'kind', ($event.target as HTMLSelectElement).value as DraftValue['kind'])">
-                <option v-for="kind in (['unknown', 'amount', 'applicable', 'not_applicable'] as const)" :key="kind" :value="kind"
-                  :disabled="kind === 'not_applicable' && row.applicability === 'always'">
-                  {{ t(`incomeTax.filing.decisionKind.${kind}`) }}
-                </option>
-              </select>
-            </label>
+            <NFormItem :label="t('incomeTax.filing.decision')" :show-feedback="false">
+              <NSelect :value="formFor(row).kind" data-filing-field="decision" :options="decisionOptions(row)"
+                :aria-label="t('incomeTax.filing.decision')" role="group"
+                @update:value="update(row, 'kind', $event as DraftValue['kind'])" />
+            </NFormItem>
             <template v-if="formFor(row).kind !== 'unknown'">
-              <label v-if="formFor(row).kind === 'amount'">
-                {{ t('incomeTax.filing.amount') }}
-                <input :value="formFor(row).amount" data-filing-field="amount" inputmode="decimal"
-                  maxlength="19" required :aria-describedby="`filing-amount-hint-${row.id}`"
-                  @input="update(row, 'amount', ($event.target as HTMLInputElement).value)" />
-                <small :id="`filing-amount-hint-${row.id}`">
-                  {{ t(row.sign === 'signed' ? 'incomeTax.amountHint' : 'incomeTax.filing.unsignedAmountHint') }}
-                  {{ t('incomeTax.supplement.zeroHint') }}
-                </small>
-              </label>
-              <label v-for="field in (['applicability_basis', 'source_reference'] as const)" :key="field">
-                {{ fieldLabel(field, formFor(row).kind) }}
-                <input :value="formFor(row)[field]" :data-filing-field="field" maxlength="4000" required
-                  @input="update(row, field, ($event.target as HTMLInputElement).value)" />
-              </label>
-              <label v-if="formFor(row).kind === 'amount'">
-                {{ t('incomeTax.filing.optionalApplicabilitySource') }}
-                <input :value="formFor(row).applicability_source_reference" data-filing-field="applicability_source_reference" maxlength="4000"
-                  @input="update(row, 'applicability_source_reference', ($event.target as HTMLInputElement).value)" />
-              </label>
-              <label>
-                {{ t('incomeTax.filing.optionalNote') }}
-                <textarea :value="formFor(row).note" rows="2" data-filing-field="note" maxlength="4000"
-                  @input="update(row, 'note', ($event.target as HTMLTextAreaElement).value)" />
-              </label>
+              <NFormItem v-if="formFor(row).kind === 'amount'" :label="t('incomeTax.filing.amount')"
+                :label-props="{ for: `filing-amount-${row.id}` }" required>
+                <NInput :value="formFor(row).amount" :maxlength="19" data-filing-field="amount"
+                  :input-props="{ id: `filing-amount-${row.id}`, inputmode: 'decimal', required: true,
+                    'aria-describedby': `filing-amount-hint-${row.id}` }"
+                  @update:value="update(row, 'amount', $event)" />
+                <template #feedback>
+                  <span :id="`filing-amount-hint-${row.id}`">
+                    {{ t(row.sign === 'signed' ? 'incomeTax.amountHint' : 'incomeTax.filing.unsignedAmountHint') }}
+                    {{ t('incomeTax.supplement.zeroHint') }}
+                  </span>
+                </template>
+              </NFormItem>
+              <NFormItem v-for="field in (['applicability_basis', 'source_reference'] as const)" :key="field"
+                :label="fieldLabel(field, formFor(row).kind)" :label-props="{ for: `filing-${field}-${row.id}` }" :show-feedback="false" required>
+                <NInput :value="formFor(row)[field]" :maxlength="4000" :data-filing-field="field"
+                  :input-props="{ id: `filing-${field}-${row.id}`, required: true }"
+                  @update:value="update(row, field, $event)" />
+              </NFormItem>
+              <NFormItem v-if="formFor(row).kind === 'amount'" :label="t('incomeTax.filing.optionalApplicabilitySource')"
+                :label-props="{ for: `filing-applicability-source-${row.id}` }" :show-feedback="false">
+                <NInput :value="formFor(row).applicability_source_reference" :maxlength="4000" data-filing-field="applicability_source_reference"
+                  :input-props="{ id: `filing-applicability-source-${row.id}` }"
+                  @update:value="update(row, 'applicability_source_reference', $event)" />
+              </NFormItem>
+              <NFormItem :label="t('incomeTax.filing.optionalNote')" :label-props="{ for: `filing-note-${row.id}` }" :show-feedback="false">
+                <NInput :value="formFor(row).note" type="textarea" :rows="2" :maxlength="4000" data-filing-field="note"
+                  :input-props="{ id: `filing-note-${row.id}` }" @update:value="update(row, 'note', $event)" />
+              </NFormItem>
             </template>
           </div>
         </fieldset>
@@ -414,7 +421,7 @@ async function loadCurrent() {
           </NButton>
           <NButton :disabled="!!busy" @click="cancelEdit">{{ t('incomeTax.cancelEdit') }}</NButton>
         </div>
-      </form>
+      </NForm>
 
       <section v-if="review" aria-labelledby="filing-preview-heading" class="review" data-filing-preview>
         <h3 id="filing-preview-heading" ref="reviewHeading" tabindex="-1">{{ t('incomeTax.filing.previewTitle') }}</h3>
@@ -440,18 +447,18 @@ async function loadCurrent() {
           {{ t('incomeTax.filing.indicativeProfit') }}
           <IncomeTaxAmount :amount="review.result.projection.totals.indicative_fiscal_profit" copyable />
         </p>
-        <form class="actions save-form" @submit.prevent="save">
-          <label>
-            {{ t('incomeTax.reason') }}
-            <textarea v-model="reason" data-filing-field="reason" maxlength="4000" required :disabled="!!busy" />
-          </label>
+        <NForm class="actions save-form" :disabled="!!busy || stale" @submit.prevent="save">
+          <NFormItem :label="t('incomeTax.reason')" :label-props="{ for: 'filing-save-reason' }" :show-feedback="false" required>
+            <NInput v-model:value="reason" type="textarea" :rows="2" :maxlength="4000" data-filing-field="reason"
+              :input-props="{ id: 'filing-save-reason', required: true }" />
+          </NFormItem>
           <NButton attr-type="submit" type="primary" data-filing-action="save" :loading="busy === 'save'"
             :disabled="!!busy || stale || !reason.trim()">
             {{ t(workspace.basis.work_state === 'open' ? 'incomeTax.filing.saveDraft' : 'incomeTax.filing.saveRevision') }}
           </NButton>
-        </form>
+        </NForm>
       </section>
-    </section>
+    </NCard>
 
     <IncomeTaxFilingProjection v-if="workspace.state !== 'unavailable' || workspace.projection.rows.length"
       :projection="workspace.projection" :label-language="labelLanguage" />
@@ -459,21 +466,17 @@ async function loadCurrent() {
 </template>
 
 <style scoped>
-.workspace, .editor, .editor-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.workspace, .editor :deep(> .n-card__content), .editor-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 h2, h3, h4, p { margin-block: 0 0.4rem; }
 h2 { font-size: 1.15rem; }
 h3 { font-size: 1.05rem; }
 a { color: inherit; }
-.reference, .editor, .review { border: 1px solid var(--n-border-color, #bbb); border-radius: 0.4rem; padding: 0.75rem; }
-.edit-trigger, select, input, textarea { font: inherit; color: inherit; background: var(--n-color, Canvas); }
-select, input, textarea, .edit-trigger { border: 1px solid var(--n-border-color, #bbb); border-radius: 0.25rem; padding: 0.3rem 0.45rem; }
-.edit-trigger { cursor: pointer; }
+.reference, .review { border: 1px solid var(--n-border-color, #bbb); border-radius: 0.4rem; padding: 0.75rem; }
 fieldset { min-width: 0; border: 1px solid var(--n-border-color, #bbb); border-radius: 0.35rem; padding: 0.55rem 0.65rem; }
 legend { font-weight: 650; }
 .fields, .basis-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.45rem 0.8rem; }
-label { display: grid; gap: 0.2rem; align-content: start; }
 .actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
-.save-form label { width: min(28rem, 100%); }
+.save-form .n-form-item { width: min(28rem, 100%); }
 .current-input, .retained-row { margin-block: 0 0.45rem; }
 .retained-row dd { margin-inline-start: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .retained-row dt { font-weight: 650; }

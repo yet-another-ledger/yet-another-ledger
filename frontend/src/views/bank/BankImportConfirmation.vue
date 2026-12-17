@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NInput, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NFormItem, NInput, NTag } from 'naive-ui'
 import {
   confirmBankImport,
   previewBankPostingPlan,
@@ -26,6 +26,7 @@ import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vu
 import { bankEntryLink } from '../../components/reports/bookYearNavigation'
 import BankPostingObservation from './BankPostingObservation.vue'
 import BankPostingOverlapReview from './BankPostingOverlapReview.vue'
+import BankRouteButton from '../../components/RouteButton.vue'
 import { overlapChoices, overlapEvidence, postingDecision, selectedChoice, type PostingDraft } from './bankPostingReview'
 
 const props = defineProps<{
@@ -337,9 +338,9 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
           <h4 id="bank-posting-evidence-result">{{ t('bankImport.posting.evidenceAdded') }}</h4>
           <ul class="posting-issues">
             <li v-for="year in result.evidence_years" :key="year">
-              <RouterLink :data-bank-evidence-year="year" :to="{ name: 'report-book-year-versions', params: { year } }">
+              <BankRouteButton size="small" :data-bank-evidence-year="year" :to="{ name: 'report-book-year-versions', params: { year } }">
                 {{ t('bookYear.historyHeading', { year }) }}
-              </RouterLink>
+              </BankRouteButton>
             </li>
           </ul>
         </section>
@@ -385,7 +386,7 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
                   :evidence-location="evidenceLocation" :show-value="showValue" />
                 <p>{{ t(match.action === 'MATCH' ? 'bankImport.posting.matchedAutomatically' : 'bankImport.posting.matchedManually') }}
                   · {{ new Intl.ListFormat(locale).format(match.evidence_years.map(String)) }}
-                  · <RouterLink :to="bankEntryLink(match.entry_id, group.source_id)">{{ t('bookYear.openEntry') }}</RouterLink>
+                  <BankRouteButton size="small" :to="bankEntryLink(match.entry_id, group.source_id)">{{ t('bookYear.openEntry') }}</BankRouteButton>
                 </p>
                 <p v-if="match.reason" class="posting-note">{{ match.reason }}</p>
               </li>
@@ -398,7 +399,7 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
           <n-button text @click="refreshLedger">{{ t('bankImport.posting.refreshLedger') }}</n-button>
         </n-alert>
         <div class="import-actions">
-          <RouterLink :to="{ name: 'bank-ledger' }">{{ t('bankImport.posting.viewLedger') }}</RouterLink>
+          <BankRouteButton :to="{ name: 'bank-ledger' }">{{ t('bankImport.posting.viewLedger') }}</BankRouteButton>
         </div>
       </section>
 
@@ -454,16 +455,16 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
                     <dd>{{ money(issue.reported_balance, group.currency) }}</dd>
                   </div>
                 </dl>
-                <RouterLink
+                <BankRouteButton size="small"
                   v-if="(issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT' || issue.code === 'ACCOUNT_CLOSURE_DATE_CONFLICT') && group.source_id"
                   :to="{ name: 'bank-ledger', query: { account: group.source_id } }"
                 >
                   {{ t(issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT'
                     ? 'bankImport.posting.reviewAccountOpening' : 'bankImport.posting.reviewAccountClosure') }}
-                </RouterLink>
-                <RouterLink v-else-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" :to="{ name: 'bank-ledger' }">
+                </BankRouteButton>
+                <BankRouteButton v-else-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" size="small" :to="{ name: 'bank-ledger' }">
                   {{ t('bankImport.posting.viewLedger') }}
-                </RouterLink>
+                </BankRouteButton>
                 <n-button
                   v-if="candidateForIssue(group, issue) && issue.code !== 'OVERLAP_REVIEW_REQUIRED'"
                   text
@@ -516,14 +517,16 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
             {{ t(evaluatedPlan?.evidence_only ? 'bankImport.posting.evidenceOnlyEligible' : 'bankImport.posting.evidenceMixedEligible',
               { years: evidenceYearList }) }}
           </p>
-          <label for="bank-import-evidence-reason">{{ t('bankImport.posting.evidenceReason') }}</label>
-          <n-input
-            v-model:value="evidenceReason"
-            :input-props="{ id: 'bank-import-evidence-reason', 'aria-required': 'true',
-              'aria-describedby': closedYearConflict ? undefined : 'bank-import-evidence-eligibility' }"
-            type="textarea"
-            :disabled="reviewDisabled"
-          />
+          <n-form-item :label="t('bankImport.posting.evidenceReason')" :show-feedback="false"
+            :label-props="{ for: 'bank-import-evidence-reason' }" required>
+            <n-input
+              v-model:value="evidenceReason"
+              :input-props="{ id: 'bank-import-evidence-reason', 'aria-required': 'true',
+                'aria-describedby': closedYearConflict ? undefined : 'bank-import-evidence-eligibility' }"
+              type="textarea"
+              :disabled="reviewDisabled"
+            />
+          </n-form-item>
         </div>
         <div class="import-actions">
           <n-button v-if="needsDecisionCheck && decisionPlan?.state !== 'READY'"

@@ -283,7 +283,7 @@ describe('Bank statement preview and revision', () => {
     expect(view.get<HTMLButtonElement>('#bank-import-save').element.disabled).toBe(true)
     await amount.setValue('-004.200')
     await view.get('#bank-import-field-reference').setValue('')
-    await view.get('#bank-import-field-booking_date').setValue('2026-11-03')
+    await view.get('#bank-import-field-booking_date.n-date-picker input').setValue('2026-11-03')
     await view.get('#bank-import-reason').setValue('  ')
     expect(view.get<HTMLButtonElement>('#bank-import-save').element.disabled).toBe(true)
     await view.get('#bank-import-reason').setValue('Checked the date and the reference in the original')
@@ -321,7 +321,7 @@ describe('Bank statement preview and revision', () => {
     })
     await button(view, 'Revise statement details').trigger('click')
     await chooseSource(view, '#bank-import-field-source_id')
-    await view.get('#bank-import-field-coverage_end').setValue('2026-10-30')
+    await view.get('#bank-import-field-coverage_end.n-date-picker input').setValue('2026-10-30')
     await view.get('#bank-import-field-opening_balance').setValue('+0.000')
     await view.get('#bank-import-reason').setValue('Checked the period in the original')
     const error: Bank['BankImportRevisionError'] = { detail: 'BANK_IMPORT_COVERAGE_ORDER' }
@@ -331,7 +331,7 @@ describe('Bank statement preview and revision', () => {
     expect(view.text()).toContain('The coverage end date must be on or after the start date.')
     expect(view.get<HTMLInputElement>('#bank-import-field-opening_balance').element.value).toBe('+0.000')
 
-    await view.get('#bank-import-field-coverage_end').setValue('2026-12-01')
+    await view.get('#bank-import-field-coverage_end.n-date-picker input').setValue('2026-12-01')
     reply(reviewPath, 'PATCH', {
       ...revised,
       statements: [{ ...statement, coverage_end: '2026-12-01', opening_balance: '0.000' }],

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NFormItem, NInput, NSelect, type InputInst } from 'naive-ui'
 import {
   confirmBankBusinessLinks,
   readBankBusinessLinkConflict,
@@ -25,7 +25,7 @@ const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies re
 const targetLimit = 50
 
 const heading = ref<HTMLElement | null>(null)
-const removalInput = ref<HTMLTextAreaElement | null>(null)
+const removalInput = ref<InputInst | null>(null)
 const detail = shallowRef<BankBusinessLinks | null>(null)
 const loading = ref(false)
 const loadFailed = ref(false)
@@ -35,6 +35,10 @@ const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const notice = ref<string | null>(null)
 const review = ref<{ version: number; message: string } | null>(null)
 const searchKind = ref<BankBusinessLinkKind | ''>('')
+const searchOptions = computed(() => [
+  { value: '', label: t('bankBusinessLinks.allTypes') },
+  ...kinds.map(value => ({ value, label: t(`bankBusinessLinks.kind.${value}`) })),
+])
 const searchText = ref('')
 const searchResults = shallowRef<BankBusinessLinkCandidate[] | null>(null)
 const searching = ref(false)
@@ -225,10 +229,11 @@ onMounted(() => {
       </div>
 
       <form v-if="removing" class="bank-decision-stack bank-decision-form" @submit.prevent="save('remove')">
-        <label class="bank-decision-field">
-          {{ t('bankBusinessLinks.removalReason') }}
-          <textarea ref="removalInput" v-model="removalReason" class="bank-decision-control" :disabled="busy" required />
-        </label>
+        <n-form-item :label="t('bankBusinessLinks.removalReason')"
+          :label-props="{ for: 'bank-business-removal-reason' }" required>
+          <n-input ref="removalInput" v-model:value="removalReason" type="textarea"
+            :input-props="{ id: 'bank-business-removal-reason', required: true }" :disabled="busy" />
+        </n-form-item>
         <div class="bank-decision-actions">
           <n-button :disabled="busy" @click="clearRemoval">{{ t('common.cancel') }}</n-button>
           <n-button attr-type="submit" type="error" :loading="saving" :disabled="!canRemove">
@@ -239,17 +244,14 @@ onMounted(() => {
 
       <template v-if="!detail.confirmed || hasLinkDraft">
         <form class="bank-decision-stack bank-decision-form" @submit.prevent="searchManual">
-          <label class="bank-decision-field">
-            {{ t('bankBusinessLinks.recordType') }}
-            <select v-model="searchKind" class="bank-decision-control" :disabled="controlsDisabled">
-              <option value="">{{ t('bankBusinessLinks.allTypes') }}</option>
-              <option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`bankBusinessLinks.kind.${kind}`) }}</option>
-            </select>
-          </label>
-          <label class="bank-decision-field">
-            {{ t('bankBusinessLinks.searchLabel') }}
-            <input v-model="searchText" type="search" class="bank-decision-control" maxlength="200" :disabled="controlsDisabled" />
-          </label>
+          <n-form-item :label="t('bankBusinessLinks.recordType')" :label-props="{ for: 'bank-business-kind' }">
+            <n-select v-model:value="searchKind" :options="searchOptions" :disabled="controlsDisabled"
+              :input-props="{ id: 'bank-business-kind' }" filterable />
+          </n-form-item>
+          <n-form-item :label="t('bankBusinessLinks.searchLabel')" :label-props="{ for: 'bank-business-search' }">
+            <n-input v-model:value="searchText" :maxlength="200" :disabled="controlsDisabled"
+              :input-props="{ id: 'bank-business-search' }" />
+          </n-form-item>
           <div class="bank-decision-actions">
             <n-button attr-type="submit" :loading="searching" :disabled="!canSearch">{{ t('bankBusinessLinks.search') }}</n-button>
           </div>
@@ -262,19 +264,17 @@ onMounted(() => {
             <p v-if="!group.candidates.length">{{ t(`bankBusinessLinks.${group.empty}`) }}</p>
             <ul v-else class="bank-business-candidates">
               <li v-for="candidate in group.candidates" :key="targetKey(candidate)">
-                <label class="bank-business-candidate">
-                  <input
-                    type="checkbox" :checked="isSelected(candidate)"
+                <n-checkbox class="bank-business-candidate" :checked="isSelected(candidate)"
                     :disabled="controlsDisabled || (selected.length === targetLimit && !isSelected(candidate))"
-                    @change="toggleTarget(candidate)"
-                  />
+                    @update:checked="toggleTarget(candidate)"
+                >
                   <span>
                     <BankBusinessLinkTargetFacts :target="candidate" />
                     <small v-for="source in candidate.match_sources" :key="source" class="bank-business-match">
                       {{ t(`bankBusinessLinks.match.${source}`) }}
                     </small>
                   </span>
-                </label>
+                </n-checkbox>
               </li>
             </ul>
           </section>
@@ -294,16 +294,18 @@ onMounted(() => {
                   @click="removeSelected(item.target)"
                 >{{ t('bankBusinessLinks.removeFromDraft') }}</n-button>
               </div>
-              <label v-if="item.target.comparable_amount !== null" class="bank-decision-field">
-                {{ t('bankBusinessLinks.allocationLabel', { currency: detail.currency }) }}
-                <input v-model="item.allocation" class="bank-decision-control" type="text" inputmode="decimal" :disabled="controlsDisabled" />
-              </label>
+              <n-form-item v-if="item.target.comparable_amount !== null"
+                :label="t('bankBusinessLinks.allocationLabel', { currency: detail.currency })"
+                :label-props="{ for: `bank-business-allocation-${targetKey(item.target)}` }">
+                <n-input v-model:value="item.allocation" :disabled="controlsDisabled"
+                  :input-props="{ id: `bank-business-allocation-${targetKey(item.target)}`, inputmode: 'decimal' }" />
+              </n-form-item>
             </li>
           </ul>
-          <label class="bank-decision-field">
-            {{ t('bankBusinessLinks.linkReason') }}
-            <textarea v-model="reason" class="bank-decision-control" :disabled="controlsDisabled" required />
-          </label>
+          <n-form-item :label="t('bankBusinessLinks.linkReason')" :label-props="{ for: 'bank-business-reason' }" required>
+            <n-input v-model:value="reason" type="textarea" :disabled="controlsDisabled"
+              :input-props="{ id: 'bank-business-reason', required: true }" />
+          </n-form-item>
           <div class="bank-decision-actions">
             <n-button :disabled="busy" @click="clearLinkDraft">{{ t('bankBusinessLinks.cancelDraft') }}</n-button>
             <n-button attr-type="submit" type="primary" :loading="saving && !removing" :disabled="!canConfirm">
@@ -357,8 +359,7 @@ h5 {
 
 .bank-business-candidate {
   display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
+  align-items: flex-start;
 }
 
 .bank-business-match {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
 import type { AnnualIncomeTaxWorksheet, IncomeTaxAllocationCommand, IncomeTaxSource, IncomeTaxWorksheet } from '../../api/incomeTax'
 import { useIncomeTaxWorksheetEdit, worksheetDecimalPattern } from '../../composables/useIncomeTaxWorksheetEdit'
 import BookYearClosedAlert from './BookYearClosedAlert.vue'
@@ -87,7 +87,7 @@ function addSplit() {
 </script>
 
 <template>
-  <section class="allocation-editor" aria-labelledby="allocation-editor-heading">
+  <NCard tag="section" size="small" class="allocation-editor" aria-labelledby="allocation-editor-heading">
     <h2 id="allocation-editor-heading" ref="heading" tabindex="-1">{{ t('incomeTax.editAllocation') }}</h2>
     <p>{{ props.source.document_reference || props.source.document_id }}</p>
     <dl class="allocation-values">
@@ -127,41 +127,37 @@ function addSplit() {
       {{ t(compatibleEdition && source ? 'incomeTax.reloaded' : 'incomeTax.incompatibleDraft') }}
     </NAlert>
 
-    <form class="allocation-form" @submit.prevent="preview(command)">
+    <NForm class="allocation-form" :disabled="!!busy" @submit.prevent="preview(command)">
       <fieldset :disabled="!!busy">
         <legend>{{ t('incomeTax.proposedAllocation') }}</legend>
-        <label v-if="source?.can_restore_automatic || restoreAutomatic" class="restore-automatic">
-          <input v-model="restoreAutomatic" type="checkbox" />
+        <NCheckbox v-if="source?.can_restore_automatic || restoreAutomatic" v-model:checked="restoreAutomatic"
+          class="restore-automatic" :disabled="!!busy">
           {{ t('incomeTax.restoreAutomatic') }}
-        </label>
+        </NCheckbox>
         <template v-if="!restoreAutomatic">
           <p class="amount-hint" id="income-tax-decimal-hint">{{ t('incomeTax.amountHint') }}</p>
           <div v-for="(split, index) in splits" :key="split.key" class="allocation-split">
-            <label>
-              {{ t('incomeTax.filingRow', { number: index + 1 }) }}
-              <select v-model="split.row_id">
-                <option disabled value="">{{ t('incomeTax.chooseRow') }}</option>
-                <option v-if="split.row_id && !eligibleRows.includes(split.row_id)" :value="split.row_id" disabled>
-                  {{ rowLabel(split.row_id) }} · {{ t('incomeTax.unavailable') }}
-                </option>
-                <option v-for="rowId in eligibleRows" :key="rowId" :value="rowId">{{ rowLabel(rowId) }}</option>
-              </select>
-            </label>
-            <label>
-              {{ t('incomeTax.splitAmount', { number: index + 1 }) }}
-              <input
-                v-model="split.amount"
-                type="text"
-                inputmode="decimal"
-                maxlength="19"
-                autocomplete="off"
-                aria-describedby="income-tax-decimal-hint"
-                :aria-invalid="split.amount !== '' && !worksheetDecimalPattern.test(split.amount)"
-              />
-            </label>
+            <NFormItem class="allocation-row" :label="t('incomeTax.filingRow', { number: index + 1 })" :show-feedback="false" required>
+              <NSelect :value="split.row_id || null" @update:value="split.row_id = $event ?? ''"
+                :aria-label="t('incomeTax.filingRow', { number: index + 1 })" role="group"
+                :placeholder="t('incomeTax.chooseRow')" :options="[
+                  ...(split.row_id && !eligibleRows.includes(split.row_id) ? [{
+                    value: split.row_id, label: `${rowLabel(split.row_id)} · ${t('incomeTax.unavailable')}`, disabled: true,
+                  }] : []),
+                  ...eligibleRows.map(value => ({ value, label: rowLabel(value) })),
+                ]" />
+            </NFormItem>
+            <NFormItem class="allocation-amount" :label="t('incomeTax.splitAmount', { number: index + 1 })"
+              :label-props="{ for: `income-tax-split-${split.key}` }" :show-feedback="false" required>
+              <NInput v-model:value="split.amount" :maxlength="19"
+                :status="split.amount && !worksheetDecimalPattern.test(split.amount) ? 'error' : undefined"
+                :input-props="{ id: `income-tax-split-${split.key}`, inputmode: 'decimal', autocomplete: 'off',
+                  'aria-describedby': 'income-tax-decimal-hint',
+                  'aria-invalid': split.amount !== '' && !worksheetDecimalPattern.test(split.amount) }" />
+            </NFormItem>
             <NButton
               size="small"
-              :disabled="splits.length === 1"
+              :disabled="!!busy || splits.length === 1"
               :aria-label="t('incomeTax.removeSplitNumber', { number: index + 1 })"
               @click="splits.splice(index, 1)"
             >
@@ -169,14 +165,14 @@ function addSplit() {
             </NButton>
           </div>
           <p v-if="invalidAmount" role="status">{{ t('incomeTax.invalidDecimal') }}</p>
-          <NButton size="small" :disabled="splits.length >= 50" @click="addSplit">
+          <NButton size="small" :disabled="!!busy || splits.length >= 50" @click="addSplit">
             {{ t('incomeTax.addSplit') }}
           </NButton>
         </template>
-        <label class="allocation-reason">
-          {{ t('incomeTax.reason') }}
-          <textarea v-model="reason" rows="2" maxlength="4000" />
-        </label>
+        <NFormItem class="allocation-reason" :label="t('incomeTax.reason')"
+          :label-props="{ for: 'income-tax-allocation-reason' }" :show-feedback="false" required>
+          <NInput v-model:value="reason" type="textarea" :rows="2" :maxlength="4000" :input-props="{ id: 'income-tax-allocation-reason' }" />
+        </NFormItem>
       </fieldset>
       <div class="allocation-actions">
         <NButton attr-type="submit" type="primary" :loading="busy === 'preview'" :disabled="!!busy || !command">
@@ -184,7 +180,7 @@ function addSplit() {
         </NButton>
         <NButton :disabled="!!busy" @click="emit('cancel')">{{ t('incomeTax.cancelEdit') }}</NButton>
       </div>
-    </form>
+    </NForm>
 
     <div v-if="projection?.profit_loss && proposedSource" class="allocation-preview" role="region" aria-labelledby="allocation-preview-heading">
       <h3 id="allocation-preview-heading" ref="previewHeading" tabindex="-1">{{ t('incomeTax.previewTitle') }}</h3>
@@ -213,14 +209,10 @@ function addSplit() {
         {{ t('incomeTax.saveAllocation') }}
       </NButton>
     </div>
-  </section>
+  </NCard>
 </template>
 
 <style scoped>
-.allocation-editor {
-  border-block: 1px solid var(--n-border-color, #ddd);
-  padding-block: 1rem;
-}
 .allocation-editor h2, .allocation-editor h3 { margin: 0 0 0.5rem; }
 .allocation-form, .allocation-preview { margin-top: 1rem; }
 .allocation-form fieldset { border: 0; padding: 0; margin: 0 0 1rem; min-width: 0; }
@@ -239,20 +231,9 @@ function addSplit() {
   gap: 0.5rem;
 }
 .allocation-split { margin-bottom: 0.65rem; }
-.allocation-split label, .allocation-reason { display: grid; gap: 0.25rem; }
-.allocation-split label:first-child { flex: 0 1 24rem; }
-.allocation-split input { width: 9rem; }
+.allocation-row { flex: 1 1 15rem; min-width: 0; max-width: 24rem; }
+.allocation-amount { width: min(100%, 10rem); }
 .allocation-reason { margin-top: 0.75rem; max-width: 42rem; }
 .restore-automatic { display: block; margin-top: 0.75rem; }
 .amount-hint { margin-block: 0.5rem; }
-input[type='text'], select, textarea {
-  box-sizing: border-box;
-  min-width: 0;
-  border: 1px solid var(--n-border-color, #bbb);
-  border-radius: 0.2rem;
-  background: var(--n-color, Canvas);
-  color: inherit;
-  font: inherit;
-  padding: 0.25rem 0.5rem;
-}
 </style>

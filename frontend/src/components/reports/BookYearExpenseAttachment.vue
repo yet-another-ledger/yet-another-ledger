@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { NButton } from 'naive-ui'
 import { downloadBookCloseAttachment, type BookCloseExpenseAttachment } from '../../api/bookYears'
 import BookYearTime from './BookYearTime.vue'
 
@@ -23,14 +24,15 @@ async function download() {
 </script>
 
 <template>
-  <button
-    type="button"
+  <NButton
+    size="small"
+    :loading="downloading"
     :disabled="downloading"
     :data-close-attachment="attachment.id"
     @click="download"
   >
     {{ t('bookYear.downloadAttachment', { filename: attachment.filename ?? attachment.id }) }}
-  </button>
+  </NButton>
   <div>
     {{ t(`bookYear.attachmentSource.${attachment.source}`) }}
     <code v-if="attachment.receipt_inbox_id">{{ attachment.receipt_inbox_id }}</code>

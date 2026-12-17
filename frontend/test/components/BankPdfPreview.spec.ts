@@ -136,7 +136,7 @@ describe('Bank PDF statement', () => {
     expect(view.text()).toContain('01-01-2026 to 31-12-2026')
     expect(view.text()).toContain('不完整')
     expect(view.findAll('[data-pdf-page]')).toHaveLength(42)
-    await view.get('input[type=checkbox]').setValue(true)
+    await view.get('[role="checkbox"]').trigger('click')
     expect(view.findAll('[data-pdf-page]').map(page => page.attributes('data-pdf-page'))).toEqual(['42'])
     const page = view.get('[data-pdf-page="42"]')
     expect(page.text()).toContain('银行 PDF 的 AI 回退已关闭')
@@ -151,7 +151,7 @@ describe('Bank PDF statement', () => {
     const view = await show(initial)
     const row = () => view.get(`[data-candidate-id="${rowId}"]`)
     await button(row(), 'Revise candidate').trigger('click')
-    await view.get('#bank-import-field-booking_date').setValue('2026-01-02')
+    await view.get('#bank-import-field-booking_date.n-date-picker input').setValue('2026-01-02')
     await view.get('#bank-import-reason').setValue('Checked booking confirmation for this card payment')
     const edited = { ...printedDateRow, booking_date: '2026-01-02' }
     reply(review, {

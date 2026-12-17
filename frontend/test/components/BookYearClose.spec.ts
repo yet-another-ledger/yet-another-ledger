@@ -117,13 +117,13 @@ describe('annual book pre-close checks', () => {
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe(preview)
     expect(view.get('h1').text()).toBe('Pre-close checks · 2026')
-    expect(view.get(`a[href="${report}?year=2026"]`).text()).toBe('Annual income tax worksheet')
+    expect(view.get(`a.n-button[href="${report}?year=2026"]`).text()).toBe('Annual income tax worksheet')
     expect(view.get('[data-close-status="ready"]').text()).toBe('Ready to close')
     expect(view.get('[aria-labelledby="close-blocker-heading"]').text()).toContain('No blockers found.')
     const notice = view.get('[data-close-issue="optional_business_link_missing"][data-severity="notice"]')
     expect(notice.text()).toContain('Classified Mollie payout')
     expect(notice.text()).toContain('118.00')
-    expect(notice.get('a').attributes('href')).toBe(`/bank-ledger?entry=${bankEntryId}&account=${bankAccountId}`)
+    expect(notice.get('a.n-button').attributes('href')).toBe(`/bank-ledger?entry=${bankEntryId}&account=${bankAccountId}`)
 
     const cutoff = view.get('[data-close-time]')
     expect(cutoff.text()).toContain('Jan 1, 2027')
@@ -178,19 +178,23 @@ describe('annual book pre-close checks', () => {
       source: { kind: 'fixed_asset', id: fixedAsset }, resolution: { kind: 'fixed_asset', year: 2026, resource_id: fixedAsset },
     }, {
       code: 'book_input_needs_review', severity: 'blocker', year: 2026,
-      source: { kind: 'book_row', id: 'trade_creditors' }, resolution: { kind: 'book_amount', year: 2026, row_id: 'trade_creditors', position: 'closing' },
+      source: { kind: 'book_row', id: 'trade_creditors', row_id: 'trade_creditors' }, resolution: { kind: 'book_amount', year: 2026, row_id: 'trade_creditors', position: 'closing' },
     }, {
       code: 'profit_loss_input_needs_review', severity: 'blocker', year: 2026,
       source: { kind: 'income_tax_row', id: 'purchases' }, resolution: { kind: 'income_tax_row', year: 2026, row_id: 'purchases' },
     }]
     respond(`${api}/preview`, { ...blockedPreview, issues })
     const { view } = await open(preview)
-    const target = (issue: string) => view.get(`[data-close-issue="${issue}"] a`).attributes('href')
+    const target = (issue: string) => view.get(`[data-close-issue="${issue}"] a.n-button`).attributes('href')
     expect(target('bank_coverage_gap')).toBe(`/bank-ledger?account=${bankAccountId}`)
     expect(target('import_needed_for_books')).toBe(`/bank-ledger/imports/${bankImportId}`)
     expect(target('asset_use_missing')).toBe(`/fixed-assets?asset=${fixedAsset}&year=2026`)
     expect(target('book_input_needs_review')).toBe(`${report}?year=2026#book-row-trade_creditors-closing`)
     expect(target('profit_loss_input_needs_review')).toBe(`${report}?year=2026#income-tax-row-purchases`)
+    const payable = view.get('[data-close-issue="book_input_needs_review"][data-close-position="closing"]')
+    expect(payable.text()).toContain('Trade payables')
+    expect(payable.text()).toContain('Closing')
+    expect(view.get(`[data-coverage-source="${bankAccountId}"] a.n-button[href="/bank-ledger?account=${bankAccountId}"]`).exists()).toBe(true)
   })
 
   it('explains a preceding open-year blocker and opens that year’s pre-close checks', async () => {
@@ -382,7 +386,7 @@ describe('formal book close and reasoned reopen', () => {
     const { view, i18n } = await open(versions)
     await button(view, 'Reopen year').trigger('click')
     const reason = view.get<HTMLTextAreaElement>(reasonSelector)
-    expect(view.get(`label[for="${reasonSelector.slice(1)}"]`).text()).toBe('Reopen reason')
+    expect(view.get(`label[for="${reasonSelector.slice(1)}"]`).text()).toContain('Reopen reason')
     expect(button(view, 'Confirm reopen').attributes('disabled')).toBeDefined()
     await reason.setValue('   ')
     expect(button(view, 'Confirm reopen').attributes('disabled')).toBeDefined()

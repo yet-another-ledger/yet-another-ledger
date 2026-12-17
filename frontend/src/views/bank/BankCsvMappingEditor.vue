@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NCheckbox, NDynamicTags, NFormItem, NSelect, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NDynamicTags, NFormItem, NSelect, NTag } from 'naive-ui'
 import {
   confirmBankCsvMapping,
   inspectBankCsv,
@@ -23,7 +23,6 @@ import {
   type BankImportPreview,
   type BankReviewDiagnostic,
 } from '../../api/bank'
-import { useTheme } from '../../composables/useTheme'
 import BankImportDiagnostics from './BankImportDiagnostics.vue'
 import { bankImportErrorKey, statusTag } from './bankImportPresentation'
 
@@ -43,7 +42,6 @@ const emit = defineEmits<{
 }>()
 defineSlots<{ preview: (props: { result: BankImportPreview }) => unknown }>()
 const { t } = useI18n()
-const { theme } = useTheme()
 
 type Columns = BankCsvMapping['columns']
 type MappingDraft = Required<BankCsvMapping> & { columns: Required<Columns> }
@@ -565,15 +563,21 @@ onMounted(() => {
               v-for="field in coverageFields"
               :key="field"
               :label="t(`bankImport.field.${field}`)"
-              :label-props="{ for: `bank-import-csv-${field}` }"
+              :label-props="{ id: `bank-import-csv-${field}-label` }"
             >
-              <input
+              <n-date-picker
                 :id="`bank-import-csv-${field}`"
-                v-model="coverage[field]"
+                :formatted-value="coverage[field] || null"
                 type="date"
-                class="import-date-input"
-                :style="{ colorScheme: theme ? 'dark' : 'light' }"
+                format="yyyy-MM-dd"
+                value-format="yyyy-MM-dd"
+                placeholder="YYYY-MM-DD"
+                role="group"
+                :aria-labelledby="`bank-import-csv-${field}-label`"
+                class="csv-coverage-picker"
                 :disabled="formDisabled"
+                clearable
+                @update:formatted-value="coverage[field] = $event ?? ''"
               />
             </n-form-item>
           </div>
@@ -759,6 +763,9 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
   gap: 0 1rem;
+}
+.csv-coverage-picker {
+  width: 100%;
 }
 .csv-confirm :deep(.n-card__content) {
   justify-items: start;

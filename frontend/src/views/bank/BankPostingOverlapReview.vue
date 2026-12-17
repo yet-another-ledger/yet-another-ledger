@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NInput } from 'naive-ui'
+import { NFormItem, NInput, NRadio, NRadioGroup } from 'naive-ui'
 import type { BankEvidenceLocation, BankPostingOverlap } from '../../api/bank'
 import BankPostingObservation from './BankPostingObservation.vue'
 import { keepBoth } from './bankPostingReview'
 
-defineProps<{
+const props = defineProps<{
   overlap: BankPostingOverlap
   choice: string
   reason: string
@@ -17,11 +18,47 @@ defineProps<{
 }>()
 const emit = defineEmits<{ choice: [value: string]; reason: [value: string] }>()
 const { t } = useI18n()
+const hasChoices = computed(() => props.overlap.can_keep_both || props.overlap.matches.some(match => match.can_link))
 </script>
 
 <template>
   <fieldset class="posting-overlap" :data-overlap-id="overlap.incoming.candidate_id">
-    <legend>{{ t('bankImport.posting.compareAt', { location: evidenceLocation(overlap.incoming.location) }) }}</legend>
+    <legend :id="`posting-overlap-label-${overlap.incoming.candidate_id}`">
+      {{ t('bankImport.posting.compareAt', { location: evidenceLocation(overlap.incoming.location) }) }}
+    </legend>
+    <div v-if="hasChoices || reason" class="posting-decision">
+      <p v-if="changed" role="status">{{ t('bankImport.posting.choiceChanged') }}</p>
+      <n-radio-group
+        v-if="hasChoices"
+        class="posting-choices"
+        role="radiogroup"
+        :aria-labelledby="`posting-overlap-label-${overlap.incoming.candidate_id}`"
+        :name="`posting-${overlap.incoming.candidate_id}`"
+        :value="choice"
+        :disabled="disabled"
+        @update:value="emit('choice', String($event))"
+      >
+        <template v-for="(match, index) in overlap.matches" :key="match.entry_id">
+          <n-radio v-if="match.can_link" :value="match.entry_id">
+            {{ overlap.matches.length === 1 ? t('bankImport.posting.linkExisting')
+              : t('bankImport.posting.linkOption', { number: index + 1 }) }}
+          </n-radio>
+        </template>
+        <n-radio v-if="overlap.can_keep_both" :value="keepBoth">
+          {{ t('bankImport.posting.keepBoth') }}
+        </n-radio>
+      </n-radio-group>
+      <n-form-item :label="t('bankImport.posting.reason')" :show-feedback="false"
+        :label-props="{ for: `posting-reason-${overlap.incoming.candidate_id}` }" required>
+        <n-input
+          :value="reason"
+          type="textarea"
+          :input-props="{ id: `posting-reason-${overlap.incoming.candidate_id}`, 'aria-required': 'true' }"
+          :disabled="disabled"
+          @update:value="emit('reason', $event)"
+        />
+      </n-form-item>
+    </div>
     <div class="posting-evidence">
       <section :aria-label="t('bankImport.posting.incoming')">
         <h4>{{ t('bankImport.posting.incoming') }}</h4>
@@ -46,42 +83,8 @@ const { t } = useI18n()
             :evidence-location="evidenceLocation"
             :show-value="showValue"
           />
-          <label v-if="match.can_link" class="posting-choice">
-            <input
-              :name="`posting-${overlap.incoming.candidate_id}`"
-              type="radio"
-              :value="match.entry_id"
-              :checked="choice === match.entry_id"
-              :disabled="disabled"
-              @change="emit('choice', match.entry_id)"
-            />
-            {{ overlap.matches.length === 1 ? t('bankImport.posting.linkExisting')
-              : t('bankImport.posting.linkOption', { number: index + 1 }) }}
-          </label>
         </div>
       </section>
-    </div>
-    <label v-if="overlap.can_keep_both" class="posting-choice">
-      <input
-        :name="`posting-${overlap.incoming.candidate_id}`"
-        type="radio"
-        :value="keepBoth"
-        :checked="choice === keepBoth"
-        :disabled="disabled"
-        @change="emit('choice', keepBoth)"
-      />
-      {{ t('bankImport.posting.keepBoth') }}
-    </label>
-    <div v-if="overlap.can_keep_both || overlap.matches.some(match => match.can_link) || reason" class="posting-reason">
-      <p v-if="changed" role="status">{{ t('bankImport.posting.choiceChanged') }}</p>
-      <label :for="`posting-reason-${overlap.incoming.candidate_id}`">{{ t('bankImport.posting.reason') }}</label>
-      <n-input
-        :value="reason"
-        type="textarea"
-        :input-props="{ id: `posting-reason-${overlap.incoming.candidate_id}`, 'aria-required': 'true' }"
-        :disabled="disabled"
-        @update:value="emit('reason', $event)"
-      />
     </div>
   </fieldset>
 </template>
@@ -100,6 +103,7 @@ const { t } = useI18n()
 }
 .posting-evidence {
   display: grid;
+  align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   gap: 0.75rem;
 }
@@ -117,16 +121,15 @@ const { t } = useI18n()
 .posting-evidence :is(h4, h5) {
   margin: 0 0 0.5rem;
 }
-.posting-choice {
-  display: flex;
-  align-items: baseline;
-  gap: 0.35rem;
-  margin-block: 0.5rem;
-}
-.posting-reason {
+.posting-decision {
   display: grid;
-  gap: 0.35rem;
+  gap: 0.75rem;
   max-width: 38rem;
-  margin-top: 0.75rem;
+  margin-bottom: 1rem;
+}
+.posting-choices {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
 }
 </style>

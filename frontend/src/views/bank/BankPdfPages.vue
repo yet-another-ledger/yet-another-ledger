@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NCard, NFormItem, NInput, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NTag } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import type { BankEvidenceLocation, BankPdfPage, BankPdfPreview } from '../../api/bank'
 import { useSettingsPanel } from '../../composables/useSettingsPanel'
@@ -72,10 +72,9 @@ watch(() => props.acceptingPage, page => {
       </div>
       <n-alert v-if="pdf.summary_only" type="info">{{ t('bankImport.pdf.summaryOnly') }}</n-alert>
       <p>{{ t('bankImport.pdf.dateHelp') }}</p>
-      <label v-if="pdf.pages.length">
-        <input v-model="outstandingOnly" type="checkbox" />
+      <n-checkbox v-if="pdf.pages.length" v-model:checked="outstandingOnly">
         {{ t('bankImport.pdf.outstandingOnly') }}
-      </label>
+      </n-checkbox>
       <p v-if="outstandingOnly && !visiblePages.length">{{ t('bankImport.pdf.noOutstanding') }}</p>
       <details
         v-for="page in visiblePages"

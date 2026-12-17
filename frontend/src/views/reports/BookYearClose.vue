@@ -2,7 +2,7 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
-import { NAlert, NButton, NCard, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NTag } from 'naive-ui'
 import {
   closeBookYear, fetchBookCloseComparison, fetchBookCloseVersion, fetchBookCloseVersions, fetchBookYearPreview,
   readBookYearTransitionConflict, reopenBookYear, type BookCloseCommand, type BookCloseVersionComparison,
@@ -20,6 +20,7 @@ import BookYearEvidence from '../../components/reports/BookYearEvidence.vue'
 import BookYearReadiness from '../../components/reports/BookYearReadiness.vue'
 import BookYearReopenAudit from '../../components/reports/BookYearReopenAudit.vue'
 import BookYearTime from '../../components/reports/BookYearTime.vue'
+import RouteButton from '../../components/RouteButton.vue'
 import { useAuthStore } from '../../stores/auth'
 import { secureUuid } from '../../utils/uuid'
 import IncomeTaxWorksheet from './IncomeTaxWorksheet.vue'
@@ -76,7 +77,7 @@ const heading = computed(() => {
 
 const confirming = ref(false)
 const confirmationHeading = ref<HTMLElement>()
-const reasonField = ref<HTMLTextAreaElement>()
+const reasonField = ref<{ focus: () => void }>()
 const reason = ref('')
 const validReason = computed(() => {
   const text = reason.value.trim()
@@ -176,8 +177,8 @@ function cancelConfirmation() {
   if (feedback.value?.kind === 'retry') feedback.value = null
 }
 
-function editReason(event: Event) {
-  reason.value = (event.target as HTMLTextAreaElement).value
+function editReason(value: string) {
+  reason.value = value
   submitted.value = null
   if (feedback.value?.kind === 'retry') feedback.value = null
 }
@@ -233,28 +234,28 @@ async function confirmTransition() {
 </script>
 
 <template>
-  <NCard>
+  <component :is="screen === 'preview' ? 'div' : NCard" :class="{ 'book-year-page': screen === 'preview' }">
     <div class="book-year">
-      <header>
+      <header class="book-year-header">
         <h1>{{ heading }}</h1>
         <nav :aria-label="t('bookYear.navigation')">
-          <RouterLink :to="year ? annualWorksheetLink(year) : { name: 'report-income-tax' }">
+          <RouteButton wrap :to="year ? annualWorksheetLink(year) : { name: 'report-income-tax' }">
             {{ t('bookYear.backToWorksheet') }}
-          </RouterLink>
-          <RouterLink v-if="year" :to="filingWorksheetLink(year)">{{ t('incomeTax.filing.title') }}</RouterLink>
-          <RouterLink v-if="year && screen !== 'preview'" :to="{ name: 'report-book-year-preview', params: { year } }">
+          </RouteButton>
+          <RouteButton v-if="year" wrap :to="filingWorksheetLink(year)">{{ t('incomeTax.filing.title') }}</RouteButton>
+          <RouteButton v-if="year && screen !== 'preview'" wrap :to="{ name: 'report-book-year-preview', params: { year } }">
             {{ t('bookYear.preview') }}
-          </RouterLink>
-          <RouterLink v-if="year && screen !== 'versions'" :to="{ name: 'report-book-year-versions', params: { year } }">
+          </RouteButton>
+          <RouteButton v-if="year && screen !== 'versions'" wrap :to="{ name: 'report-book-year-versions', params: { year } }">
             {{ t('bookYear.history') }}
-          </RouterLink>
-          <RouterLink v-if="canUploadEvidence" :to="{ name: 'bank-imports' }">
+          </RouteButton>
+          <RouteButton v-if="canUploadEvidence" wrap :to="{ name: 'bank-imports' }">
             {{ t('bookYear.uploadBankEvidence') }}
-          </RouterLink>
+          </RouteButton>
           <template v-if="state.kind === 'version'">
-            <RouterLink v-for="section in evidenceSections" :key="section.anchor" :to="{ hash: section.anchor }">
+            <RouteButton v-for="section in evidenceSections" :key="section.anchor" wrap :to="{ hash: section.anchor }">
               {{ t(section.label) }}
-            </RouterLink>
+            </RouteButton>
           </template>
         </nav>
       </header>
@@ -264,14 +265,15 @@ async function confirmTransition() {
         <div v-if="feedback.detail.current_version > 0">
           {{ t('bookYear.transition.latestVersion', { version: feedback.detail.current_version }) }}
         </div>
-        <RouterLink
+        <RouteButton
           v-if="feedback.detail.successor_year !== null"
+          size="small" wrap
           :to="{ name: 'report-book-year-versions', params: { year: feedback.detail.successor_year } }"
           target="_blank"
           rel="noopener"
         >
           {{ t('bookYear.transition.openSuccessor', { year: feedback.detail.successor_year }) }}
-        </RouterLink>
+        </RouteButton>
       </NAlert>
       <NAlert v-else-if="feedback?.kind === 'closed' || feedback?.kind === 'reopened'" type="success" role="status">
         {{ t(`bookYear.transition.${feedback.kind}`, { version: feedback.version }) }}
@@ -284,25 +286,23 @@ async function confirmTransition() {
         <NButton v-if="!confirming" type="primary" @click="openConfirmation">
           {{ t(`bookYear.transition.${target.kind}`) }}
         </NButton>
-        <form v-else class="transition-form" aria-labelledby="book-year-confirmation-heading" @submit.prevent="confirmTransition">
+        <NForm v-else class="transition-form" :disabled="saving !== null" aria-labelledby="book-year-confirmation-heading" @submit.prevent="confirmTransition">
           <h2 id="book-year-confirmation-heading" ref="confirmationHeading" tabindex="-1">
             {{ t(`bookYear.transition.heading.${target.kind}`, { year }) }}
           </h2>
           <p>{{ t(`bookYear.transition.explanation.${target.kind}`, { version: target.version }) }}</p>
-          <div v-if="target.kind === 'reopen'" class="reason-field">
-            <label for="book-year-reopen-reason">{{ t('bookYear.transition.reason') }}</label>
-            <textarea
-              id="book-year-reopen-reason"
+          <NFormItem v-if="target.kind === 'reopen'" class="reason-field"
+            :label="t('bookYear.transition.reason')" :label-props="{ for: 'book-year-reopen-reason' }" required>
+            <NInput
               ref="reasonField"
+              type="textarea"
               :value="reason"
-              :disabled="saving !== null"
-              rows="3"
-              required
-              aria-describedby="book-year-reopen-reason-help"
-              @input="editReason"
+              :rows="3"
+              :input-props="{ id: 'book-year-reopen-reason', required: true, 'aria-describedby': 'book-year-reopen-reason-help' }"
+              @update:value="editReason"
             />
-            <small id="book-year-reopen-reason-help">{{ t('bookYear.transition.reasonHelp') }}</small>
-          </div>
+            <template #feedback><span id="book-year-reopen-reason-help">{{ t('bookYear.transition.reasonHelp') }}</span></template>
+          </NFormItem>
           <div class="transition-buttons">
             <NButton
               type="primary"
@@ -314,7 +314,7 @@ async function confirmTransition() {
             </NButton>
             <NButton :disabled="saving !== null" @click="cancelConfirmation">{{ t('common.cancel') }}</NButton>
           </div>
-        </form>
+        </NForm>
       </div>
 
       <p v-if="state.kind === 'loading'" role="status">{{ t('bookYear.loading') }}</p>
@@ -407,11 +407,16 @@ async function confirmTransition() {
       </template>
       <BookCloseComparison v-else-if="state.kind === 'comparison'" :comparison="state.data" />
     </div>
-  </NCard>
+  </component>
 </template>
 
 <style scoped>
 .book-year { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+.book-year-page { max-width: 1200px; margin-inline: auto; padding: 24px; overflow-wrap: anywhere; }
+.book-year-page .book-year { gap: 16px; }
+.book-year-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.book-year-header h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.book-year-header nav { gap: 8px; }
 h1, .book-year :deep(h2) { margin: 0 0 0.5rem; }
 h1 { font-size: 1.5rem; }
 .book-year :deep(h2) { font-size: 1.15rem; }
@@ -429,16 +434,11 @@ a { color: inherit; }
   padding: 1rem;
 }
 .transition-form p { margin: 0 0 0.85rem; }
-.reason-field { display: grid; max-width: 46rem; gap: 0.35rem; margin-block-end: 0.85rem; }
-.reason-field textarea {
-  resize: vertical;
-  border: 1px solid var(--n-border-color, #ddd);
-  border-radius: 0.3rem;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  padding: 0.45rem;
-}
+.reason-field { max-width: 46rem; margin-block-end: 0.85rem; }
 .transition-buttons { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .retry { margin-inline-start: 0.6rem; }
+@media (max-width: 640px) {
+  .book-year-page { padding: 16px 14px; }
+  .book-year-header { flex-direction: column; align-items: flex-start; }
+}
 </style>

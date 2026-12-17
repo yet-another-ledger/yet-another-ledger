@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
 import type { BankBusinessLinkTarget } from '../../api/bank'
+import BankRouteButton from '../../components/RouteButton.vue'
 
 const props = defineProps<{ target: BankBusinessLinkTarget; navigable?: boolean }>()
 const { t } = useI18n()
@@ -19,7 +19,7 @@ const identifier = computed(() => props.target.number || props.target.label || p
 <template>
   <span class="bank-business-target">
     {{ t(`bankBusinessLinks.kind.${target.kind}`) }} ·
-    <RouterLink v-if="documentRoute" :to="documentRoute">{{ identifier }}</RouterLink>
+    <BankRouteButton v-if="documentRoute" size="tiny" :to="documentRoute">{{ identifier }}</BankRouteButton>
     <template v-else>{{ identifier }}</template>
     <template v-if="target.label && target.label !== identifier"> · {{ target.label }}</template>
     · <time :datetime="target.date">{{ target.date }}</time>

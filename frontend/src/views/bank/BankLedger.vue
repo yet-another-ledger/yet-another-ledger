@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTable, NTag } from 'naive-ui'
+import {
+  NAlert, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDatePicker, NDivider,
+  NEmpty, NFormItem, NInput, NModal, NSelect, NSpace, NTable, NTag, NText,
+} from 'naive-ui'
 import {
   confirmBankOpening,
   readBankConflict,
@@ -12,9 +15,10 @@ import {
 } from '../../api/bank'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
-import { useTheme } from '../../composables/useTheme'
+import { localDateTimestamp } from '../../utils/date'
 import BankEntryReview from './BankEntryReview.vue'
 import BankOwnerMovements from './BankOwnerMovements.vue'
+import BankRouteButton from '../../components/RouteButton.vue'
 
 interface SourceDraft {
   kind: 'source'
@@ -27,10 +31,10 @@ interface OpeningDraft {
   kind: 'opening'
   sourceId: string
   expected_version: number
-  opening_date: string
-  account_opened_on: string
+  opening_date: string | null
+  account_opened_on: string | null
   accountOpenedOnEdited: boolean
-  account_closed_on: string
+  account_closed_on: string | null
   account_closure_reference: string
   accountClosureEdited: boolean
   clearAccountClosure: boolean
@@ -40,9 +44,10 @@ interface OpeningDraft {
 
 const props = defineProps<{ linkedAccountId?: string; linkedEntryId?: string; linkedMovementId?: string }>()
 const { t } = useI18n()
-const { theme } = useTheme()
 const ledger = ref<BankLedger | null>(null)
 const draft = ref<SourceDraft | OpeningDraft | null>(null)
+const openingDetails = ref<string[]>([])
+const openingDatePicker = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const loadFailed = ref(false)
@@ -75,8 +80,22 @@ const editingSource = computed(() =>
 const savedClosure = computed(() => editingSource.value?.opening?.account_closure)
 const accountOpenedAfterBaseline = computed(() => {
   const input = draft.value
-  return input?.kind === 'opening' && !!input.opening_date && input.account_opened_on > input.opening_date
+  return input?.kind === 'opening' && !!input.opening_date && !!input.account_opened_on &&
+    input.account_opened_on > input.opening_date
 })
+const draftTitle = computed(() => t(draft.value?.kind === 'source' ? 'bankLedger.addAccount'
+  : draft.value?.expected_version ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening'))
+const openingModalProps = computed(() => ({
+  show: true,
+  preset: 'card',
+  style: { width: 'min(560px, calc(100vw - 28px))' },
+  'aria-label': draftTitle.value,
+  maskClosable: false,
+  closeOnEsc: !saving.value,
+  closable: !saving.value,
+  onAfterEnter: () => openingDatePicker.value?.focus(),
+  'onUpdate:show': dismissOpening,
+}))
 const closureNeedsEvidence = computed(() => {
   const input = draft.value
   if (input?.kind !== 'opening' || input.clearAccountClosure) return false
@@ -115,11 +134,12 @@ async function load() {
         }
         input.expected_version = version
       }
-      if (!input.accountOpenedOnEdited) input.account_opened_on = source?.opening?.account_opened_on ?? ''
+      if (!input.accountOpenedOnEdited) input.account_opened_on = source?.opening?.account_opened_on ?? null
       if (!input.accountClosureEdited) {
-        input.account_closed_on = source?.opening?.account_closure?.closed_on ?? ''
+        input.account_closed_on = source?.opening?.account_closure?.closed_on ?? null
         input.account_closure_reference = source?.opening?.account_closure?.source_reference ?? ''
       }
+      if (source?.opening?.account_opened_on || source?.opening?.account_closure) openingDetails.value = ['evidence']
     }
     ledger.value = nextLedger
   } catch {
@@ -142,6 +162,11 @@ function clearFormFeedback() {
 
 function focusField(id: string) {
   void nextTick(() => document.getElementById(id)?.focus())
+}
+
+function accountOpenedDateDisabled(date: number) {
+  const baseline = localDateTimestamp(draft.value?.kind === 'opening' ? draft.value.opening_date : null)
+  return baseline !== null && date > baseline
 }
 
 function reviewEntry(id: string, event: MouseEvent) {
@@ -179,17 +204,22 @@ function startOpening(source: BankSource) {
     kind: 'opening',
     sourceId: source.id,
     expected_version: source.opening?.version ?? 0,
-    opening_date: source.opening?.opening_date ?? '',
-    account_opened_on: source.opening?.account_opened_on ?? '',
+    opening_date: source.opening?.opening_date ?? null,
+    account_opened_on: source.opening?.account_opened_on ?? null,
     accountOpenedOnEdited: false,
-    account_closed_on: source.opening?.account_closure?.closed_on ?? '',
+    account_closed_on: source.opening?.account_closure?.closed_on ?? null,
     account_closure_reference: source.opening?.account_closure?.source_reference ?? '',
     accountClosureEdited: false,
     clearAccountClosure: false,
     balance: source.opening?.balance ?? '',
     reason: '',
   }
-  focusField('bank-opening-date')
+  openingDetails.value = source.opening?.account_opened_on || source.opening?.account_closure ? ['evidence'] : []
+  void nextTick(() => openingDatePicker.value?.focus())
+}
+
+function dismissOpening(show: boolean) {
+  if (!show && !saving.value) closeForm()
 }
 
 function closeForm() {
@@ -215,6 +245,7 @@ async function save() {
       })
       saveNotice.value = { key: 'accountReady', account: source.label }
     } else {
+      if (!input.opening_date) return
       const reference = input.account_closure_reference.trim()
       const closureChanged = input.account_closed_on && (
         input.account_closed_on !== savedClosure.value?.closed_on || reference !== savedClosure.value?.source_reference
@@ -226,7 +257,7 @@ async function save() {
         ...(input.accountOpenedOnEdited && (input.account_opened_on || input.expected_version > 0)
           ? { account_opened_on: input.account_opened_on || null }
           : {}),
-        ...(input.clearAccountClosure ? { account_closure: null } : closureChanged
+        ...(input.clearAccountClosure ? { account_closure: null } : closureChanged && input.account_closed_on
           ? { account_closure: { closed_on: input.account_closed_on, source_reference: reference } }
           : {}),
         ...(input.expected_version > 0 ? { reason: input.reason } : {}),
@@ -237,9 +268,13 @@ async function save() {
     closeForm()
   } catch (error) {
     closedYearConflict.value = readClosedBookYearConflict(error)
-    if (closedYearConflict.value) return
+    if (closedYearConflict.value) {
+      if (input.kind === 'opening') openingDetails.value = ['evidence']
+      return
+    }
     conflict.value = readBankConflict(error)
     if (conflict.value) {
+      if (conflict.value.code === 'BANK_ACCOUNT_CLOSURE_EVIDENCE_CONFLICT') openingDetails.value = ['evidence']
       await load()
     } else {
       formError.value = error instanceof Error ? error.message : String(error)
@@ -250,6 +285,9 @@ async function save() {
 }
 
 onMounted(load)
+watch([accountOpenedAfterBaseline, closureNeedsEvidence], ([invalidOpening, incompleteClosure]) => {
+  if (invalidOpening || incompleteClosure) openingDetails.value = ['evidence']
+})
 watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId], ([loaded, account, entry]) => {
   if (!loaded) return
   if (entry) {
@@ -262,19 +300,19 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 </script>
 
 <template>
-  <div class="bank-ledger" :aria-busy="loading">
-    <header class="bank-heading">
-      <h1>{{ t('nav.bankLedger') }}</h1>
-      <div class="bank-actions">
-        <RouterLink :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</RouterLink>
+  <div class="bank-ledger bank-page" :aria-busy="loading">
+    <header class="bank-page-header">
+      <h2>{{ t('nav.bankLedger') }}</h2>
+      <n-space align="center" wrap>
+        <BankRouteButton :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</BankRouteButton>
         <n-button id="bank-add-account" type="primary" :disabled="!canStart" @click="startSource">
           {{ t('bankLedger.addAccount') }}
         </n-button>
-      </div>
+      </n-space>
     </header>
 
     <p v-if="loading" role="status">{{ t('bankLedger.loading') }}</p>
-    <n-alert v-if="loadFailed" type="error">
+    <n-alert v-if="loadFailed && !draft" type="error">
       {{ t('bankLedger.loadFailed') }}
       <n-button text :disabled="saving" @click="load">{{ t('common.retry') }}</n-button>
     </n-alert>
@@ -282,12 +320,17 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
       {{ t(`bankLedger.${saveNotice.key}`, { account: saveNotice.account }) }}
     </n-alert>
 
-    <n-card
+    <component
       v-if="draft"
-      :title="draft.kind === 'source' ? t('bankLedger.addAccount') : t(draft.expected_version
-        ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening')"
+      :is="draft.kind === 'opening' ? NModal : NCard"
+      v-bind="draft.kind === 'opening' ? openingModalProps : {}"
+      :title="draftTitle"
     >
-      <form class="bank-form" @submit.prevent="save">
+      <form class="bank-form" :class="{ 'bank-opening-form': draft.kind === 'opening' }" @submit.prevent="save">
+        <n-alert v-if="loadFailed" type="error">
+          {{ t('bankLedger.loadFailed') }}
+          <n-button text :disabled="saving" @click="load">{{ t('common.retry') }}</n-button>
+        </n-alert>
         <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" />
         <n-alert v-else-if="conflict?.code === 'BANK_SOURCE_REPLACEMENT_CONFLICT'" type="warning">
           {{ t('bankLedger.replacementConflict') }}
@@ -333,118 +376,34 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
           </n-form-item>
         </template>
         <template v-else>
-          <p>{{ sourceName(draft.sourceId) }}</p>
-          <p v-if="editingSource?.opening">
+          <n-text depth="2" class="bank-opening-account">{{ sourceName(draft.sourceId) }}</n-text>
+          <n-text v-if="editingSource?.opening" depth="3">
             {{ t('bankLedger.currentOpening', {
               amount: `${editingSource.currency} ${editingSource.opening.balance}`,
               date: editingSource.opening.opening_date,
             }) }}
-          </p>
-          <p v-if="editingSource?.opening?.account_opened_on">
-            {{ t('bankLedger.currentAccountOpenedOn', { date: editingSource.opening.account_opened_on }) }}
-          </p>
-          <n-form-item
-            :label="t('bankLedger.openingDate')"
-            :label-props="{ for: 'bank-opening-date' }"
-            required
-          >
-            <input
-              id="bank-opening-date"
-              v-model="draft.opening_date"
-              class="bank-date-input"
-              type="date"
-              aria-describedby="bank-opening-date-hint"
-              :style="{ colorScheme: theme ? 'dark' : 'light' }"
-              :disabled="saving"
-              required
-            />
-            <template #feedback>
-              <span id="bank-opening-date-hint">{{ t('bankLedger.openingDateHint') }}</span>
-            </template>
-          </n-form-item>
-          <n-form-item
-            :label="t('bankLedger.accountOpenedOn')"
-            :label-props="{ for: 'bank-account-opened-on' }"
-            :validation-status="accountOpenedAfterBaseline ? 'error' : undefined"
-          >
-            <input
-              id="bank-account-opened-on"
-              v-model="draft.account_opened_on"
-              class="bank-date-input"
-              type="date"
-              aria-describedby="bank-account-opened-on-hint"
-              :aria-invalid="accountOpenedAfterBaseline"
-              :max="draft.opening_date || undefined"
-              :style="{ colorScheme: theme ? 'dark' : 'light' }"
-              :disabled="saving"
-              @input="draft.accountOpenedOnEdited = true"
-            />
-            <template #feedback>
-              <span id="bank-account-opened-on-hint">
-                {{ t(draft.expected_version > 0 ? 'bankLedger.reviseAccountOpenedOnHint' : 'bankLedger.accountOpenedOnHint') }}
-                <span v-if="closedYearConflict && (!draft.account_opened_on || draft.accountOpenedOnEdited)">
-                  {{ t('bankLedger.closedYearAccountOpenedOnHint') }}
-                </span>
-                <span v-if="accountOpenedAfterBaseline" role="status">{{ t('bankLedger.accountOpenedOnAfterBaseline') }}</span>
-              </span>
-            </template>
-          </n-form-item>
-          <n-form-item
-            :label="t('bankLedger.openingBalance')"
-            :label-props="{ for: 'bank-opening-balance' }"
-            required
-          >
-            <n-input
-              v-model:value="draft.balance"
-              :input-props="{ id: 'bank-opening-balance' }"
-              :placeholder="t('bankLedger.amountPlaceholder')"
-              :disabled="saving"
-            />
-          </n-form-item>
-          <fieldset class="bank-closure-fields" aria-describedby="bank-account-closure-hint">
-            <legend>{{ t('bankLedger.accountClosure.title') }}</legend>
-            <p id="bank-account-closure-hint">{{ t('bankLedger.accountClosure.hint') }}</p>
-            <dl v-if="savedClosure && conflict" class="bank-balance">
-              <div>
-                <dt>{{ t('bankLedger.accountClosure.savedDate') }}</dt>
-                <dd><time :datetime="savedClosure.closed_on">{{ savedClosure.closed_on }}</time></dd>
-              </div>
-              <div>
-                <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
-                <dd>{{ savedClosure.source_reference }}</dd>
-              </div>
-            </dl>
+          </n-text>
+          <div class="bank-opening-fields">
             <n-form-item
-              :label="t('bankLedger.accountClosure.date')"
-              :label-props="{ for: 'bank-account-closed-on' }"
+              :label="t('bankLedger.openingDate')" :label-props="{ id: 'bank-opening-date-label' }" required
             >
-              <input
-                id="bank-account-closed-on"
-                v-model="draft.account_closed_on"
-                class="bank-date-input"
-                type="date"
-                :style="{ colorScheme: theme ? 'dark' : 'light' }"
-                :disabled="saving || draft.clearAccountClosure"
-                @input="draft.accountClosureEdited = true"
+              <n-date-picker
+                id="bank-opening-date" ref="openingDatePicker" v-model:formatted-value="draft.opening_date"
+                type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd" placeholder="YYYY-MM-DD"
+                role="group" aria-labelledby="bank-opening-date-label" aria-describedby="bank-opening-date-hint"
+                :disabled="saving"
               />
+              <template #feedback><span id="bank-opening-date-hint">{{ t('bankLedger.openingDateHint') }}</span></template>
             </n-form-item>
             <n-form-item
-              :label="t('bankLedger.accountClosure.reference')"
-              :label-props="{ for: 'bank-account-closure-reference' }"
+              :label="t('bankLedger.openingBalance')" :label-props="{ for: 'bank-opening-balance' }" required
             >
               <n-input
-                v-model:value="draft.account_closure_reference"
-                :input-props="{ id: 'bank-account-closure-reference' }"
-                :disabled="saving || draft.clearAccountClosure"
-                @update:value="draft.accountClosureEdited = true"
+                v-model:value="draft.balance" :input-props="{ id: 'bank-opening-balance', inputmode: 'decimal' }"
+                :placeholder="t('bankLedger.amountPlaceholder')" :disabled="saving"
               />
             </n-form-item>
-            <label v-if="savedClosure || draft.clearAccountClosure" class="bank-closure-clear">
-              <input id="bank-account-closure-clear" v-model="draft.clearAccountClosure" type="checkbox" :disabled="saving" />
-              {{ t('bankLedger.accountClosure.clear') }}
-            </label>
-            <p v-if="closureNeedsEvidence" role="status">{{ t('bankLedger.accountClosure.incomplete') }}</p>
-          </fieldset>
+          </div>
           <n-form-item
             v-if="draft.expected_version > 0"
             :label="t('bankLedger.revisionReason')"
@@ -458,19 +417,95 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
               :disabled="saving"
             />
           </n-form-item>
+          <n-collapse v-model:expanded-names="openingDetails" class="bank-opening-evidence">
+            <n-collapse-item name="evidence">
+              <template #header="{ collapsed }">
+                <n-button text data-bank-opening-evidence :aria-expanded="!collapsed">
+                  {{ t('bankLedger.openingEvidence') }}
+                </n-button>
+              </template>
+              <template #header-extra>
+                <n-text v-if="accountOpenedAfterBaseline || closureNeedsEvidence" type="warning">
+                  {{ t('bankLedger.checkOpeningEvidence') }}
+                </n-text>
+              </template>
+              <n-text v-if="editingSource?.opening?.account_opened_on" depth="3" class="bank-saved-account-date">
+                {{ t('bankLedger.currentAccountOpenedOn', { date: editingSource.opening.account_opened_on }) }}
+              </n-text>
+              <n-form-item
+                :label="t('bankLedger.accountOpenedOn')" :label-props="{ id: 'bank-account-opened-on-label' }"
+                :validation-status="accountOpenedAfterBaseline ? 'error' : undefined"
+              >
+                <n-date-picker
+                  id="bank-account-opened-on" v-model:formatted-value="draft.account_opened_on"
+                  type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd" placeholder="YYYY-MM-DD" clearable
+                  role="group" aria-labelledby="bank-account-opened-on-label" aria-describedby="bank-account-opened-on-hint"
+                  :aria-invalid="accountOpenedAfterBaseline"
+                  :is-date-disabled="accountOpenedDateDisabled" :disabled="saving"
+                  @update:formatted-value="draft.accountOpenedOnEdited = true"
+                />
+                <template #feedback>
+                  <span id="bank-account-opened-on-hint">
+                    {{ t(draft.expected_version > 0 ? 'bankLedger.reviseAccountOpenedOnHint' : 'bankLedger.accountOpenedOnHint') }}
+                    <span v-if="closedYearConflict && (!draft.account_opened_on || draft.accountOpenedOnEdited)">
+                      {{ t('bankLedger.closedYearAccountOpenedOnHint') }}
+                    </span>
+                    <span v-if="accountOpenedAfterBaseline" role="status">{{ t('bankLedger.accountOpenedOnAfterBaseline') }}</span>
+                  </span>
+                </template>
+              </n-form-item>
+              <n-divider title-placement="left">{{ t('bankLedger.accountClosure.title') }}</n-divider>
+              <n-text depth="3" id="bank-account-closure-hint">{{ t('bankLedger.accountClosure.hint') }}</n-text>
+              <dl v-if="savedClosure && conflict" class="bank-balance">
+                <div>
+                  <dt>{{ t('bankLedger.accountClosure.savedDate') }}</dt>
+                  <dd><time :datetime="savedClosure.closed_on">{{ savedClosure.closed_on }}</time></dd>
+                </div>
+                <div>
+                  <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
+                  <dd>{{ savedClosure.source_reference }}</dd>
+                </div>
+              </dl>
+              <div class="bank-opening-fields">
+                <n-form-item :label="t('bankLedger.accountClosure.date')" :label-props="{ id: 'bank-account-closed-on-label' }">
+                  <n-date-picker
+                    id="bank-account-closed-on" v-model:formatted-value="draft.account_closed_on"
+                    type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd" placeholder="YYYY-MM-DD" clearable
+                    role="group" aria-labelledby="bank-account-closed-on-label" aria-describedby="bank-account-closure-hint"
+                    :disabled="saving || draft.clearAccountClosure" @update:formatted-value="draft.accountClosureEdited = true"
+                  />
+                </n-form-item>
+                <n-form-item
+                  :label="t('bankLedger.accountClosure.reference')" :label-props="{ for: 'bank-account-closure-reference' }"
+                >
+                  <n-input
+                    v-model:value="draft.account_closure_reference" :input-props="{ id: 'bank-account-closure-reference' }"
+                    :disabled="saving || draft.clearAccountClosure" @update:value="draft.accountClosureEdited = true"
+                  />
+                </n-form-item>
+              </div>
+              <n-checkbox v-if="savedClosure || draft.clearAccountClosure" id="bank-account-closure-clear"
+                v-model:checked="draft.clearAccountClosure" :disabled="saving">
+                {{ t('bankLedger.accountClosure.clear') }}
+              </n-checkbox>
+              <n-text v-if="closureNeedsEvidence" tag="p" type="warning" role="status">
+                {{ t('bankLedger.accountClosure.incomplete') }}
+              </n-text>
+            </n-collapse-item>
+          </n-collapse>
         </template>
-        <div class="bank-actions">
+        <n-space justify="end" wrap>
           <n-button :disabled="saving" @click="closeForm">{{ t('common.cancel') }}</n-button>
           <n-button attr-type="submit" type="primary" :loading="saving" :disabled="!canSave">
             {{ t(draft.kind === 'opening' && draft.expected_version === 0 ? 'common.confirm' : 'common.save') }}
           </n-button>
-        </div>
+        </n-space>
       </form>
-    </n-card>
+    </component>
 
-    <section v-if="ledger" aria-labelledby="bank-accounts">
-      <h2 id="bank-accounts">{{ t('bankLedger.accounts') }}</h2>
-      <p v-if="!sources.length">{{ t('bankLedger.noAccounts') }}</p>
+    <n-card v-if="ledger" tag="section" aria-labelledby="bank-accounts">
+      <template #header><h2 id="bank-accounts" class="bank-section-title">{{ t('bankLedger.accounts') }}</h2></template>
+      <n-empty v-if="!sources.length" :description="t('bankLedger.noAccounts')" />
       <n-card
         v-for="{ source, balance, coverageGaps } in accounts"
         :key="source.id"
@@ -544,7 +579,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
           {{ t(source.opening ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening') }}
         </n-button>
       </n-card>
-    </section>
+    </n-card>
 
     <BankOwnerMovements
       v-if="ledger"
@@ -555,8 +590,8 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
       @changed="entryRefreshVersion++"
     />
 
-    <section v-if="ledger" class="bank-entries" aria-labelledby="bank-entries">
-      <h2 id="bank-entries" tabindex="-1">{{ t('bankLedger.entries') }}</h2>
+    <n-card v-if="ledger" tag="section" class="bank-entries" aria-labelledby="bank-entries">
+      <template #header><h2 id="bank-entries" class="bank-section-title" tabindex="-1">{{ t('bankLedger.entries') }}</h2></template>
       <BankEntryReview
         v-if="reviewingEntryId"
         :key="reviewingEntryId"
@@ -566,7 +601,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
         @close="closeEntryReview"
         @changed="ownerRefreshVersion++"
       />
-      <p v-if="!ledger.entries.length">{{ t('bankLedger.noEntries') }}</p>
+      <n-empty v-if="!ledger.entries.length" :description="t('bankLedger.noEntries')" />
       <div v-else class="bank-entry-table" tabindex="0" role="region" aria-labelledby="bank-entries">
         <n-table>
           <thead>
@@ -602,43 +637,48 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
           </tbody>
         </n-table>
       </div>
-    </section>
+    </n-card>
   </div>
 </template>
 
+<style scoped src="./bankPage.css"></style>
 <style scoped>
-.bank-ledger {
-  display: grid;
-  gap: 1rem;
-}
-.bank-heading,
-.bank-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-.bank-heading {
-  justify-content: space-between;
-}
-.bank-heading h1,
 .bank-ledger p {
   margin: 0;
 }
 .bank-form {
   max-width: 36rem;
 }
-.bank-closure-fields {
-  border: 1px solid var(--n-border-color, #ddd);
-  border-radius: 0.25rem;
-  margin: 0 0 0.75rem;
-  min-inline-size: 0;
+.bank-opening-form {
+  max-width: none;
+}
+.bank-opening-account {
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
-.bank-closure-clear {
-  display: flex;
-  align-items: baseline;
-  gap: 0.35rem;
+.bank-opening-form > .n-text {
+  display: block;
+  margin-bottom: 12px;
+}
+.bank-opening-fields {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0 16px;
+}
+.bank-opening-form :deep(.n-date-picker) {
+  width: 100%;
+}
+.bank-opening-evidence {
+  margin: 12px 0 20px;
+}
+.bank-opening-evidence :deep(.n-divider) {
+  margin-block: 0 12px;
+}
+#bank-account-closure-hint,
+.bank-saved-account-date {
+  display: block;
+  margin-bottom: 12px;
 }
 .bank-account,
 .bank-form p {
@@ -672,23 +712,12 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 .bank-entry-table {
   overflow-x: auto;
 }
-.bank-entries {
+.bank-entries :deep(> .n-card__content) {
   display: grid;
   gap: 0.75rem;
-}
-.bank-entries h2 {
-  margin: 0;
+  min-width: 0;
 }
 .bank-entry-table time {
   white-space: nowrap;
-}
-.bank-date-input {
-  min-height: 2.125rem;
-  padding-inline: 0.5rem;
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 1px solid var(--n-border-color);
-  border-radius: 3px;
 }
 </style>

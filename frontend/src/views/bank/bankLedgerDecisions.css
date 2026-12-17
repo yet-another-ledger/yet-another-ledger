@@ -40,32 +40,8 @@
   width: min(100%, 38rem);
 }
 
-.bank-decision-field {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.bank-decision-control {
-  box-sizing: border-box;
+.bank-decision-form .n-date-picker {
   width: 100%;
-  min-height: 2.125rem;
-  padding: 0.375rem 0.5rem;
-  font: inherit;
-  color: inherit;
-  background: var(--n-color, transparent);
-  border: 1px solid var(--n-border-color, currentColor);
-  border-radius: 3px;
-}
-
-.bank-decision-control:focus-visible {
-  outline: 2px solid var(--n-text-color, currentColor);
-  outline-offset: 2px;
-}
-
-textarea.bank-decision-control {
-  min-height: 4.5rem;
-  resize: vertical;
 }
 
 .bank-decision-year {

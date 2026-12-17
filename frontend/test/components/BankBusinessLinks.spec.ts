@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { NSelect } from 'naive-ui'
 import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
@@ -43,10 +44,10 @@ async function submit(view: VueWrapper, label: string) {
 }
 
 function choose(view: VueWrapper, group: 'suggestions' | 'manual', kindAndNumber: string) {
-  const row = view.get(`section[aria-labelledby="bank-business-${group}"]`).findAll('label')
+  const row = view.get(`section[aria-labelledby="bank-business-${group}"]`).findAll('[role="checkbox"]')
     .find(label => label.text().replace(/\s*·\s*/g, ' · ').includes(kindAndNumber))
   if (!row) throw new Error(`Missing ${kindAndNumber} in ${group}`)
-  return row.get<HTMLInputElement>('input[type="checkbox"]')
+  return row
 }
 
 async function openLedger(bankLinks: Bank['BankBusinessLinksRead'], description: string) {
@@ -100,15 +101,15 @@ describe('business links in the bank ledger', () => {
   it('offers only server suggestions, preserves ledger amounts and records confirmation and removal snapshots', async () => {
     const view = await openLedger(suggestions, 'Payout for INV-2026-041 and prefix INV-2026-088X')
     const panel = view.get('section[aria-labelledby="bank-business-links-heading"]')
-    expect(panel.findAll('input[type="checkbox"]')).toHaveLength(2)
+    expect(panel.findAll('[role="checkbox"]')).toHaveLength(2)
     expect(panel.text()).not.toContain('INV-2026-088')
     expect(panel.text()).toContain('Matched bank description')
     expect(panel.text()).toContain('Matched bank reference')
     const invoiceOption = choose(view, 'suggestions', 'Invoice · INV-2026-041')
     const paymentOption = choose(view, 'suggestions', 'Payment · INV-2026-041')
-    expect(invoiceOption.element.checked).toBe(false)
-    expect(paymentOption.element.checked).toBe(false)
-    await paymentOption.setValue(true)
+    expect(invoiceOption.attributes('aria-checked')).toBe('false')
+    expect(paymentOption.attributes('aria-checked')).toBe('false')
+    await paymentOption.trigger('click')
     expect(button(view, 'Confirm business links').element.disabled).toBe(true)
     await panel.get('textarea').setValue(difference.history[0]!.reason)
     respond(links, difference, 'POST')
@@ -153,30 +154,33 @@ describe('business links in the bank ledger', () => {
     expect(panel.text()).toContain('No business records were suggested from the bank reference or description.')
     expect(view.get('section[aria-labelledby="bank-entry-review-heading"]').text()).toContain('Platform settlement')
     expect(requests(links)).toEqual([])
-    expect(panel.get('select').findAll('option').map(option => option.text()))
+    const kinds = view.getComponent(NSelect)
+    expect(kinds.props('options').map(option => option.label))
       .toEqual(['All record types', 'Invoice', 'Payment', 'Refund', 'Purchase'])
 
-    await panel.get('select').setValue('PAYMENT')
-    await panel.get('input[type="search"]').setValue('Sample & Trade')
+    kinds.vm.$emit('update:value', 'PAYMENT')
+    await flushPromises()
+    await panel.get('#bank-business-search').setValue('Sample & Trade')
     respond(`${links}?kind=PAYMENT&search=Sample+%26+Trade`, empty)
     await submit(view, 'Search business records')
     expect(panel.text()).toContain('No business records matched this search.')
 
-    await panel.get('input[type="search"]').setValue(' Sample buyer ')
+    await panel.get('#bank-business-search').setValue(' Sample buyer ')
     respond(`${links}?kind=PAYMENT&search=Sample+buyer`, {
       ...empty, candidates: [{ ...payment, match_sources: [] }],
     } satisfies Bank['BankBusinessLinksRead'])
     await submit(view, 'Search business records')
-    await choose(view, 'manual', 'Payment · INV-2026-041').setValue(true)
+    await choose(view, 'manual', 'Payment · INV-2026-041').trigger('click')
     await panel.get('input[inputmode="decimal"]').setValue('80.00')
 
-    await panel.get('select').setValue('INVOICE')
-    await panel.get('input[type="search"]').setValue('')
+    kinds.vm.$emit('update:value', 'INVOICE')
+    await flushPromises()
+    await panel.get('#bank-business-search').setValue('')
     respond(`${links}?kind=INVOICE`, {
       ...empty, candidates: [{ ...secondInvoice, match_sources: [] }],
     } satisfies Bank['BankBusinessLinksRead'])
     await submit(view, 'Search business records')
-    await choose(view, 'manual', 'Invoice · INV-2026-088').setValue(true)
+    await choose(view, 'manual', 'Invoice · INV-2026-088').trigger('click')
     await panel.get('textarea').setValue('Processor report grouped these receipts')
     const grouped = {
       targets: [{ target: payment, allocated_amount: '80.00' }, { target: secondInvoice, allocated_amount: null }],
@@ -199,7 +203,7 @@ describe('business links in the bank ledger', () => {
   it('keeps selected records, raw allocation and reason until the latest link version is reviewed', async () => {
     const view = await openLedger(suggestions, 'Platform settlement')
     const panel = view.get('section[aria-labelledby="bank-business-links-heading"]')
-    await choose(view, 'suggestions', 'Invoice · INV-2026-041').setValue(true)
+    await choose(view, 'suggestions', 'Invoice · INV-2026-041').trigger('click')
     await panel.get('input[inputmode="decimal"]').setValue('117.50')
     await panel.get('textarea').setValue('Evidenced partial allocation')
     respond(links, stale, 'POST', 409)
@@ -214,7 +218,7 @@ describe('business links in the bank ledger', () => {
     await button(view, 'Retry').trigger('click')
     await flushPromises()
     expect(panel.text()).toContain('Business link removed · Version 2')
-    expect(choose(view, 'suggestions', 'Invoice · INV-2026-041').element.checked).toBe(true)
+    expect(choose(view, 'suggestions', 'Invoice · INV-2026-041').attributes('aria-checked')).toBe('true')
     expect(panel.get<HTMLInputElement>('input[inputmode="decimal"]').element.value).toBe('117.50')
     expect(panel.get<HTMLTextAreaElement>('textarea').element.value).toBe('Evidenced partial allocation')
     expect(button(view, 'Confirm business links').element.disabled).toBe(true)
@@ -239,7 +243,7 @@ describe('business links in the bank ledger', () => {
     const view = await openLedger(suggestions, 'Platform settlement')
     const panel = view.get('section[aria-labelledby="bank-business-links-heading"]')
     const selected = choose(view, 'suggestions', 'Invoice · INV-2026-041')
-    await selected.setValue(true)
+    await selected.trigger('click')
     const amount = panel.get<HTMLInputElement>('input[inputmode="decimal"]')
     const reason = panel.get<HTMLTextAreaElement>('textarea')
     await amount.setValue('117.50')
@@ -248,7 +252,7 @@ describe('business links in the bank ledger', () => {
     await submit(view, 'Confirm business links')
 
     expect(panel.get('[data-book-year-conflict]').text()).toContain('closed book years 2025 and 2026')
-    expect(selected.element.checked).toBe(true)
+    expect(selected.attributes('aria-checked')).toBe('true')
     expect(amount.element.value).toBe('117.50')
     expect(reason.element.value).toBe('  Evidenced partial allocation.  ')
     expect(requests(links)).toHaveLength(1)

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { NSelect } from 'naive-ui'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { components } from '../../src/api/schema'
@@ -229,21 +230,22 @@ describe('income tax filing worksheet', () => {
     await button(view, 'edit').trigger('click')
     await flushPromises()
     expect(button(view, 'preview').element.disabled).toBe(true)
-    await editRow(view).get('[data-filing-field="decision"]').setValue('amount')
-    await editRow(view).get('[data-filing-field="amount"]').setValue('5.00')
+    editRow(view).getComponent(NSelect).vm.$emit('update:value', 'amount')
+    await nextTick()
+    await editRow(view).get('[data-filing-field="amount"] input').setValue('5.00')
     expect(button(view, 'preview').element.disabled).toBe(true)
-    await editRow(view).get('[data-filing-field="applicability_basis"]').setValue(five.applicability_basis)
-    await editRow(view).get('[data-filing-field="source_reference"]').setValue(five.source_reference)
-    await editRow(view).get('[data-filing-field="applicability_source_reference"]').setValue(five.applicability_source_reference)
-    await editRow(view).get('[data-filing-field="note"]').setValue(five.note)
+    await editRow(view).get('[data-filing-field="applicability_basis"] input').setValue(five.applicability_basis)
+    await editRow(view).get('[data-filing-field="source_reference"] input').setValue(five.source_reference)
+    await editRow(view).get('[data-filing-field="applicability_source_reference"] input').setValue(five.applicability_source_reference)
+    await editRow(view).get('[data-filing-field="note"] textarea').setValue(five.note)
     respond(`${api}/preview`, previewResponse(openBasis, 'draft', 0, null, draftFive), 'POST')
     await submitPreview(view)
     expect(view.get('[data-filing-preview]').text()).toContain('Eligibility assessment p. 1')
     expect(button(view, 'save').text()).toBe('Save draft')
     expect(button(view, 'save').element.disabled).toBe(true)
-    await view.get('[data-filing-field="reason"]').setValue('   ')
+    await view.get('[data-filing-field="reason"] textarea').setValue('   ')
     expect(button(view, 'save').element.disabled).toBe(true)
-    await view.get('[data-filing-field="reason"]').setValue(draftFive.reason)
+    await view.get('[data-filing-field="reason"] textarea').setValue(draftFive.reason)
     respond(api, draftFive, 'PUT')
     respond(api, { ...emptyDraft, current_version: 1, applied_version: 1, projection: withFive })
     await view.get('.save-form').trigger('submit')
@@ -269,7 +271,7 @@ describe('income tax filing worksheet', () => {
     respond(`${api}/revisions/1`, draftFive)
     await button(view, 'edit').trigger('click')
     await flushPromises()
-    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"]').element.value).toBe('5.00')
+    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"] input').element.value).toBe('5.00')
     respond(`${api}/preview`, previewResponse(closedBasis, 'revise', 1, openBasis, firstClosed), 'POST')
     await submitPreview(view)
     expect(body(`${api}/preview`, 'POST').at(-1)).toMatchObject({ mode: 'revise', expected_version: 1, edits: [] })
@@ -289,7 +291,7 @@ describe('income tax filing worksheet', () => {
     await button(view, 'edit').trigger('click')
     await flushPromises()
     expect(view.get('[data-filing-carried-inputs]').text()).toBe(en.incomeTax.filing.carriedInputs)
-    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"]').element.value).toBe('8.00')
+    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"] input').element.value).toBe('8.00')
 
     const command: Command = { mode: 'draft', expected_version: 3, expected_basis: openBasis.basis_version, edits: [] }
     respond(`${api}/preview`, previewResponse(openBasis, 'draft', 3, closedBasis, carried), 'POST')
@@ -302,7 +304,7 @@ describe('income tax filing worksheet', () => {
     expect(input.text()).toContain(eight.source_reference)
     expect(button(view, 'save').text()).toBe('Save draft')
     expect(button(view, 'save').element.disabled).toBe(true)
-    await view.get('[data-filing-field="reason"]').setValue(carried.reason)
+    await view.get('[data-filing-field="reason"] textarea').setValue(carried.reason)
     expect(button(view, 'save').element.disabled).toBe(false)
     respond(api, carried, 'PUT')
     respond(api, { ...reopened, current_version: 4, applied_version: 4, reference_revision: null, projection: withEight })
@@ -337,9 +339,9 @@ describe('income tax filing worksheet', () => {
     await button(view, 'edit').trigger('click')
     await flushPromises()
     const row = editRow(view)
-    await row.get('[data-filing-field="amount"]').setValue('8.00')
-    await row.get('[data-filing-field="source_reference"]').setValue(eight.source_reference)
-    await row.get('[data-filing-field="note"]').setValue(eight.note)
+    await row.get('[data-filing-field="amount"] input').setValue('8.00')
+    await row.get('[data-filing-field="source_reference"] input').setValue(eight.source_reference)
+    await row.get('[data-filing-field="note"] textarea').setValue(eight.note)
     respond(`${api}/preview`, previewResponse(closedBasis, 'revise', 2, closedBasis, amended), 'POST')
     await submitPreview(view)
     const diff = view.get('[data-filing-change="investment_deduction"]')
@@ -347,23 +349,23 @@ describe('income tax filing worksheet', () => {
     expect(diff.get('[data-filing-after]').text()).toContain('Schedule p. 4')
     expect(diff.get('[data-filing-after] code').text()).toBe('8.00')
     expect(view.get('[data-filing-proposed-basis]').text()).toContain(firstBook.id)
-    await view.get('[data-filing-field="reason"]').setValue(amended.reason)
+    await view.get('[data-filing-field="reason"] textarea').setValue(amended.reason)
     respond(api, { detail: { code: 'version_conflict', current_basis: closedBasis, current_version: 3, issues: [] } }, 'PUT', 409)
     await view.get('.save-form').trigger('submit')
     await flushPromises()
     expect(view.get('[data-filing-current-version]').text()).toBe('Current filing revision: 3')
     expect(view.find('[data-filing-preview]').exists()).toBe(false)
-    expect(row.get<HTMLInputElement>('[data-filing-field="amount"]').element.value).toBe('8.00')
+    expect(row.get<HTMLInputElement>('[data-filing-field="amount"] input').element.value).toBe('8.00')
 
     respond(api, { ...revised, current_version: 3, applied_version: 3 })
     await button(view, 'reload').trigger('click')
     await flushPromises()
     expect(view.get('[data-filing-reloaded]').text()).toContain('Filing revision 3')
-    expect(row.get<HTMLInputElement>('[data-filing-field="source_reference"]').element.value).toBe('Schedule p. 4')
+    expect(row.get<HTMLInputElement>('[data-filing-field="source_reference"] input').element.value).toBe('Schedule p. 4')
     expect(row.get('.current-input').text()).toContain('Schedule p. 3')
     respond(`${api}/preview`, previewResponse(closedBasis, 'revise', 3, closedBasis, amended), 'POST')
     await submitPreview(view)
-    expect(view.get<HTMLTextAreaElement>('[data-filing-field="reason"]').element.value).toBe(amended.reason)
+    expect(view.get<HTMLTextAreaElement>('[data-filing-field="reason"] textarea').element.value).toBe(amended.reason)
     expect(body(`${api}/preview`, 'POST').at(-1)).toMatchObject({ expected_version: 3, edits: [{ row_id: unknown.id, decision: eight }] })
 
     const final = { ...amended, version: 4, previous_version: 3 }
@@ -390,7 +392,7 @@ describe('income tax filing worksheet', () => {
     respond(`${api}/revisions/3`, amended)
     await button(view, 'edit').trigger('click')
     await flushPromises()
-    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"]').element.value).toBe('8.00')
+    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"] input').element.value).toBe('8.00')
 
     const reviewed = { ...amended, version: 4, previous_version: 3, basis: newBasis, before_inputs: amended.after_inputs,
       previous_basis: closedBasis, changes: [], reason: 'Reviewed new accounting basis' }
@@ -403,7 +405,7 @@ describe('income tax filing worksheet', () => {
     expect(view.get('[data-filing-proposed-basis]').text()).toContain(secondBook.id)
     expect(view.find('[data-filing-previous-closed]').exists()).toBe(false)
     expect(view.get('[data-filing-preview] [data-filing-input="investment_deduction"] code').text()).toBe('8.00')
-    await view.get('[data-filing-field="reason"]').setValue(reviewed.reason)
+    await view.get('[data-filing-field="reason"] textarea').setValue(reviewed.reason)
     respond(api, reviewed, 'PUT')
     respond(api, { ...pendingReview, state: 'revised', current_version: 4, applied_version: 4, reference_revision: null,
       projection: { ...withEight, totals: { ...withEight.totals, book_profit: '78.00', indicative_fiscal_profit: '70.00' } } })
@@ -468,8 +470,8 @@ describe('income tax filing worksheet', () => {
     respond(`${api}/revisions/4`, draft)
     await button(view, 'edit').trigger('click')
     await flushPromises()
-    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"]').element.value).toBe('9.00')
-    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="source_reference"]').element.value).toBe(nine.source_reference)
+    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="amount"] input').element.value).toBe('9.00')
+    expect(editRow(view).get<HTMLInputElement>('[data-filing-field="source_reference"] input').element.value).toBe(nine.source_reference)
     respond(`${api}/preview`, previewResponse(newBasis, 'revise', 4, openBasis, reviewed), 'POST')
     respond(`${api}/revisions/3`, amended)
     await submitPreview(view)
@@ -488,7 +490,7 @@ describe('income tax filing worksheet', () => {
     expect(preview.get('[data-filing-previous-basis] h4').text()).toBe(zh.incomeTax.filing.precedingDraftBasis)
     expect(preview.get(oldInput).get('strong').text()).toBe(unknown.label)
 
-    await view.get('[data-filing-field="reason"]').setValue(reviewed.reason)
+    await view.get('[data-filing-field="reason"] textarea').setValue(reviewed.reason)
     respond(api, reviewed, 'PUT')
     respond(api, { ...pending, state: 'revised', current_version: 5, applied_version: 5, reference_revision: null,
       previous_closed_revision: null, projection: withNine })
@@ -536,7 +538,7 @@ describe('income tax filing worksheet', () => {
     const { view, i18n, router } = await open()
     await button(view, 'edit').trigger('click')
     await flushPromises()
-    await editRow(view).get('[data-filing-field="amount"]').setValue('17.00')
+    await editRow(view).get('[data-filing-field="amount"] input').setValue('17.00')
     const unsupportedBasis = { ...openBasis, edition: null, basis_version: '5'.repeat(64) }
     const unavailableProjection: S['FilingProjection'] = {
       rows: [], checks: [], totals: { book_profit: '88.00', known_adjustments: '0.00', indicative_fiscal_profit: null,

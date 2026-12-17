@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
@@ -190,6 +191,17 @@ async function openBankReview(view: VueWrapper, snapshot: Review) {
   await flushPromises()
 }
 
+function bankSelect(view: VueWrapper, id: string) {
+  const select = view.findAllComponents(NSelect).find(item => item.props('inputProps')?.id === id)
+  if (!select) throw new Error(`Missing select ${id}`)
+  return select
+}
+
+async function chooseBankOption(view: VueWrapper, id: string, value: string) {
+  bankSelect(view, id).vm.$emit('update:value', value)
+  await flushPromises()
+}
+
 function ownerPanel(view: VueWrapper) {
   return view.get('section[aria-labelledby="bank-owner-heading"]')
 }
@@ -207,8 +219,8 @@ const independentSubmissionId = '726fad63-8ab6-4853-874a-70f92454b69d'
 
 async function fillNewMovement(view: VueWrapper, movement: Movement) {
   await button(view, 'Record owner movement').trigger('click')
-  await view.get('#bank-owner-date').setValue(movement.movement_date)
-  await view.get('#bank-owner-direction').setValue(movement.direction)
+  await view.get('#bank-owner-date.n-date-picker input').setValue(movement.movement_date)
+  await chooseBankOption(view, 'bank-owner-direction', movement.direction)
   await view.get('#bank-owner-amount').setValue(movement.amount)
   await view.get('#bank-owner-explanation').setValue(movement.explanation)
   await view.get('#bank-owner-evidence').setValue(movement.evidence ?? '')
@@ -235,7 +247,7 @@ describe('bank ledger owner decisions', () => {
     const view = setup()
     await flushPromises()
     await button(view, 'Record owner movement').trigger('click')
-    const date = view.get<HTMLInputElement>('#bank-owner-date')
+    const date = view.get<HTMLInputElement>('#bank-owner-date.n-date-picker input')
     const amount = view.get<HTMLInputElement>('#bank-owner-amount')
     const explanation = view.get<HTMLTextAreaElement>('#bank-owner-explanation')
     await date.setValue('2026-01-03')
@@ -280,10 +292,10 @@ describe('bank ledger owner decisions', () => {
     expect(ownerPanel(view).get('#bank-owner-summary-period').text()).toBe('Owner movements for 2026')
 
     await button(view, 'Record owner movement').trigger('click')
-    expect(document.activeElement?.id).toBe('bank-owner-date')
+    expect(view.get('#bank-owner-date').element.contains(document.activeElement)).toBe(true)
     expect(button(view, 'Save owner movement').element.disabled).toBe(true)
-    await view.get('#bank-owner-date').setValue('2026-01-03')
-    await view.get('#bank-owner-direction').setValue('DRAWING')
+    await view.get('#bank-owner-date.n-date-picker input').setValue('2026-01-03')
+    await chooseBankOption(view, 'bank-owner-direction', 'DRAWING')
     await view.get('#bank-owner-amount').setValue('15.25')
     await view.get('#bank-owner-explanation').setValue('Cash taken for personal use')
     await view.get('#bank-owner-evidence').setValue('Cash receipts book page 7')
@@ -444,8 +456,8 @@ describe('bank ledger owner decisions', () => {
     expect(candidates.text()).toContain('DirectionContribution')
     expect(candidates.text()).toContain(`Amount (EUR)${draft.amount}`)
     expect(candidates.text()).toContain('Linked to a manual owner movement.')
-    expect(view.get<HTMLInputElement>('#bank-owner-date').element.value).toBe(draft.movement_date)
-    expect(view.get<HTMLSelectElement>('#bank-owner-direction').element.value).toBe(draft.direction)
+    expect(view.get<HTMLInputElement>('#bank-owner-date.n-date-picker input').element.value).toBe(draft.movement_date)
+    expect(bankSelect(view, 'bank-owner-direction').props('value')).toBe(draft.direction)
     expect(view.get<HTMLInputElement>('#bank-owner-amount').element.value).toBe(draft.amount)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-explanation').element.value).toBe(draft.explanation)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-evidence').element.value).toBe(draft.evidence)
@@ -465,7 +477,7 @@ describe('bank ledger owner decisions', () => {
     expect(document.activeElement).toBe(button(candidates, 'Review matching bank entry').element)
     await button(ownerPanel(view), 'Cancel').trigger('click')
 
-    expect(view.find('#bank-owner-date').exists()).toBe(false)
+    expect(view.find('#bank-owner-date.n-date-picker input').exists()).toBe(false)
     expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
     expect(requests(ownerPath, 'POST')).toHaveLength(1)
     expect(requests(classificationPath, 'GET')).toHaveLength(1)
@@ -488,23 +500,23 @@ describe('bank ledger owner decisions', () => {
     respond(ownerPath, 'GET', previousList)
     await submit(view, 'Save owner movement')
     const candidates = matchingBankEntries(view)
-    const confirmation = candidates.get<HTMLInputElement>('input[type="checkbox"]')
-    expect(confirmation.element.labels?.[0].textContent?.trim()).toBe(
+    const confirmation = candidates.get('[role="checkbox"]')
+    expect(confirmation.text()).toBe(
       'I confirm these bank entries are separate from this owner movement',
     )
-    await confirmation.setValue(true)
+    await confirmation.trigger('click')
     candidateConflict(ownerPath, 'POST', [revisedCandidate, newCandidate])
     respond(ownerPath, 'GET', latestList)
     await submit(view, 'Save owner movement')
 
     expect(candidates.findAll('li')).toHaveLength(2)
-    expect(confirmation.element.checked).toBe(false)
+    expect(confirmation.attributes('aria-checked')).toBe('false')
     expect(button(view, 'Save owner movement').element.disabled).toBe(true)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-explanation').element.value).toBe(draft.explanation)
-    await confirmation.setValue(true)
+    await confirmation.trigger('click')
     fetchMock.mockRejectedValueOnce(new TypeError('Connection dropped after committing the confirmed create'))
     await submit(view, 'Save owner movement')
-    expect(confirmation.element.checked).toBe(true)
+    expect(confirmation.attributes('aria-checked')).toBe('true')
     expect(ownerPanel(view).get('[role="alert"]').text()).toContain('Your draft is still available')
 
     respond(ownerPath, 'POST', { current: draft, history: [created] } satisfies Bank['BankOwnerMovementDetail'], 201)
@@ -536,7 +548,7 @@ describe('bank ledger owner decisions', () => {
       await button(view, 'View owner movement').trigger('click')
       await flushPromises()
       await button(view, 'Revise owner movement').trigger('click')
-      await view.get('#bank-owner-date').setValue(bankEntry.transaction_date!)
+      await view.get('#bank-owner-date.n-date-picker input').setValue(bankEntry.transaction_date!)
       await view.get('#bank-owner-amount').setValue(manual.amount)
       await view.get('#bank-owner-reason').setValue('Corrected after reviewing source')
       candidateConflict(ownerDetailPath, 'PATCH', [bankCandidate], previous.version)
@@ -545,13 +557,13 @@ describe('bank ledger owner decisions', () => {
 
       const candidates = matchingBankEntries(view)
       expect(candidates.text()).toContain('cancel this revision and void the duplicate manual record')
-      const confirmation = candidates.get<HTMLInputElement>('input[type="checkbox"]')
-      await confirmation.setValue(true)
+      const confirmation = candidates.get('[role="checkbox"]')
+      await confirmation.trigger('click')
       const reason = 'Observed the exact amount on the original statement'
       await view.get('#bank-owner-reason').setValue(reason)
-      expect(confirmation.element.checked).toBe(false)
+      expect(confirmation.attributes('aria-checked')).toBe('false')
       expect(button(view, 'Save owner movement').element.disabled).toBe(true)
-      await confirmation.setValue(true)
+      await confirmation.trigger('click')
 
       const matchesDisappeared = change === 'the server found no matches'
       const amount = matchesDisappeared ? manual.amount : '121.00'
@@ -564,8 +576,8 @@ describe('bank ledger owner decisions', () => {
         await view.get('#bank-owner-amount').setValue(amount)
       }
       expect(view.find('#bank-owner-bank-candidates').exists()).toBe(false)
-      expect(view.get<HTMLInputElement>('#bank-owner-date').element.value).toBe(bankEntry.transaction_date)
-      expect(view.get<HTMLSelectElement>('#bank-owner-direction').element.value).toBe(previous.direction)
+      expect(view.get<HTMLInputElement>('#bank-owner-date.n-date-picker input').element.value).toBe(bankEntry.transaction_date)
+      expect(bankSelect(view, 'bank-owner-direction').props('value')).toBe(previous.direction)
       expect(view.get<HTMLTextAreaElement>('#bank-owner-explanation').element.value).toBe(previous.explanation)
       expect(view.get<HTMLTextAreaElement>('#bank-owner-reason').element.value).toBe(reason)
       const revised = {
@@ -596,7 +608,7 @@ describe('bank ledger owner decisions', () => {
     await flushPromises()
     await openBankReview(view, review())
     await button(view, 'Classify entry').trigger('click')
-    await view.get('#bank-entry-classification').setValue('OWNER_CONTRIBUTION')
+    await chooseBankOption(view, 'bank-entry-classification', 'OWNER_CONTRIBUTION')
     const reason = 'Same deposit on the source and manual record'
     await view.get('#bank-entry-reason').setValue(reason)
     expect(button(view, 'Save classification').element.disabled).toBe(false)
@@ -610,7 +622,7 @@ describe('bank ledger owner decisions', () => {
     respond(classificationPath, 'GET', review({ manual_candidates: [match] }))
     await submit(view, 'Save owner movement')
 
-    expect(view.get<HTMLSelectElement>('#bank-entry-classification').element.value).toBe('OWNER_CONTRIBUTION')
+    expect(bankSelect(view, 'bank-entry-classification').props('value')).toBe('OWNER_CONTRIBUTION')
     expect(view.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
     expect(bankPanel(view).text()).toContain('Matching manual movements are available')
     expect(bankPanel(view).text()).toContain(match.explanation)
@@ -618,7 +630,7 @@ describe('bank ledger owner decisions', () => {
     await button(view, 'Link manual evidence').trigger('click')
     expect(view.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
     expect(button(view, 'Confirm evidence link').element.disabled).toBe(true)
-    await view.get('#bank-entry-manual').setValue(match.id)
+    await chooseBankOption(view, 'bank-entry-manual', match.id)
     expect(bankPanel(view).text()).toContain('Matching bank date evidenceTransaction date')
 
     await button(view, 'Revise owner movement').trigger('click')
@@ -676,7 +688,7 @@ describe('bank ledger owner decisions', () => {
     respond(classificationPath, 'GET', review({ manual_candidates: [revised] }))
     await submit(view, 'Save owner movement')
     await button(bankPanel(view), 'Link manual evidence').trigger('click')
-    await view.get('#bank-entry-manual').setValue(manual.id)
+    await chooseBankOption(view, 'bank-entry-manual', manual.id)
     await view.get('#bank-entry-reason').setValue('Match observed in the statement')
 
     await button(ownerPanel(view), 'Void owner movement').trigger('click')
@@ -697,7 +709,7 @@ describe('bank ledger owner decisions', () => {
     expect(ownerPanel(view).findAll('ol > li').filter(item => item.text().startsWith('Voided'))).toHaveLength(1)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-reason').element.value).toBe(reason)
     expect(bankPanel(view).text()).toContain('The selected record is no longer available')
-    expect(bankPanel(view).findAll('#bank-entry-manual option')).toHaveLength(1)
+    expect(bankSelect(view, 'bank-entry-manual').props('options')).toHaveLength(0)
     expect(view.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe('Match observed in the statement')
     await button(bankPanel(view), 'Use latest versions').trigger('click')
     expect(button(bankPanel(view), 'Confirm evidence link').element.disabled).toBe(true)
@@ -717,11 +729,11 @@ describe('bank ledger owner decisions', () => {
     await submit(view, 'Apply year')
     await openBankReview(view, review({ manual_candidates: [manual] }))
     await button(view, 'Classify entry').trigger('click')
-    await view.get('#bank-entry-classification').setValue('OWNER_CONTRIBUTION')
+    await chooseBankOption(view, 'bank-entry-classification', 'OWNER_CONTRIBUTION')
     const reason = 'A separate deposit verified against the original records'
     await view.get('#bank-entry-reason').setValue(reason)
     expect(button(view, 'Save classification').element.disabled).toBe(true)
-    await bankPanel(view).get('input[type="checkbox"]').setValue(true)
+    await bankPanel(view).get('[role="checkbox"]').trigger('click')
 
     fetchMock.mockRejectedValueOnce(new TypeError('Response lost after committing the classification'))
     await submit(view, 'Save classification')
@@ -756,11 +768,11 @@ describe('bank ledger owner decisions', () => {
     await openBankReview(view, review())
     const panel = bankPanel(view)
     await button(panel, 'Classify entry').trigger('click')
-    const select = panel.get<HTMLSelectElement>('#bank-entry-classification')
-    await select.setValue('OWNER_CONTRIBUTION')
+    const select = bankSelect(view, 'bank-entry-classification')
+    await chooseBankOption(view, 'bank-entry-classification', 'OWNER_CONTRIBUTION')
     const reason = 'Bank entry documents the same owner deposit'
     await panel.get('#bank-entry-reason').setValue(reason)
-    expect(panel.find('input[type="checkbox"]').exists()).toBe(false)
+    expect(panel.find('[role="checkbox"]').exists()).toBe(false)
 
     const ownerTotal = ownerList({ items: [manual], contributions: '120.00' })
     stale(classificationPath, 'PUT', 'BANK_MANUAL_CANDIDATES_CONFLICT', 0)
@@ -770,19 +782,19 @@ describe('bank ledger owner decisions', () => {
 
     expect(panel.get('[role="alert"]').text()).toContain('The matching manual owner movements have changed.')
     expect(panel.text()).toContain(manual.explanation)
-    expect(select.element.value).toBe('OWNER_CONTRIBUTION')
+    expect(select.props('value')).toBe('OWNER_CONTRIBUTION')
     expect(panel.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
-    expect(panel.get<HTMLInputElement>('input[type="checkbox"]').element.checked).toBe(false)
+    expect(panel.get('[role="checkbox"]').attributes('aria-checked')).toBe('false')
     expect(button(panel, 'Save classification').element.disabled).toBe(true)
     expect(requests(classificationPath, 'PUT')).toEqual([{
       expected_version: 0, classification: 'OWNER_CONTRIBUTION', reason,
     } satisfies Bank['BankEntryClassify']])
 
     await button(panel, 'Use latest versions').trigger('click')
-    expect(document.activeElement).toBe(select.element)
+    expect(document.activeElement?.id).toBe('bank-entry-classification')
     await button(panel, 'Link manual evidence').trigger('click')
     expect(panel.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
-    await panel.get('#bank-entry-manual').setValue(manual.id)
+    await chooseBankOption(view, 'bank-entry-manual', manual.id)
     const linked = { ...manual, version: 2, bank_entry_id: bankEntry.id, bank_effect: 'PRE_OPENING' } satisfies Movement
     const current = {
       ...unclassified, version: 1, classification: 'OWNER_CONTRIBUTION', action: 'LINK_MANUAL', reason,
@@ -817,10 +829,10 @@ describe('bank ledger owner decisions', () => {
     await openBankReview(view, review({ manual_candidates: [manual] }))
     const panel = bankPanel(view)
     await button(panel, 'Classify entry').trigger('click')
-    await panel.get('#bank-entry-classification').setValue('OWNER_CONTRIBUTION')
+    await chooseBankOption(view, 'bank-entry-classification', 'OWNER_CONTRIBUTION')
     const reason = 'A separate deposit confirmed in the original bank evidence'
     await panel.get('#bank-entry-reason').setValue(reason)
-    await panel.get('input[type="checkbox"]').setValue(true)
+    await panel.get('[role="checkbox"]').trigger('click')
 
     const ownerTotal = ownerList({ items: candidates })
     stale(classificationPath, 'PUT', 'BANK_MANUAL_CANDIDATES_CONFLICT', 0)
@@ -829,16 +841,16 @@ describe('bank ledger owner decisions', () => {
     await submit(panel, 'Save classification')
 
     expect(panel.get('[role="alert"]').text()).toContain('The matching manual owner movements have changed.')
-    expect(panel.get<HTMLSelectElement>('#bank-entry-classification').element.value).toBe('OWNER_CONTRIBUTION')
+    expect(bankSelect(view, 'bank-entry-classification').props('value')).toBe('OWNER_CONTRIBUTION')
     expect(panel.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
     expect(button(panel, 'Save classification').element.disabled).toBe(true)
     await button(panel, 'Use latest versions').trigger('click')
-    const checkbox = panel.find<HTMLInputElement>('input[type="checkbox"]')
+    const checkbox = panel.find('[role="checkbox"]')
     if (versions) {
       for (const candidate of candidates) expect(panel.text()).toContain(candidate.explanation)
-      expect(checkbox.element.checked).toBe(false)
+      expect(checkbox.attributes('aria-checked')).toBe('false')
       expect(button(panel, 'Save classification').element.disabled).toBe(true)
-      await checkbox.setValue(true)
+      await checkbox.trigger('click')
     } else {
       expect(checkbox.exists()).toBe(false)
     }
@@ -871,7 +883,7 @@ describe('bank ledger owner decisions', () => {
     expect(panel.text()).toContain('Current classificationBusiness payment')
     await button(panel, 'Link manual evidence').trigger('click')
     expect(panel.text()).toContain('keeps the earlier classification and reason in its history')
-    await panel.get('#bank-entry-manual').setValue(revisedMatch.id)
+    await chooseBankOption(view, 'bank-entry-manual', revisedMatch.id)
     const reason = 'The manual deposit and bank entry document the same contribution'
     await panel.get('#bank-entry-reason').setValue(reason)
 
@@ -959,7 +971,7 @@ describe('bank ledger owner decisions', () => {
     expect(bankPanel(view).get('button[aria-label*="supporting-statement.pdf"]').text()).toContain('2')
     await button(view, 'Link manual evidence').trigger('click')
     expect(button(view, 'Confirm evidence link').element.disabled).toBe(true)
-    await view.get('#bank-entry-manual').setValue(manual.id)
+    await chooseBankOption(view, 'bank-entry-manual', manual.id)
     expect(bankPanel(view).text()).toContain('Private statement line 3')
     expect(button(view, 'Confirm evidence link').element.disabled).toBe(true)
     await view.get('#bank-entry-reason').setValue('Matched the original records')
@@ -1049,7 +1061,7 @@ describe('bank ledger owner decisions', () => {
     await openBankReview(view, candidate)
     await button(view, 'Link manual evidence').trigger('click')
     expect(bankPanel(view).text()).not.toContain('Owner equity date')
-    await view.get('#bank-entry-manual').setValue(yearEndMovement.id)
+    await chooseBankOption(view, 'bank-entry-manual', yearEndMovement.id)
     expect(bankPanel(view).text()).toContain('Owner equity date2025-12-31')
     expect(bankPanel(view).text()).toContain('Booking date2026-01-02')
     expect(bankPanel(view).text()).toContain('Value date2026-01-01')
@@ -1154,10 +1166,10 @@ describe('bank ledger owner decisions', () => {
     await openBankReview(view, review({ entry: entryWithoutBooking, bank_effect: 'UNKNOWN', manual_link_dates: [] }))
     expect(bankPanel(view).findAll('button').map(item => item.text())).not.toContain('Link manual evidence')
     await button(view, 'Classify entry').trigger('click')
-    const select = view.get<HTMLSelectElement>('#bank-entry-classification')
-    expect(select.get<HTMLOptionElement>('option[value="OWNER_DRAWING"]').element.disabled).toBe(true)
-    expect(select.get<HTMLOptionElement>('option[value="BUSINESS_PAYMENT"]').element.disabled).toBe(false)
-    await select.setValue('PRIVATE_REIMBURSEMENT')
+    const select = bankSelect(view, 'bank-entry-classification')
+    expect(select.props('options').find(option => option.value === 'OWNER_DRAWING')?.disabled).toBe(true)
+    expect(select.props('options').find(option => option.value === 'BUSINESS_PAYMENT')?.disabled).toBe(false)
+    await chooseBankOption(view, 'bank-entry-classification', 'PRIVATE_REIMBURSEMENT')
     await view.get('#bank-entry-reason').setValue('Settles the amount advanced from a private card')
     respond(classificationPath, 'PUT', {
       detail: {
@@ -1170,7 +1182,7 @@ describe('bank ledger owner decisions', () => {
 
     expect(bankPanel(view).text()).toContain('The saved bank classification changed')
     expect(bankPanel(view).text()).toContain('Could not load the latest details')
-    expect(select.element.value).toBe('PRIVATE_REIMBURSEMENT')
+    expect(select.props('value')).toBe('PRIVATE_REIMBURSEMENT')
     expect(view.get<HTMLTextAreaElement>('#bank-entry-reason').element.value)
       .toBe('Settles the amount advanced from a private card')
     expect(button(view, 'Save classification').element.disabled).toBe(true)
@@ -1247,12 +1259,12 @@ describe('bank ledger owner decisions', () => {
       entry: transferDebit, bank_effect: 'BOOKED', transfer_candidates: [{ entry: transferCredit, version: 4 }],
     }))
     await button(view, 'Classify entry').trigger('click')
-    await view.get('#bank-entry-classification').setValue('INTERNAL_TRANSFER')
+    await chooseBankOption(view, 'bank-entry-classification', 'INTERNAL_TRANSFER')
     await view.get('#bank-entry-reason').setValue('Moved funds to business savings')
     expect(button(view, 'Save classification').element.disabled).toBe(true)
-    expect(view.get('#bank-entry-counterpart').text()).toContain('Business savings')
-    expect(view.get('#bank-entry-counterpart').text()).toContain('24.00 EUR')
-    await view.get('#bank-entry-counterpart').setValue(transferCredit.id)
+    expect(bankSelect(view, 'bank-entry-counterpart').props('options').map(option => option.label).join(' ')).toContain('Business savings')
+    expect(bankSelect(view, 'bank-entry-counterpart').props('options').map(option => option.label).join(' ')).toContain('24.00 EUR')
+    await chooseBankOption(view, 'bank-entry-counterpart', transferCredit.id)
     const paired: Decision = {
       ...unclassified, version: 1, classification: 'INTERNAL_TRANSFER', action: 'CLASSIFY',
       reason: 'Moved funds to business savings', recognized_date: transferCredit.booking_date,
@@ -1307,7 +1319,7 @@ describe('bank ledger owner decisions', () => {
     await button(view, 'View owner movement').trigger('click')
     await flushPromises()
     await button(view, 'Revise owner movement').trigger('click')
-    await view.get('#bank-owner-date').setValue('2026-01-02')
+    await view.get('#bank-owner-date.n-date-picker input').setValue('2026-01-02')
     await view.get('#bank-owner-amount').setValue('125.00')
     await view.get('#bank-owner-reason').setValue('Corrected against exact payment')
     respond(ownerDetailPath, 'PATCH', {
@@ -1322,7 +1334,7 @@ describe('bank ledger owner decisions', () => {
     await submit(view, 'Save owner movement')
 
     expect(ownerPanel(view).text()).toContain('Staff corrected the narrative')
-    expect(view.get<HTMLInputElement>('#bank-owner-date').element.value).toBe('2026-01-02')
+    expect(view.get<HTMLInputElement>('#bank-owner-date.n-date-picker input').element.value).toBe('2026-01-02')
     expect(view.get<HTMLInputElement>('#bank-owner-amount').element.value).toBe('125.00')
     expect(view.get<HTMLTextAreaElement>('#bank-owner-reason').element.value).toBe('Corrected against exact payment')
     expect(button(view, 'Save owner movement').element.disabled).toBe(true)
@@ -1366,14 +1378,14 @@ describe('bank ledger owner decisions', () => {
     await flushPromises()
     expect(ownerPanel(reloaded).findAll('tbody tr')).toHaveLength(0)
     expect(ownerPanel(reloaded).text()).toContain('Owner contributions0.00 EUR')
-    const checkbox = ownerPanel(reloaded).get<HTMLInputElement>('input[type="checkbox"]')
-    expect(checkbox.element.labels?.[0].textContent?.trim()).toBe('Show voided owner movements')
-    expect(checkbox.element.checked).toBe(false)
+    const checkbox = ownerPanel(reloaded).get('[role="checkbox"]')
+    expect(checkbox.text()).toBe('Show voided owner movements')
+    expect(checkbox.attributes('aria-checked')).toBe('false')
     await reloaded.get('#bank-owner-year').setValue('2026')
     respond(`${ownerPath}?year=2026`, 'GET', ownerList({ year: 2026 }))
     await submit(reloaded, 'Apply year')
     respond(`${ownerPath}?year=2026&include_voided=true`, 'GET', ownerList({ year: 2026, items: [voided] }))
-    await checkbox.setValue(true)
+    await checkbox.trigger('click')
     await flushPromises()
     expect(ownerPanel(reloaded).get('tbody tr').text()).toContain('Voided')
     expect(ownerPanel(reloaded).text()).toContain('Owner contributions0.00 EUR')

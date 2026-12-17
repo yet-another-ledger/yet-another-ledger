@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NTable } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NEmpty, NFormItem, NInput, NSelect, NSpace, NTable } from 'naive-ui'
 import {
   createBankOwnerMovement,
   readBankOwnerMovement,
@@ -14,7 +14,6 @@ import {
   type BankOwnerMovementInput,
   type BankOwnerMovementList,
 } from '../../api/bank'
-import { useTheme } from '../../composables/useTheme'
 import { secureUuid } from '../../utils/uuid'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
@@ -28,8 +27,7 @@ type Draft =
 const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null; linkedMovementId?: string }>()
 const emit = defineEmits<{ reviewEntry: [id: string, event: MouseEvent]; changed: [] }>()
 const { t } = useI18n()
-const { theme } = useTheme()
-const yearInput = ref<number | string>('')
+const yearInput = ref('')
 const year = ref<number | null>(null)
 const includeVoided = ref(false)
 const list = ref<BankOwnerMovementList | null>(null)
@@ -42,7 +40,11 @@ const bankCandidates = ref<BankOwnerBankCandidate[] | null>(null)
 const confirmedDistinct = ref(false)
 const notice = ref<string | null>(null)
 const openingButton = ref<HTMLElement | null>(null)
-const directions = ['CONTRIBUTION', 'DRAWING'] as const
+const movementDatePicker = ref<{ focus: () => void } | null>(null)
+const directionOptions = computed(() => (['CONTRIBUTION', 'DRAWING'] as const).map(value => ({
+  value,
+  label: t(`bankDecision.direction.${value}`),
+})))
 
 const decision = useBankDecisionDetail<BankOwnerMovementDetail>(currentConflict => {
   const id = currentConflict?.code === 'BANK_OWNER_SUBMISSION_CONFLICT'
@@ -138,7 +140,7 @@ function startCreate(event: MouseEvent) {
     fields: { movement_date: '', direction: 'CONTRIBUTION', amount: '', explanation: '', evidence: '' },
     submissionId: null,
   }
-  focusField('bank-owner-date')
+  void nextTick(() => movementDatePicker.value?.focus())
 }
 
 function startRevision() {
@@ -147,7 +149,7 @@ function startRevision() {
   notice.value = null
   const { movement_date, direction, amount, explanation, evidence } = detail.value.current
   draft.value = { kind: 'revise', fields: { movement_date, direction, amount, explanation, evidence }, reason: '' }
-  focusField('bank-owner-date')
+  void nextTick(() => movementDatePicker.value?.focus())
 }
 
 function startVoid() {
@@ -253,31 +255,27 @@ watch(conflict, currentConflict => {
 </script>
 
 <template>
-  <section class="bank-decision-stack" aria-labelledby="bank-owner-heading">
-    <header class="bank-decision-actions">
-      <h2 id="bank-owner-heading">{{ t('bankDecision.ownerMovements') }}</h2>
-      <n-button id="bank-owner-add" :disabled="!canOpen" @click="startCreate">
-        {{ t('bankDecision.recordMovement') }}
-      </n-button>
-    </header>
-
-    <form class="bank-decision-actions" @submit.prevent="applyYear">
-      <label for="bank-owner-year">{{ t('bankDecision.ownerYear') }}</label>
-      <input
-        id="bank-owner-year"
-        v-model="yearInput"
-        class="bank-decision-control bank-decision-year"
-        type="number"
-        min="1"
-        max="9999"
-        :placeholder="t('bankDecision.allYears')"
-      />
-      <n-button attr-type="submit" :disabled="listLoading">{{ t('bankDecision.applyYear') }}</n-button>
+  <n-card tag="section" class="bank-owner-card" aria-labelledby="bank-owner-heading">
+    <template #header>
+      <h2 id="bank-owner-heading" class="bank-section-title">{{ t('bankDecision.ownerMovements') }}</h2>
+    </template>
+    <form @submit.prevent="applyYear">
+      <n-space align="center" wrap>
+        <n-button id="bank-owner-add" :disabled="!canOpen" @click="startCreate">
+          {{ t('bankDecision.recordMovement') }}
+        </n-button>
+        <n-form-item :label="t('bankDecision.ownerYear')" :label-props="{ for: 'bank-owner-year' }"
+          label-placement="left" :show-feedback="false">
+          <n-input v-model:value="yearInput" class="bank-decision-year" clearable
+            :input-props="{ id: 'bank-owner-year', inputmode: 'numeric', pattern: '[0-9]{1,4}' }"
+            :placeholder="t('bankDecision.allYears')" />
+        </n-form-item>
+        <n-button attr-type="submit" :disabled="listLoading">{{ t('bankDecision.applyYear') }}</n-button>
+        <n-checkbox v-model:checked="includeVoided" @update:checked="changeVoidedVisibility">
+          {{ t('bankDecision.showVoided') }}
+        </n-checkbox>
+      </n-space>
     </form>
-    <label class="bank-decision-actions">
-      <input v-model="includeVoided" type="checkbox" @change="changeVoidedVisibility" />
-      {{ t('bankDecision.showVoided') }}
-    </label>
     <p v-if="listLoading" role="status">{{ t('bankDecision.ownerLoading') }}</p>
     <n-alert v-if="listFailed" role="alert" type="error">
       {{ t('bankDecision.ownerLoadFailed') }}
@@ -323,80 +321,66 @@ watch(conflict, currentConflict => {
         <form v-if="draft" class="bank-decision-stack bank-decision-form" @submit.prevent="saveMovement">
           <h4 v-if="submissionConflict">{{ t('bankDecision.submissionDraft') }}</h4>
           <template v-if="draft.kind !== 'void'">
-            <label class="bank-decision-field" for="bank-owner-date">
-              {{ t('bankDecision.movementDate') }}
-              <input
+            <n-form-item :label="t('bankDecision.movementDate')" :label-props="{ id: 'bank-owner-date-label' }" required>
+              <n-date-picker
                 id="bank-owner-date"
-                v-model="draft.fields.movement_date"
-                class="bank-decision-control"
+                ref="movementDatePicker"
+                :formatted-value="draft.fields.movement_date || null"
                 type="date"
-                :style="{ colorScheme: theme ? 'dark' : 'light' }"
+                format="yyyy-MM-dd"
+                value-format="yyyy-MM-dd"
+                placeholder="YYYY-MM-DD"
+                role="group"
+                aria-labelledby="bank-owner-date-label"
                 :disabled="saving || submissionConflict"
-                required
-                @input="clearBankCandidateReview"
+                @update:formatted-value="draft.fields.movement_date = $event ?? ''; clearBankCandidateReview()"
               />
-            </label>
-            <label class="bank-decision-field" for="bank-owner-direction">
-              {{ t('bankDecision.directionLabel') }}
-              <select
-                id="bank-owner-direction"
-                v-model="draft.fields.direction"
-                class="bank-decision-control"
+            </n-form-item>
+            <n-form-item :label="t('bankDecision.directionLabel')" :label-props="{ for: 'bank-owner-direction' }">
+              <n-select
+                v-model:value="draft.fields.direction"
+                :input-props="{ id: 'bank-owner-direction' }"
+                :options="directionOptions"
                 :disabled="saving || submissionConflict"
-                @change="clearBankCandidateReview"
-              >
-                <option v-for="direction in directions" :key="direction" :value="direction">
-                  {{ t(`bankDecision.direction.${direction}`) }}
-                </option>
-              </select>
-            </label>
-            <label class="bank-decision-field" for="bank-owner-amount">
-              {{ t('bankLedger.entryAmount') }}
-              <input
-                id="bank-owner-amount"
-                v-model="draft.fields.amount"
-                class="bank-decision-control"
-                inputmode="decimal"
+                filterable
+                @update:value="clearBankCandidateReview"
+              />
+            </n-form-item>
+            <n-form-item :label="t('bankLedger.entryAmount')" :label-props="{ for: 'bank-owner-amount' }" required>
+              <n-input
+                v-model:value="draft.fields.amount"
+                :input-props="{ id: 'bank-owner-amount', inputmode: 'decimal', required: true }"
                 :placeholder="t('bankLedger.amountPlaceholder')"
                 :disabled="saving || submissionConflict"
-                required
-                @input="clearBankCandidateReview"
+                @update:value="clearBankCandidateReview"
               />
-            </label>
-            <label class="bank-decision-field" for="bank-owner-explanation">
-              {{ t('bankDecision.explanation') }}
-              <textarea
-                id="bank-owner-explanation"
-                v-model="draft.fields.explanation"
-                class="bank-decision-control"
+            </n-form-item>
+            <n-form-item :label="t('bankDecision.explanation')" :label-props="{ for: 'bank-owner-explanation' }" required>
+              <n-input
+                v-model:value="draft.fields.explanation" type="textarea"
+                :input-props="{ id: 'bank-owner-explanation', required: true }"
                 :disabled="saving || submissionConflict"
-                required
-                @input="confirmedDistinct = false"
-              ></textarea>
-            </label>
-            <label class="bank-decision-field" for="bank-owner-evidence">
-              {{ t('bankDecision.optionalEvidence') }}
-              <textarea
-                id="bank-owner-evidence"
-                v-model="draft.fields.evidence"
-                class="bank-decision-control"
+                @update:value="confirmedDistinct = false"
+              />
+            </n-form-item>
+            <n-form-item :label="t('bankDecision.optionalEvidence')" :label-props="{ for: 'bank-owner-evidence' }">
+              <n-input
+                :value="draft.fields.evidence ?? ''" type="textarea"
+                :input-props="{ id: 'bank-owner-evidence' }"
                 :disabled="saving || submissionConflict"
-                @input="confirmedDistinct = false"
-              ></textarea>
-            </label>
+                @update:value="draft.fields.evidence = $event; confirmedDistinct = false"
+              />
+            </n-form-item>
           </template>
           <p v-else>{{ t('bankDecision.voidHint') }}</p>
-          <label v-if="draft.kind !== 'create'" class="bank-decision-field" for="bank-owner-reason">
-            {{ t('bankDecision.reason') }}
-            <textarea
-              id="bank-owner-reason"
-              v-model="draft.reason"
-              class="bank-decision-control"
+          <n-form-item v-if="draft.kind !== 'create'" :label="t('bankDecision.reason')"
+            :label-props="{ for: 'bank-owner-reason' }" required>
+            <n-input
+              v-model:value="draft.reason" type="textarea" :input-props="{ id: 'bank-owner-reason', required: true }"
               :disabled="saving"
-              required
-              @input="confirmedDistinct = false"
-            ></textarea>
-          </label>
+              @update:value="confirmedDistinct = false"
+            />
+          </n-form-item>
           <section
             v-if="bankCandidates?.length"
             class="bank-decision-stack"
@@ -433,10 +417,9 @@ watch(conflict, currentConflict => {
                 </div>
               </li>
             </ul>
-            <label>
-              <input v-model="confirmedDistinct" type="checkbox" :disabled="busy || loadFailed || needsReview" />
+            <n-checkbox v-model:checked="confirmedDistinct" :disabled="busy || loadFailed || needsReview">
               {{ t('bankDecision.confirmDistinctBankEntries') }}
-            </label>
+            </n-checkbox>
           </section>
           <p v-else-if="bankCandidates" role="status">{{ t('bankDecision.bankCandidatesCleared') }}</p>
           <div class="bank-decision-actions">
@@ -480,7 +463,7 @@ watch(conflict, currentConflict => {
       <p id="bank-owner-summary-period">
         {{ list.year === null ? t('bankDecision.allYears') : t('bankDecision.yearLabel', { year: list.year }) }}
       </p>
-      <dl class="bank-decision-facts" aria-labelledby="bank-owner-summary-period">
+      <dl class="bank-decision-facts bank-owner-totals" aria-labelledby="bank-owner-summary-period">
         <div>
           <dt>{{ t('bankDecision.contributions') }}</dt>
           <dd>{{ list.contributions }} EUR</dd>
@@ -490,7 +473,7 @@ watch(conflict, currentConflict => {
           <dd>{{ list.drawings }} EUR</dd>
         </div>
       </dl>
-      <p v-if="!list.items.length">{{ t('bankDecision.noMovements') }}</p>
+      <n-empty v-if="!list.items.length" :description="t('bankDecision.noMovements')" />
       <div v-else class="bank-decision-overflow" tabindex="0" role="region" aria-labelledby="bank-owner-heading">
         <n-table>
           <thead>
@@ -530,7 +513,23 @@ watch(conflict, currentConflict => {
         </n-table>
       </div>
     </template>
-  </section>
+  </n-card>
 </template>
 
+<style src="./bankPage.css" scoped></style>
 <style src="./bankLedgerDecisions.css" scoped></style>
+<style scoped>
+.bank-owner-card :deep(> .n-card__content) {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.bank-owner-card :deep(> .n-card__content) > :is(p, dl) {
+  margin: 0;
+}
+.bank-owner-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+</style>

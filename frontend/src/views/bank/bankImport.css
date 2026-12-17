@@ -1,16 +1,10 @@
-.bank-import,
 .import-list {
   display: grid;
   gap: 1rem;
   min-width: 0;
 }
-.bank-import h1,
 .bank-import :where(p) {
   margin: 0;
-}
-.import-header a {
-  display: inline-block;
-  margin-bottom: 0.5rem;
 }
 .import-actions {
   display: flex;
@@ -34,21 +28,11 @@
 .import-form {
   max-width: 40rem;
 }
-.import-form input[type='file'] {
-  max-width: 100%;
-  color: inherit;
-}
-.import-form-feedback {
+.import-form .import-form-feedback {
   margin-bottom: 0.75rem;
 }
-.import-date-input {
-  min-height: 2.125rem;
-  padding-inline: 0.5rem;
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 1px solid var(--n-border-color);
-  border-radius: 3px;
+.import-form .n-date-picker {
+  width: 100%;
 }
 .import-candidate {
   border: 1px solid var(--n-border-color);

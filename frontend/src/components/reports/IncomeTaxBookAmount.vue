@@ -203,7 +203,7 @@ details { margin-block: 0.25rem; }
 summary { cursor: pointer; }
 .book-amount-details {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 0.2rem 0.6rem;
   margin-block: 0.5rem;
   font-size: 0.9em;
@@ -222,4 +222,9 @@ summary { cursor: pointer; }
 .book-evidence { margin: 0.5rem 0; padding: 0; list-style: none; }
 .book-evidence li { border-block-start: 1px solid var(--n-border-color, #ddd); }
 a { color: inherit; overflow-wrap: anywhere; }
+
+@container book-table (max-width: 39rem) {
+  .book-amount-details { grid-template-columns: minmax(0, 1fr); }
+  .book-amount-details dd { margin-block-end: 0.35rem; }
+}
 </style>

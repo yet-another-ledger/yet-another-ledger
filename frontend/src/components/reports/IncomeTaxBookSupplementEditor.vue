@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
-import { NAlert, NButton } from 'naive-ui'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
 import {
@@ -11,6 +10,7 @@ import {
   type BookSupplementCommand, type BookSupplementDecision, type BookSupplementErrorDetail,
 } from '../../api/incomeTax'
 import { worksheetDecimalPattern } from '../../composables/useIncomeTaxWorksheetEdit'
+import RouteButton from '../RouteButton.vue'
 import BookYearClosedAlert from './BookYearClosedAlert.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import IncomeTaxBookAmount from './IncomeTaxBookAmount.vue'
@@ -83,6 +83,15 @@ const canEdit = computed(() => props.sheet.book_year.id === originalBookId && se
 const canRemove = computed(() => selectedAmount.value?.supplement_origin === 'local')
 const bankAccounts = computed(() => selectedAmount.value?.bank_accounts ?? [])
 const canMarkNotApplicable = computed(() => selectedAmount.value?.can_mark_not_applicable ?? false)
+const decisionOptions = computed(() => [
+  ...(kind.value === '' ? [{ value: '', label: t('incomeTax.balance.editor.removalUnavailable'), disabled: true }] : []),
+  { value: 'amount', label: t('incomeTax.supplement.enterAmount') },
+  ...(canMarkNotApplicable.value ? [{ value: 'not_applicable', label: t('incomeTax.balance.status.not_applicable') }] : []),
+  ...(canRemove.value ? [{ value: 'remove', label: t('incomeTax.supplement.remove') }] : []),
+])
+const amountModes = computed(() => (['documented_balance', 'additional'] as const).map(value => ({
+  value, label: t(`incomeTax.balance.editor.mode.${value}`),
+})))
 const bankAllocationCurrencySupported = computed(() => props.sheet.currency === 'EUR')
 const missingBankAccounts = computed(() => bankAllocationCurrencySupported.value
   ? bankAccounts.value.filter(account => account.status === 'missing') : [])
@@ -226,10 +235,11 @@ onMounted(() => heading.value?.focus())
 </script>
 
 <template>
-  <section class="book-supplement" aria-labelledby="book-supplement-heading">
+  <NCard tag="section" size="small" class="book-supplement" aria-labelledby="book-supplement-heading">
     <h2 id="book-supplement-heading" ref="heading" tabindex="-1">{{ t('incomeTax.balance.editor.edit') }}</h2>
-    <p>
-      <strong>{{ label }}</strong> · {{ t(`incomeTax.balance.position.${position}`) }} · {{ sheet.book_year.year }} · {{ sheet.currency }}
+    <p class="book-supplement-context">
+      <strong>{{ t(`incomeTax.balance.position.${position}`) }} · {{ sheet.book_year.year }}</strong>
+      <span>{{ label }} · {{ sheet.currency }}</span>
     </p>
 
     <h3>{{ t('incomeTax.balance.editor.currentAmount') }}</h3>
@@ -263,18 +273,12 @@ onMounted(() => heading.value?.focus())
       {{ t(`incomeTax.balance.editor.${canEdit ? 'reloaded' : 'unavailable'}`) }}
     </NAlert>
 
-    <form class="book-supplement-form" @submit.prevent="preview">
+    <NForm class="book-supplement-form" :disabled="!!busy" @submit.prevent="preview">
       <fieldset :disabled="!!busy">
         <legend>{{ t('incomeTax.supplement.proposed') }}</legend>
-        <label>
-          {{ t('incomeTax.supplement.decision') }}
-          <select v-model="kind">
-            <option v-if="kind === ''" value="" disabled>{{ t('incomeTax.balance.editor.removalUnavailable') }}</option>
-            <option value="amount">{{ t('incomeTax.supplement.enterAmount') }}</option>
-            <option v-if="canMarkNotApplicable" value="not_applicable">{{ t('incomeTax.balance.status.not_applicable') }}</option>
-            <option v-if="canRemove" value="remove">{{ t('incomeTax.supplement.remove') }}</option>
-          </select>
-        </label>
+        <NFormItem :label="t('incomeTax.supplement.decision')" :show-feedback="false">
+          <NSelect v-model:value="kind" :options="decisionOptions" :aria-label="t('incomeTax.supplement.decision')" role="group" />
+        </NFormItem>
         <p v-if="selectedAmount?.supplement_origin === 'inherited'">{{ t('incomeTax.balance.editor.inheritedHint') }}</p>
         <p v-if="kind === 'remove' && position === 'opening'">{{ t('incomeTax.balance.editor.removeOpeningHint') }}</p>
         <template v-if="kind === 'amount'">
@@ -286,19 +290,21 @@ onMounted(() => heading.value?.focus())
               {{ t('incomeTax.balance.editor.previousWholeAmount') }} <code>{{ amount }}</code>
             </p>
             <div v-for="account in missingBankAccounts" :key="account.source_id" class="book-bank-allocation">
-              <label :for="`${bankAllocationId}-${account.source_id}`">
-                {{ t('incomeTax.balance.editor.bankAmount', { account: formatBankAccount(account.source_id, account), currency: sheet.currency }) }}
-              </label>
-              <input
-                :id="`${bankAllocationId}-${account.source_id}`"
-                v-model="bankAmounts[account.source_id]" :data-bank-allocation="account.source_id"
-                type="text" inputmode="decimal" maxlength="19" autocomplete="off"
-                aria-describedby="book-bank-allocation-hint" :aria-invalid="invalidAmount(bankAmounts[account.source_id])"
-              />
-              <RouterLink
+              <NFormItem
+                :label="t('incomeTax.balance.editor.bankAmount', { account: formatBankAccount(account.source_id, account), currency: sheet.currency })"
+                :label-props="{ for: `${bankAllocationId}-${account.source_id}` }" :show-feedback="false"
+              >
+                <NInput v-model:value="bankAmounts[account.source_id]" class="book-amount-input" :maxlength="19" :data-bank-allocation="account.source_id"
+                  :status="invalidAmount(bankAmounts[account.source_id]) ? 'error' : undefined"
+                  :input-props="{ id: `${bankAllocationId}-${account.source_id}`,
+                    inputmode: 'decimal', autocomplete: 'off', 'aria-describedby': 'book-bank-allocation-hint',
+                    'aria-invalid': invalidAmount(bankAmounts[account.source_id]) }"
+                />
+              </NFormItem>
+              <RouteButton size="small" wrap
                 :to="bankAccountLink(account.source_id)"
                 :aria-label="t('incomeTax.balance.bankAccounts.openLedgerFor', { account: formatBankAccount(account.source_id, account) })"
-              >{{ t('incomeTax.balance.bankAccounts.openLedger') }}</RouterLink>
+              >{{ t('incomeTax.balance.bankAccounts.openLedger') }}</RouteButton>
               <span v-if="invalidAmount(bankAmounts[account.source_id])" role="status">{{ t('incomeTax.invalidDecimal') }}</span>
             </div>
             <p v-if="missingBankAccounts.length" id="book-bank-allocation-hint">{{ t('incomeTax.amountHint') }}</p>
@@ -306,9 +312,9 @@ onMounted(() => heading.value?.focus())
               {{ t('incomeTax.balance.editor.removeUnavailableAllocation') }}
             </p>
             <p v-for="sourceId in unavailableBankAmounts" :key="sourceId">
-              <RouterLink :to="bankAccountLink(sourceId)">
+              <RouteButton size="small" wrap :to="bankAccountLink(sourceId)">
                 {{ t('incomeTax.balance.editor.bankAmount', { account: bankAccountLabel(sourceId), currency: sheet.currency }) }}
-              </RouterLink>
+              </RouteButton>
               <code :data-bank-allocation-unavailable="sourceId">{{ bankAmounts[sourceId] }}</code>
               <NButton size="tiny" attr-type="button" @click="delete bankAmounts[sourceId]">
                 {{ t('incomeTax.balance.editor.clearBankAmount', { account: bankAccountLabel(sourceId) }) }}
@@ -316,39 +322,34 @@ onMounted(() => heading.value?.focus())
             </p>
           </template>
           <template v-else>
-            <label>
-              {{ t('incomeTax.balance.editor.amountMode') }}
-              <select v-model="mode" aria-describedby="book-amount-mode-hint">
-                <option value="documented_balance">{{ t('incomeTax.balance.editor.mode.documented_balance') }}</option>
-                <option value="additional">{{ t('incomeTax.balance.editor.mode.additional') }}</option>
-              </select>
-            </label>
-            <p id="book-amount-mode-hint">{{ t(`incomeTax.balance.editor.modeHint.${mode}`) }}</p>
-            <label>
-              {{ t('incomeTax.balance.editor.amount', { currency: sheet.currency }) }}
-              <input
-                v-model="amount" type="text" inputmode="decimal" maxlength="19" autocomplete="off" required
-                aria-describedby="book-supplement-amount-hint" :aria-invalid="invalidAmount(amount)"
-              />
-            </label>
-            <p id="book-supplement-amount-hint">{{ t('incomeTax.amountHint') }} {{ t('incomeTax.supplement.zeroHint') }}</p>
-            <p v-if="invalidAmount(amount)" role="status">{{ t('incomeTax.invalidDecimal') }}</p>
+            <NFormItem :label="t('incomeTax.balance.editor.amountMode')">
+              <NSelect v-model:value="mode" :options="amountModes" :aria-label="t('incomeTax.balance.editor.amountMode')"
+                role="group" aria-describedby="book-amount-mode-hint" />
+              <template #feedback><span id="book-amount-mode-hint">{{ t(`incomeTax.balance.editor.modeHint.${mode}`) }}</span></template>
+            </NFormItem>
+            <NFormItem :label="t('incomeTax.balance.editor.amount', { currency: sheet.currency })"
+              :label-props="{ for: 'book-supplement-amount' }" required>
+              <NInput v-model:value="amount" class="book-amount-input" :maxlength="19" :status="invalidAmount(amount) ? 'error' : undefined"
+                :input-props="{ id: 'book-supplement-amount', inputmode: 'decimal', autocomplete: 'off', required: true,
+                  'aria-describedby': 'book-supplement-amount-hint', 'aria-invalid': invalidAmount(amount) }" />
+              <template #feedback>
+                <span id="book-supplement-amount-hint">{{ t('incomeTax.amountHint') }} {{ t('incomeTax.supplement.zeroHint') }}</span>
+                <span v-if="invalidAmount(amount)" role="status"> {{ t('incomeTax.invalidDecimal') }}</span>
+              </template>
+            </NFormItem>
           </template>
         </template>
         <template v-if="kind === 'amount' || kind === 'not_applicable'">
-          <label>
-            {{ t('incomeTax.supplement.reference') }}
-            <textarea v-model="sourceReference" rows="2" maxlength="4000" required />
-          </label>
-          <label>
-            {{ t('incomeTax.balance.editor.evidenceBasis') }}
-            <textarea v-model="basis" rows="2" maxlength="4000" required />
-          </label>
+          <NFormItem :label="t('incomeTax.supplement.reference')" :label-props="{ for: 'book-supplement-reference' }" :show-feedback="false" required>
+            <NInput v-model:value="sourceReference" type="textarea" :rows="2" :maxlength="4000" :input-props="{ id: 'book-supplement-reference', required: true }" />
+          </NFormItem>
+          <NFormItem :label="t('incomeTax.balance.editor.evidenceBasis')" :label-props="{ for: 'book-supplement-basis' }" :show-feedback="false" required>
+            <NInput v-model:value="basis" type="textarea" :rows="2" :maxlength="4000" :input-props="{ id: 'book-supplement-basis', required: true }" />
+          </NFormItem>
         </template>
-        <label>
-          {{ t('incomeTax.reason') }}
-          <textarea v-model="reason" rows="2" maxlength="4000" required />
-        </label>
+        <NFormItem :label="t('incomeTax.reason')" :label-props="{ for: 'book-supplement-reason' }" :show-feedback="false" required>
+          <NInput v-model:value="reason" type="textarea" :rows="2" :maxlength="4000" :input-props="{ id: 'book-supplement-reason', required: true }" />
+        </NFormItem>
       </fieldset>
       <div class="book-supplement-actions">
         <NButton attr-type="submit" type="primary" :loading="busy === 'preview'" :disabled="!!busy || !command">
@@ -356,7 +357,7 @@ onMounted(() => heading.value?.focus())
         </NButton>
         <NButton :disabled="!!busy" @click="emit('cancel')">{{ t('incomeTax.cancelEdit') }}</NButton>
       </div>
-    </form>
+    </NForm>
 
     <div v-if="reviewed && proposedAmount" class="book-supplement-preview" role="region" aria-labelledby="book-supplement-preview-heading">
       <h3 id="book-supplement-preview-heading" ref="previewHeading" tabindex="-1">{{ t('incomeTax.balance.editor.previewTitle') }}</h3>
@@ -400,29 +401,30 @@ onMounted(() => heading.value?.focus())
         {{ t('incomeTax.balance.editor.save') }}
       </NButton>
     </div>
-  </section>
+  </NCard>
 </template>
 
 <style scoped>
-.book-supplement { border-block: 1px solid var(--n-border-color, #ddd); padding-block: 1rem; }
 .book-supplement h2, .book-supplement h3 { margin: 0 0 0.5rem; }
+.book-supplement-context { display: grid; gap: 2px; margin: 12px 0 18px; }
+.book-supplement-context strong { font-size: 1.4rem; }
 .book-supplement details, .book-supplement-form, .book-supplement-preview { margin-block: 1rem; }
 .book-supplement details summary { cursor: pointer; }
 .book-supplement details code { overflow-wrap: anywhere; }
 .book-supplement-form fieldset { border: 0; padding: 0; margin: 0 0 1rem; min-width: 0; }
 .book-supplement-form legend { font-weight: 600; padding: 0; }
-.book-supplement-form label { display: grid; gap: 0.25rem; margin-top: 0.75rem; max-width: 42rem; }
+.book-supplement-form .n-form-item { margin-block-start: 10px; max-width: 42rem; }
+.book-supplement-form .n-select { max-width: 24rem; }
 .book-bank-allocation {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 0.25rem 0.6rem;
+  max-width: 42rem;
 }
-.book-bank-allocation label, .book-bank-allocation [role='status'] { grid-column: 1 / -1; }
-.book-supplement-form label, .book-supplement-form a { overflow-wrap: anywhere; }
-.book-supplement-form a { color: inherit; }
-.book-supplement-form input { width: 10rem; }
-.book-supplement-form select { width: fit-content; max-width: 100%; }
+.book-bank-allocation .n-form-item { grid-column: 1 / -1; justify-self: stretch; }
+.book-amount-input { width: min(100%, 12rem); }
 .book-supplement-form p { margin-block: 0.4rem; }
 .book-supplement-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .book-supplement-preview > dl {
@@ -431,19 +433,9 @@ onMounted(() => heading.value?.focus())
   gap: 0.25rem 1rem;
 }
 .book-supplement-preview dd { margin: 0; }
-.book-related-preview { border-collapse: collapse; margin-block: 0.75rem; }
+.book-related-preview { border-collapse: collapse; table-layout: fixed; width: 100%; margin-block: 0.75rem; }
 .book-related-preview caption { font-weight: 600; text-align: start; }
 .book-related-preview th, .book-related-preview td { padding: 0.2rem 0.6rem; text-align: start; }
 .book-related-preview tr { border-bottom: 1px solid var(--n-border-color, #ddd); }
 .book-related-preview small { display: block; }
-input, select, textarea {
-  box-sizing: border-box;
-  min-width: 0;
-  border: 1px solid var(--n-border-color, #bbb);
-  border-radius: 0.2rem;
-  background: var(--n-color, Canvas);
-  color: inherit;
-  font: inherit;
-  padding: 0.25rem 0.5rem;
-}
 </style>

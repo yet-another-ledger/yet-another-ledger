@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CopyOutline } from '@vicons/ionicons5'
+import { NButton } from 'naive-ui'
 
 const props = defineProps<{ amount: string | null; copyable?: boolean }>()
 const { t } = useI18n()
@@ -23,15 +24,16 @@ async function copy() {
 <template>
   <span v-if="amount !== null" class="worksheet-amount">
     <code>{{ amount }}</code>
-    <button
+    <NButton
       v-if="copyable"
-      type="button"
+      text
+      size="small"
       :aria-label="t('incomeTax.copyAmount', { amount })"
       :title="t('incomeTax.copyAmount', { amount })"
       @click="copy"
     >
-      <CopyOutline aria-hidden="true" />
-    </button>
+      <template #icon><CopyOutline aria-hidden="true" /></template>
+    </NButton>
     <small v-if="feedback" role="status">{{ t(`incomeTax.${feedback}`) }}</small>
   </span>
   <span v-else :aria-label="t('incomeTax.noAmount')">—</span>
@@ -48,19 +50,5 @@ code {
   white-space: nowrap;
   user-select: all;
   font-variant-numeric: tabular-nums;
-}
-button {
-  color: inherit;
-  background: none;
-  border: 0;
-  padding: 0.2rem;
-  display: inline-flex;
-  align-items: center;
-  font-size: 0.9em;
-  cursor: pointer;
-}
-button svg {
-  width: 1em;
-  height: 1em;
 }
 </style>

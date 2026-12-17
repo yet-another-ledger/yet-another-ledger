@@ -86,8 +86,8 @@ function setColumn(view: VueWrapper, column: keyof S['BankCsvColumns'], value: s
 }
 
 async function setCoverage(view: VueWrapper, start = '2026-04-01', end = '2026-04-30') {
-  await view.get('#bank-import-csv-coverage_start').setValue(start)
-  await view.get('#bank-import-csv-coverage_end').setValue(end)
+  await view.get('#bank-import-csv-coverage_start.n-date-picker input').setValue(start)
+  await view.get('#bank-import-csv-coverage_end.n-date-picker input').setValue(end)
 }
 
 async function selectSource(view: VueWrapper, saved: S['BankCsvMappingRead'] = noSavedCsvMapping) {
@@ -335,7 +335,7 @@ describe('CSV mapping in the statement review', () => {
     }
     reply(savedPath, 'GET', updatedMapping)
     await click(view, 'refresh-mapping')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end').element.value).toBe('2026-04-30')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-30')
     expect(view.text()).toContain('Version 2')
     expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
     expect(view.get<HTMLButtonElement>('#bank-import-csv-dry-preview').element.disabled).toBe(true)
@@ -367,8 +367,8 @@ describe('CSV mapping in the statement review', () => {
     await click(view, 'refresh-review')
     expect(getSelect(view, 'bank-import-csv-source-select').props('value')).toBe(sourceId)
     expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start').element.value).toBe('2026-04-01')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end').element.value).toBe('2026-04-30')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-01')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-30')
     expect(view.find('#bank-import-csv-reapply-draft-mapping').exists()).toBe(false)
     reply(previewPath, 'POST', latest)
     await click(view, 'dry-preview')
@@ -404,8 +404,8 @@ describe('CSV mapping in the statement review', () => {
     await click(view, 'refresh-review')
     expect(getSelect(view, 'bank-import-csv-source-select').props('value')).toBe(reviewedSource.id)
     expect(getSelect(view, 'bank-import-csv-column-select-description').props('value')).toBe('COUNTERPARTY')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start').element.value).toBe('2026-04-03')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end').element.value).toBe('2026-04-28')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-03')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-04-28')
     expect(view.find('#bank-import-csv-keep-latest-coverage_end').exists()).toBe(false)
     expect(view.get<HTMLButtonElement>('#bank-import-csv-dry-preview').element.disabled).toBe(true)
     await click(view, 'keep-latest-source_id')
@@ -464,7 +464,7 @@ describe('CSV mapping in the statement review', () => {
     }
     await click(view, 'refresh-review')
     expect(view.find('#bank-import-csv-refresh-review').exists()).toBe(false)
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end').element.value).toBe('2026-05-01')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_end.n-date-picker input').element.value).toBe('2026-05-01')
     if (serverUsesDraft) {
       expect(view.find('#bank-import-csv-reapply-draft-mapping').exists()).toBe(false)
     } else {
@@ -500,7 +500,7 @@ describe('CSV mapping in the statement review', () => {
     const latest = { ...pending, status: 'READY', review_version: 3 } satisfies S['BankImportPreviewRead']
     reply(`${importPath}/preview`, 'GET', latest)
     await click(view, 'refresh-review')
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start').element.value).toBe('2026-04-01')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-01')
     reply(previewPath, 'POST', { ...csvDryPreview, review_version: 3 })
     await click(view, 'dry-preview')
     expect(bodies(previewPath, 'POST')[1]).toMatchObject({
@@ -517,7 +517,7 @@ describe('CSV mapping in the statement review', () => {
     expect(view.text()).toContain('The CSV interpretation has errors.')
     expect(view.get('[data-diagnostic-code="BANK_CSV_BALANCE_CHAIN"]').text()).toContain('Row 2')
     expect(confirmButton(view).disabled).toBe(true)
-    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start').element.value).toBe('2026-04-01')
+    expect(view.get<HTMLInputElement>('#bank-import-csv-coverage_start.n-date-picker input').element.value).toBe('2026-04-01')
     setColumn(view, 'description', 'DESCRIPTION')
     reply(previewPath, 'POST', { ...csvDryPreview, review_version: 3 })
     await click(view, 'dry-preview')

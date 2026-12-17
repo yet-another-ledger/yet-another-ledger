@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { NSelect } from 'naive-ui'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import type { components } from '../../src/api/schema'
@@ -120,10 +121,10 @@ async function edit(view: VueWrapper, source: W['sources'][number] = expense) {
 async function splitExpense(view: VueWrapper) {
   const editor = await edit(view)
   const splitAmounts = () => editor.findAll<HTMLInputElement>('input[inputmode="decimal"]')
-  await editor.get('select').setValue('purchases')
+  await chooseEditorOption(editor, 'purchases')
   await splitAmounts()[0]!.setValue('20.00')
   await button(view, 'Add split').trigger('click')
-  await editor.findAll('select')[1]!.setValue('other_operating_costs')
+  await chooseEditorOption(editor, 'other_operating_costs', 1)
   await splitAmounts()[1]!.setValue('10.00')
   await editor.get('textarea').setValue(validCommand.reason)
   return { editor, splitAmounts }
@@ -183,6 +184,15 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+function editorOption(editor: VueWrapper, value: string) {
+  return editor.getComponent(NSelect).props('options').find(option => option.value === value)
+}
+
+async function chooseEditorOption(editor: VueWrapper, value: string, index = 0) {
+  editor.findAllComponents(NSelect)[index]!.vm.$emit('update:value', value)
+  await nextTick()
+}
+
 describe('annual income tax worksheet', () => {
   it.each([
     [missingCountry, 'Set the registered company country', '请填写企业注册国家'],
@@ -203,7 +213,7 @@ describe('annual income tax worksheet', () => {
   it('shows an unavailable tax year and opens a published year through the same API', async () => {
     const { view, i18n } = await open(empty)
     respond('/api/v1/reports/income-tax/2027', unavailableYear)
-    await view.get('input[type="number"]').setValue(2027)
+    await view.get('#income-tax-year').setValue('2027')
     await view.get('.year-form').trigger('submit')
     await flushPromises()
     expect(view.text()).toContain('There is no published filing worksheet for NL in 2027')
@@ -518,7 +528,7 @@ describe('annual income tax worksheet', () => {
     const { view } = await open({ ...projection, allocation_version: 1 })
     await view.get('button[aria-label="View sources for Inkopen (1)"]').trigger('click')
     const editor = await edit(view)
-    await editor.get('input[type="checkbox"]').setValue(true)
+    await editor.get('[role="checkbox"]').trigger('click')
     await editor.get('textarea').setValue('Use the recognized source mapping.')
     const restoreCommand = {
       expected_version: 1, expected_basis: basis, reason: 'Use the recognized source mapping.',
@@ -547,7 +557,7 @@ describe('annual income tax worksheet', () => {
     expect(editor.text()).toContain('Unmapped')
     expect(editor.text()).toContain('40.00')
     expect(editor.text()).toContain('The saved manual allocation no longer matches this source.')
-    await editor.get('input[type="checkbox"]').setValue(true)
+    await editor.get('[role="checkbox"]').trigger('click')
     await editor.get('textarea').setValue('Restore the current automatic mapping.')
     const command = {
       expected_version: 1, expected_basis: newBasis, reason: 'Restore the current automatic mapping.',
@@ -564,7 +574,7 @@ describe('annual income tax worksheet', () => {
     await button(view, 'Save allocation').trigger('click')
     await flushPromises()
     expect(posted(saveUrl)).toEqual([command])
-    expect((await edit(view, changedExpense)).find('input[type="checkbox"]').exists()).toBe(false)
+    expect((await edit(view, changedExpense)).find('[role="checkbox"]').exists()).toBe(false)
   })
 
   it('previews and saves a signed supplemental movement with evidence on its original basis', async () => {
@@ -620,7 +630,7 @@ describe('annual income tax worksheet', () => {
   it('keeps confirmed zero, not applicable and removal as distinct saved proposals', async () => {
     const { view } = await open(supported)
     const alwaysApplicable = await editSupplement(view, 'Omzet')
-    expect(alwaysApplicable.find('option[value="not_applicable"]').exists()).toBe(false)
+    expect(editorOption(alwaysApplicable, 'not_applicable')).toBeUndefined()
     await button(view, 'Cancel edit').trigger('click')
     const row = () => view.get('[data-field-id="financial_income"]')
     expect(row().text()).toContain('Unknown')
@@ -633,7 +643,7 @@ describe('annual income tax worksheet', () => {
     ] as const
     for (const [index, [decision, kind, status, label]] of cases.entries()) {
       const editor = await editSupplement(view, 'Financiële opbrengsten')
-      await editor.get('select').setValue(kind)
+      await chooseEditorOption(editor, kind)
       if (decision?.kind === 'amount') await editor.get('input[inputmode="decimal"]').setValue(decision.amount)
       const fields = editor.findAll('textarea')
       if (decision) await fields[0]!.setValue(decision.source_reference)
@@ -703,7 +713,7 @@ describe('annual income tax worksheet', () => {
     expect(row.find('button[aria-label="Copy 12.00"]').exists()).toBe(false)
     const editor = await editSupplement(view, 'Financiële opbrengsten')
     expect(editor.text()).toContain(decision.amount)
-    expect(editor.text()).toContain('Remove saved decision')
+    expect(editorOption(editor, 'remove')?.label).toBe('Remove saved decision')
     expect(editor.get('input').element.value).toBe(decision.amount)
   })
 })
@@ -1022,7 +1032,7 @@ describe('annual book balance sheet', () => {
   it('previews and saves the exact reviewed book command while the amount is still independent of the filing edition', async () => {
     const { view } = await open(withBook(unsupportedCountry, empty2026Book))
     const { amount, editor } = await fillBookSupplier(view, '30,00')
-    expect(editor.find('option[value="not_applicable"]').exists()).toBe(true)
+    expect(editorOption(editor, 'not_applicable')).toBeDefined()
     expect(button(view, 'Preview book supplement').element.disabled).toBe(true)
     expect(editor.text()).toContain('Enter a decimal with up to 15 whole digits')
     await amount.setValue('30.00')
@@ -1132,12 +1142,12 @@ describe('annual book balance sheet', () => {
     await nextTick()
 
     const editor = await fillBankCutoff(view)
-    const first = editor.get(`input[data-bank-allocation="${bankGapOneId}"]`)
-    const second = editor.get(`input[data-bank-allocation="${bankGapTwoId}"]`)
-    expect(editor.find(`input[data-bank-allocation="${bankAccountId}"]`).exists()).toBe(false)
-    expect(editor.get<HTMLInputElement>(`input[data-bank-allocation="${bankGapThreeId}"]`).element.value).toBe('')
-    expect(editor.find('option[value="not_applicable"]').exists()).toBe(false)
-    expect(editor.findAll('select')).toHaveLength(1)
+    const first = editor.get(`[data-bank-allocation="${bankGapOneId}"] input`)
+    const second = editor.get(`[data-bank-allocation="${bankGapTwoId}"] input`)
+    expect(editor.find(`[data-bank-allocation="${bankAccountId}"] input`).exists()).toBe(false)
+    expect(editor.get<HTMLInputElement>(`[data-bank-allocation="${bankGapThreeId}"] input`).element.value).toBe('')
+    expect(editorOption(editor, 'not_applicable')).toBeUndefined()
+    expect(editor.findAllComponents(NSelect)).toHaveLength(1)
     expect(button(view, 'Preview book supplement').element.disabled).toBe(true)
     await first.setValue('-12.3')
     await second.setValue('0,0')
@@ -1185,7 +1195,7 @@ describe('annual book balance sheet', () => {
     })
     const { view, i18n } = await open(withBook(supported, base))
     const editor = await fillBankCutoff(view)
-    await editor.get(`input[data-bank-allocation="${bankGapOneId}"]`).setValue('-200.00')
+    await editor.get(`[data-bank-allocation="${bankGapOneId}"] input`).setValue('-200.00')
     const allocations = [{ source_id: bankGapOneId, amount: '-200.00' }]
     const projected = otherCurrentDebtAtClose(bankCutoffBook({
       bank_accounts: accounts, amount: '1000.00', native_amount: '1000.00', supplemental_amount: '0.00',
@@ -1261,7 +1271,7 @@ describe('annual book balance sheet', () => {
     const base = bankCutoffBook({ bank_accounts: accounts, evidence })
     const { view, i18n } = await open(withBook(supported, base))
     const editor = await fillBankCutoff(view)
-    const inputs = [bankGapOneId, bankGapTwoId].map(id => editor.get<HTMLInputElement>(`input[data-bank-allocation="${id}"]`))
+    const inputs = [bankGapOneId, bankGapTwoId].map(id => editor.get<HTMLInputElement>(`[data-bank-allocation="${id}"] input`))
     await inputs[0]!.setValue('54.37')
     await inputs[1]!.setValue('23.41')
     const allocations = [{ source_id: bankGapOneId, amount: '54.37' }, { source_id: bankGapTwoId, amount: '23.41' }]
@@ -1345,7 +1355,7 @@ describe('annual book balance sheet', () => {
     }, { ...empty2026Book, supplement_version: 1 })
     const { view } = await open(withBook(supported, original))
     const editor = await editBook(view, row)
-    expect(editor.get<HTMLSelectElement>('select').element.value).toBe('not_applicable')
+    expect(editor.getComponent(NSelect).props('value')).toBe('not_applicable')
     const [, basis, reason] = editor.findAll('textarea')
     await basis!.setValue('Rechecked the register.')
     await reason!.setValue('Review the cutoff evidence.')
@@ -1369,10 +1379,10 @@ describe('annual book balance sheet', () => {
     expect(bookCell(view, row).get('.book-amount-summary code').text()).toBe('0.00')
     expect(bookCell(view, row).get('.book-supplement-status').text()).toBe('Review the saved supplement against the current evidence.')
     expect(editor.text()).toContain('SYNTH-ORIGINAL-NOTE')
-    expect(editor.find('option[value="not_applicable"]').exists()).toBe(false)
+    expect(editorOption(editor, 'not_applicable')).toBeUndefined()
     expect(button(view, 'Preview book supplement').element.disabled).toBe(true)
 
-    await editor.get('select').setValue('remove')
+    await chooseEditorOption(editor, 'remove')
     const cleared = fixture(verifiedZero, latest)
     respond(bookPreviewUrl, cleared, 'POST')
     await editor.get('form').trigger('submit')
@@ -1431,9 +1441,9 @@ describe('annual book balance sheet', () => {
     const editor = await editBook(view, 'bank')
     expect(editor.get(selector).text()).toContain('-1.25')
     expect(editor.get('.book-bank-amounts').findAll('code').map(amount => amount.text())).toEqual(['-12.30', '0.00'])
-    expect(editor.find(`input[data-bank-allocation="${bankGapOneId}"]`).exists()).toBe(false)
-    expect(editor.get<HTMLInputElement>(`input[data-bank-allocation="${bankGapTwoId}"]`).element.value).toBe('0.00')
-    await editor.get('select').setValue('remove')
+    expect(editor.find(`[data-bank-allocation="${bankGapOneId}"] input`).exists()).toBe(false)
+    expect(editor.get<HTMLInputElement>(`[data-bank-allocation="${bankGapTwoId}"] input`).element.value).toBe('0.00')
+    await chooseEditorOption(editor, 'remove')
     await editor.get('textarea').setValue('Use the verified statement balance.')
     const currentAccounts = current.rows.find(row => row.id === 'bank')?.closing?.bank_accounts
     const projected = bankCutoffBook({
@@ -1464,8 +1474,8 @@ describe('annual book balance sheet', () => {
     }, savedSheet)
     const { view } = await open(withBook(supported, original))
     const editor = await fillBankCutoff(view)
-    const first = editor.get(`input[data-bank-allocation="${bankGapOneId}"]`)
-    const second = editor.get<HTMLInputElement>(`input[data-bank-allocation="${bankGapTwoId}"]`)
+    const first = editor.get(`[data-bank-allocation="${bankGapOneId}"] input`)
+    const second = editor.get<HTMLInputElement>(`[data-bank-allocation="${bankGapTwoId}"] input`)
     expect(second.element.value).toBe('0.00')
     await first.setValue('-12.3')
     await second.setValue('0.0')
@@ -1558,7 +1568,7 @@ describe('annual book balance sheet', () => {
     let editor = await editBook(view, 'trade_creditors', 'opening')
     expect(editor.text()).toContain('Carried forward from the previous year')
     expect(editor.text()).toContain('SYNTH-INHERITED-SUPPLIER')
-    expect(editor.find('option[value="remove"]').exists()).toBe(false)
+    expect(editorOption(editor, 'remove')).toBeUndefined()
     await editor.get('input[inputmode="decimal"]').setValue('40.00')
     const [reference, , reason] = editor.findAll('textarea')
     await reference!.setValue('SYNTH-LOCAL-SUPPLIER')
@@ -1584,8 +1594,8 @@ describe('annual book balance sheet', () => {
 
     editor = await editBook(view, 'trade_creditors', 'opening')
     expect(editor.text()).toContain('Saved for this year')
-    expect(editor.get('option[value="remove"]').text()).toContain('Remove saved decision')
-    await editor.get('select').setValue('remove')
+    expect(editorOption(editor, 'remove')?.label).toBe('Remove saved decision')
+    await chooseEditorOption(editor, 'remove')
     expect(editor.text()).toContain('restores any amount carried forward')
     await editor.get('textarea').setValue('Restore the prior year opening.')
     const removal = {
@@ -1602,13 +1612,13 @@ describe('annual book balance sheet', () => {
     await flushPromises()
     expect(posted(book2027SaveUrl)).toEqual([replacement, removal])
     editor = await editBook(view, 'trade_creditors', 'opening')
-    expect(editor.find('option[value="remove"]').exists()).toBe(false)
+    expect(editorOption(editor, 'remove')).toBeUndefined()
   })
 
   it('withdraws a stale remove choice after someone else restores the inherited opening', async () => {
     const { view } = await open(withBook(unavailableYear, carriedSupplierBook('local', 1)), '/reports/income-tax?year=2027')
     const editor = await editBook(view, 'trade_creditors', 'opening')
-    await editor.get('select').setValue('remove')
+    await chooseEditorOption(editor, 'remove')
     await editor.get('textarea').setValue('Restore opening.')
     const conflict: BookFailure = {
       detail: { code: 'version_conflict', current_version: 2, current_basis: laterBookBasis, issues: [] },
@@ -1619,7 +1629,7 @@ describe('annual book balance sheet', () => {
     respond('/api/v1/reports/income-tax/2027', withBook(unavailableYear, carriedSupplierBook('inherited', 2)))
     await button(view, 'Reload and review').trigger('click')
     await flushPromises()
-    expect(editor.find('option[value="remove"]').exists()).toBe(false)
+    expect(editorOption(editor, 'remove')).toBeUndefined()
     expect(editor.text()).toContain('The local decision is no longer available to remove.')
     expect(editor.text()).toContain('SYNTH-LOCAL-SUPPLIER')
     expect(editor.text()).toContain('SYNTH-INHERITED-SUPPLIER')

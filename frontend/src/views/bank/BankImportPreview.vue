@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NDatePicker, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
 import {
   bankImportOriginalPath,
   discardBankImport,
@@ -17,11 +17,11 @@ import {
   type BankStatementGroup,
 } from '../../api/bank'
 import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
-import { useTheme } from '../../composables/useTheme'
 import BankCsvMappingEditor from './BankCsvMappingEditor.vue'
 import BankImportConfirmation from './BankImportConfirmation.vue'
 import BankImportReviewResults from './BankImportReviewResults.vue'
 import BankPdfPages from './BankPdfPages.vue'
+import BankRouteButton from '../../components/RouteButton.vue'
 import { bankImportErrorKey, isBankPdfPageOutstanding, statusTag, useBankImportPresentation } from './bankImportPresentation'
 import {
   candidateFields,
@@ -35,7 +35,6 @@ import {
 
 const props = defineProps<{ id: string }>()
 const { t, locale } = useI18n()
-const { theme } = useTheme()
 const { sourcesLoading, sourcesFailed, sourceOptions, loadSources, sourceName, evidenceLocation, showValue } =
   useBankImportPresentation()
 
@@ -281,10 +280,10 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="bank-import">
-    <header class="import-header">
-      <RouterLink :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</RouterLink>
-      <h1>{{ preview?.file.filename ?? t('bankImport.previewTitle') }}</h1>
+  <div class="bank-import bank-page">
+    <header class="bank-page-header">
+      <h2>{{ preview?.file.filename ?? t('bankImport.previewTitle') }}</h2>
+      <BankRouteButton :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</BankRouteButton>
     </header>
 
     <p v-if="loading && preview?.file.format !== 'PDF'" role="status">{{ t('bankImport.loadingPreview') }}</p>
@@ -423,7 +422,7 @@ onMounted(load)
             v-for="key in draftFields"
             :key="key"
             :label="t(`bankImport.field.${key}`)"
-            :label-props="{ for: `bank-import-field-${key}` }"
+            :label-props="{ for: `bank-import-field-${key}`, id: `bank-import-field-${key}-label` }"
           >
             <n-select
               v-if="key === 'source_id' && draft.kind === 'statement'"
@@ -437,14 +436,19 @@ onMounted(load)
               clearable
               @update:value="draft.values.source_id = $event ?? ''"
             />
-            <input
+            <n-date-picker
               v-else-if="key.endsWith('_date') || key.startsWith('coverage_')"
               :id="`bank-import-field-${key}`"
-              v-model="(draft.values as Record<string, string>)[key]"
-              class="import-date-input"
+              :formatted-value="(draft.values as Record<string, string>)[key] || null"
               type="date"
-              :style="{ colorScheme: theme ? 'dark' : 'light' }"
+              format="yyyy-MM-dd"
+              value-format="yyyy-MM-dd"
+              placeholder="YYYY-MM-DD"
+              role="group"
+              :aria-labelledby="`bank-import-field-${key}-label`"
               :disabled="!!action"
+              clearable
+              @update:formatted-value="(draft.values as Record<string, string>)[key] = $event ?? ''"
             />
             <n-input
               v-else
@@ -535,4 +539,5 @@ onMounted(load)
   </div>
 </template>
 
+<style scoped src="./bankPage.css"></style>
 <style scoped src="./bankImport.css"></style>

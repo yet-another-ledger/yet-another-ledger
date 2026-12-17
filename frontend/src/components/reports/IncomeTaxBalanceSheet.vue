@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { NAlert, NButton } from 'naive-ui'
+import { NAlert, NButton, NCard } from 'naive-ui'
 import type { BookBalanceRow, BookBalanceSheet, BookPosition, IncomeTaxRow } from '../../api/incomeTax'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import IncomeTaxBookAmount from './IncomeTaxBookAmount.vue'
@@ -49,7 +49,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
 </script>
 
 <template>
-  <section class="book-balance" aria-labelledby="book-balance-heading">
+  <NCard tag="section" size="small" class="book-balance" aria-labelledby="book-balance-heading">
     <h2 id="book-balance-heading" tabindex="-1">{{ t('incomeTax.balance.title', { currency: sheet.currency }) }}</h2>
     <dl class="book-basis">
       <div>
@@ -97,26 +97,26 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
     <NAlert v-if="missingInputs" type="warning" role="status">{{ t('incomeTax.balance.missingInputs') }}</NAlert>
 
     <div class="book-table-wrapper" role="region" :aria-label="t('incomeTax.balance.positions')" tabindex="0">
-      <table class="book-table" :aria-label="t('incomeTax.balance.positions')">
-        <thead>
-          <tr>
-            <th scope="col">{{ t('incomeTax.balance.line') }}</th>
-            <th scope="col">
+      <table class="book-table" role="table" :aria-label="t('incomeTax.balance.positions')">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">{{ t('incomeTax.balance.line') }}</th>
+            <th scope="col" role="columnheader">
               {{ t('incomeTax.balance.position.opening') }}
               <time :datetime="sheet.opening_on">{{ sheet.opening_on }}</time>
             </th>
-            <th scope="col">
+            <th scope="col" role="columnheader">
               {{ t('incomeTax.balance.position.closing') }}
               <time :datetime="sheet.closing_on">{{ sheet.closing_on }}</time>
             </th>
           </tr>
         </thead>
-        <tbody v-for="section in balanceSections" :key="section">
-          <tr class="book-group">
-            <th scope="rowgroup" colspan="3">{{ t(`incomeTax.balance.section.${section}`) }}</th>
+        <tbody v-for="section in balanceSections" :key="section" role="rowgroup">
+          <tr class="book-group" role="row">
+            <th scope="rowgroup" colspan="3" role="rowheader">{{ t(`incomeTax.balance.section.${section}`) }}</th>
           </tr>
-          <tr v-for="{ row, filing } in rowsBySection[section]" :key="row.id" :data-book-row="row.id">
-            <th scope="row">
+          <tr v-for="{ row, filing } in rowsBySection[section]" :key="row.id" :data-book-row="row.id" role="row">
+            <th scope="row" role="rowheader">
               <span :lang="filing ? filingLabelLanguage : undefined">{{ rowLabel(row) }}</span>
               <template v-if="filing">
                 <small class="book-row-detail">{{ t(`incomeTax.labelKind.${filing.label_kind}`) }}</small>
@@ -129,28 +129,31 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
             </th>
             <td
               v-for="position in positionColumns" :key="position" :data-position="position"
-              :id="`book-row-${row.id}-${position}`" tabindex="-1"
+              :id="`book-row-${row.id}-${position}`" role="cell" tabindex="-1"
             >
+              <span class="book-mobile-label" aria-hidden="true">{{ t(`incomeTax.balance.position.${position}`) }}</span>
               <template v-if="row[position]">
                 <IncomeTaxBookAmount :value="row[position]" :year="sheet.book_year.year" />
                 <NButton
-                  v-if="!readOnly && row[position].can_edit" size="tiny" :disabled="disabled"
+                  v-if="!readOnly && row[position].can_edit" size="small" :disabled="disabled"
                   :aria-label="editLabel(row, position)" @click="emit('edit', row, position)"
                 >{{ t('incomeTax.balance.editor.edit') }}</NButton>
               </template>
             </td>
           </tr>
         </tbody>
-        <tbody>
-          <tr class="book-group">
-            <th scope="rowgroup" colspan="3">{{ t('incomeTax.balance.balanceCheck') }}</th>
+        <tbody role="rowgroup">
+          <tr class="book-group" role="row">
+            <th scope="rowgroup" colspan="3" role="rowheader">{{ t('incomeTax.balance.balanceCheck') }}</th>
           </tr>
-          <tr v-for="field in totalFields" :key="field" :data-book-total="field">
-            <th scope="row">{{ t(`incomeTax.balance.total.${field}`) }}</th>
-            <td :id="`book-total-${field}-opening`" data-position="opening" tabindex="-1">
+          <tr v-for="field in totalFields" :key="field" :data-book-total="field" role="row">
+            <th scope="row" role="rowheader">{{ t(`incomeTax.balance.total.${field}`) }}</th>
+            <td :id="`book-total-${field}-opening`" data-position="opening" role="cell" tabindex="-1">
+              <span class="book-mobile-label" aria-hidden="true">{{ t('incomeTax.balance.position.opening') }}</span>
               <IncomeTaxAmount :amount="sheet.opening_totals[field]" copyable />
             </td>
-            <td :id="`book-total-${field}-closing`" data-position="closing" tabindex="-1">
+            <td :id="`book-total-${field}-closing`" data-position="closing" role="cell" tabindex="-1">
+              <span class="book-mobile-label" aria-hidden="true">{{ t('incomeTax.balance.position.closing') }}</span>
               <IncomeTaxAmount :amount="sheet.closing_totals[field]" copyable />
             </td>
           </tr>
@@ -160,16 +163,16 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
 
     <h3 id="book-owner-heading">{{ t('incomeTax.balance.section.owner_movements') }}</h3>
     <div class="book-table-wrapper" role="region" aria-labelledby="book-owner-heading" tabindex="0">
-      <table class="book-table" aria-labelledby="book-owner-heading">
-        <thead>
-          <tr>
-            <th scope="col">{{ t('incomeTax.balance.line') }}</th>
-            <th scope="col">{{ t('incomeTax.balance.periodAmount', { year: sheet.book_year.year }) }}</th>
+      <table class="book-table" role="table" aria-labelledby="book-owner-heading">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">{{ t('incomeTax.balance.line') }}</th>
+            <th scope="col" role="columnheader">{{ t('incomeTax.balance.periodAmount', { year: sheet.book_year.year }) }}</th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="{ row, filing } in rowsBySection.owner_movements" :key="row.id" :data-book-row="row.id">
-            <th scope="row">
+        <tbody role="rowgroup">
+          <tr v-for="{ row, filing } in rowsBySection.owner_movements" :key="row.id" :data-book-row="row.id" role="row">
+            <th scope="row" role="rowheader">
               <span :lang="filing ? filingLabelLanguage : undefined">{{ rowLabel(row) }}</span>
               <template v-if="filing">
                 <small class="book-row-detail">{{ t(filing.explanation_key) }}</small>
@@ -179,11 +182,12 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
                 >{{ t('incomeTax.guidance', { section: filing.citation.section }) }}</a>
               </template>
             </th>
-            <td :id="`book-row-${row.id}-period`" data-position="period" tabindex="-1">
+            <td :id="`book-row-${row.id}-period`" data-position="period" role="cell" tabindex="-1">
+              <span class="book-mobile-label" aria-hidden="true">{{ t('incomeTax.balance.periodAmount', { year: sheet.book_year.year }) }}</span>
               <template v-if="row.period">
                 <IncomeTaxBookAmount :value="row.period" :year="sheet.book_year.year" />
                 <NButton
-                  v-if="!readOnly && row.period.can_edit" size="tiny" :disabled="disabled"
+                  v-if="!readOnly && row.period.can_edit" size="small" :disabled="disabled"
                   :aria-label="editLabel(row, 'period')" @click="emit('edit', row, 'period')"
                 >{{ t('incomeTax.balance.editor.edit') }}</NButton>
               </template>
@@ -211,7 +215,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
         </div>
       </dl>
     </section>
-  </section>
+  </NCard>
 </template>
 
 <style scoped>
@@ -224,10 +228,9 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
 .book-balance a { color: inherit; }
 .book-identity { margin-bottom: 1rem; }
 .book-identity summary { cursor: pointer; }
-.book-table-wrapper { overflow-x: auto; margin-top: 0.75rem; }
+.book-table-wrapper { container: book-table / inline-size; margin-top: 0.75rem; }
 .book-table {
   width: 100%;
-  min-width: 38rem;
   table-layout: fixed;
   border-collapse: collapse;
 }
@@ -241,5 +244,34 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
 .book-table thead th, .book-group th { background: var(--n-th-color, rgba(127, 127, 127, 0.1)); }
 .book-table th time, .book-row-detail { display: block; font-weight: normal; }
 .book-row-detail { margin-top: 0.2rem; font-size: 0.82em; }
-.book-equity > div { flex: 0 0 11rem; }
+.book-table :deep(.n-button) {
+  max-width: 100%;
+  min-height: var(--n-height);
+  height: auto;
+  white-space: normal;
+}
+.book-equity > div { flex: 0 1 11rem; min-width: 0; }
+.book-mobile-label { display: none; }
+
+@container book-table (max-width: 39rem) {
+  .book-table, .book-table tbody { display: block; }
+  .book-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .book-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-block-end: 1px solid var(--n-border-color);
+    padding-block: 0.35rem;
+  }
+  .book-table tbody th:first-child, .book-table [data-position='period'] { grid-column: 1 / -1; width: auto; }
+  .book-table th, .book-table td { min-width: 0; padding: 0.35rem 0.4rem; border: 0; }
+  .book-mobile-label { display: block; font-size: 0.8rem; font-weight: 600; }
+  .book-group { padding-block: 0; }
+}
 </style>
