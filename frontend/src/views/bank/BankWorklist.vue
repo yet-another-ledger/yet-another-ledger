@@ -1,0 +1,446 @@
+<script setup lang="ts">
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import {
+  NAlert, NButton, NCard, NCheckbox, NConfigProvider, NDataTable, NDatePicker, NEmpty, NForm, NFormItem, NInput,
+  NPagination, NSelect, NSpace, NTabPane, NTabs, NTag, dateEnUS, dateZhCN, enUS, zhCN,
+  type DataTableColumns, type PaginationRenderLabel,
+} from 'naive-ui'
+import type {
+  BankClassification, BankReviewDirection, BankReviewLinkStatus, BankReviewRow, BankReviewView, BankSource,
+} from '../../api/bank'
+import { ChevronBackOutline, ChevronDownOutline, ChevronForwardOutline } from '@vicons/ionicons5'
+import { useBreakpoint } from '../../composables/useBreakpoint'
+import { useBankWorklistStore } from '../../stores/bankWorklist'
+import { formatDate, localDateStr } from '../../utils/date'
+
+const props = defineProps<{
+  sources: BankSource[]
+  refreshVersion: number
+  reviewId: string | null
+  initialYear?: number
+  initialView?: BankReviewView
+  initialPage?: number
+}>()
+const emit = defineEmits<{
+  review: [id: string, event: MouseEvent]
+  scope: [year: number | null, view: BankReviewView, page: number]
+}>()
+const { t, locale } = useI18n()
+const chinese = computed(() => locale.value === 'zh')
+const store = useBankWorklistStore()
+const { isDesktop } = useBreakpoint()
+const views = ['all', 'unclassified', 'high_confidence', 'needs_review', 'deferred', 'classified'] as const
+const classifications = [
+  'UNCLASSIFIED', 'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT',
+  'OWNER_CONTRIBUTION', 'OWNER_DRAWING', 'INTERNAL_TRANSFER',
+] as const
+const directions = ['inflow', 'outflow', 'zero'] as const
+const links = ['linked', 'unlinked'] as const
+const view = ref<BankReviewView>(props.initialView ?? 'all')
+const year = ref(props.initialYear ?? null)
+const page = ref(props.initialPage ?? 1)
+const account = ref<string | null>(null)
+const direction = ref<BankReviewDirection | null>(null)
+const linkStatus = ref<BankReviewLinkStatus | null>(null)
+const classification = ref<BankClassification | null>(null)
+const amountDraft = ref({ min: '', max: '' })
+const appliedAmounts = ref({ min: '', max: '' })
+const range = ref<[string, string] | null>(null)
+const search = ref('')
+const appliedSearch = ref('')
+let timer: ReturnType<typeof setTimeout> | undefined
+
+const accountLabels = computed(() => new Map(props.sources.map(source => [source.id, source.label])))
+const accountOptions = computed(() => props.sources.map(source => ({ label: source.label, value: source.id })))
+const currentYear = Number(localDateStr(new Date()).slice(0, 4))
+const yearOptions = Array.from({ length: 101 }, (_, index) => {
+  const value = 2100 - index
+  return { label: String(value), value }
+})
+const selectableYears = [
+  ...yearOptions.filter(option => option.value === currentYear),
+  ...yearOptions.filter(option => option.value !== currentYear),
+]
+const options = <T extends string>(values: readonly T[], key: string) =>
+  values.map(value => ({ value, label: t(`${key}.${value}`) }))
+const entries = computed(() => store.result?.items ?? [])
+const selectedIds = computed(() => new Set(store.selected))
+const pageEntryIds = computed(() => entries.value.map(row => row.id))
+const selectedOnPage = computed(() => pageEntryIds.value.filter(id => selectedIds.value.has(id)).length)
+
+function updateSelection(ids: string[], checked: boolean) {
+  if (store.loading) return
+  const updated = new Set(selectedIds.value)
+  for (const id of ids) {
+    if (checked) updated.add(id)
+    else updated.delete(id)
+  }
+  store.selected = [...updated]
+}
+
+async function load() {
+  emit('scope', year.value, view.value, page.value)
+  const response = await store.load({
+    source_id: account.value, year: year.value, view: view.value,
+    direction: direction.value, classification: classification.value, link_status: linkStatus.value,
+    page: page.value, booking_from: range.value?.[0], booking_to: range.value?.[1],
+    amount_min: appliedAmounts.value.min || null, amount_max: appliedAmounts.value.max || null,
+    text: appliedSearch.value || null,
+  })
+  if (response && page.value !== response.page) {
+    page.value = response.page
+    emit('scope', year.value, view.value, page.value)
+  }
+}
+
+function apply() {
+  page.value = 1
+  store.selected = []
+  void load()
+}
+
+function updateSearch(value: string) {
+  search.value = value
+  clearTimeout(timer)
+  store.invalidate()
+  if (!value.trim()) applySearch()
+  else timer = setTimeout(applySearch, 300)
+}
+
+function applySearch() {
+  clearTimeout(timer)
+  appliedSearch.value = search.value.trim()
+  apply()
+}
+
+function submitFilters() {
+  appliedAmounts.value = { min: amountDraft.value.min.trim(), max: amountDraft.value.max.trim() }
+  applySearch()
+}
+
+function updateAmount(bound: 'min' | 'max', value: string) {
+  amountDraft.value[bound] = value
+  if (!value.trim() && appliedAmounts.value[bound]) {
+    appliedAmounts.value[bound] = ''
+    apply()
+  }
+}
+
+function move(next: number) {
+  page.value = next
+  void load()
+}
+
+function activateOnKey(event: KeyboardEvent) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  const action = event.currentTarget as HTMLElement
+  if (!event.repeat && action.getAttribute('aria-disabled') !== 'true') action.click()
+}
+
+function paginationAction(label: string, disabled: boolean) {
+  return {
+    role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': label,
+    'aria-disabled': disabled, onKeydown: activateOnKey,
+  }
+}
+
+const paginationLabel: PaginationRenderLabel = ({ type, node, active }) => {
+  const label = type === 'page'
+    ? t('bankWorklist.pagination.page', { page: node })
+    : t(`bankWorklist.pagination.${type}`)
+  return h('span', {
+    ...paginationAction(label, store.loading),
+    'aria-current': type === 'page' && active ? 'page' : undefined,
+  }, [node])
+}
+
+const dateText = (date: string | null | undefined) => formatDate(date) || t('bankImport.unknown')
+const amountText = (amount: string, inflow: boolean) => `EUR ${inflow ? '+' : ''}${amount}`
+const tag = (text: string, warning = false) => h(NTag, { size: 'small', type: warning ? 'warning' : 'default' }, () => text)
+const classificationTag = (row: BankReviewRow) =>
+  tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED')
+const linkTag = (row: BankReviewRow) => tag(t(`bankWorklist.link.${row.link_status}`))
+const bookingText = (row: BankReviewRow) => dateText(row.booking_date)
+const accountText = (row: BankReviewRow) => accountLabels.value.get(row.source_id) ?? t('bankLedger.accountUnavailable')
+const entryAmount = (row: BankReviewRow) => amountText(row.amount, row.direction === 'inflow')
+const reviewButton = (row: BankReviewRow) => h(NButton, {
+  id: `bank-review-${row.id}`, size: 'small', disabled: store.loading, 'aria-haspopup': 'dialog',
+  'aria-expanded': props.reviewId === row.id,
+  onClick: (event: MouseEvent) => {
+    if (!store.loading) emit('review', row.id, event)
+  },
+}, () => t('bankDecision.reviewEntry'))
+
+function inlineDetails(row: BankReviewRow) {
+  return h('dl', { class: 'bank-worklist-details' }, [
+    h('dt', t('bankImport.field.value_date')), h('dd', dateText(row.value_date)),
+    h('dt', t('bankImport.field.transaction_date')), h('dd', dateText(row.transaction_date)),
+    h('dt', t('bankLedger.evidenceCount')), h('dd', row.evidence_count ?? 0),
+    ...(row.close_severity ? [
+      h('dt', t('bankWorklist.closeSeverity')), h('dd', t(`bankWorklist.severity.${row.close_severity}`)),
+    ] : []),
+    ...row.reasons.flatMap(reason => [
+      h('dt', t('bankWorklist.reason')), h('dd', t(`bankWorklist.reasons.${reason}`)),
+    ]),
+  ])
+}
+
+function expandButton({ expanded }: { expanded: boolean }) {
+  return h(NButton, {
+    text: true, 'aria-expanded': expanded, 'aria-label': t('bankWorklist.details'),
+  }, { icon: () => h(expanded ? ChevronDownOutline : ChevronForwardOutline) })
+}
+
+// Naive UI's built-in selection column doesn't expose checkbox labels.
+function selectionCheckbox(
+  label: string, checked: boolean, update: (checked: boolean) => void, indeterminate = false,
+) {
+  return h(NCheckbox, {
+    checked, indeterminate, disabled: store.loading, 'aria-disabled': store.loading,
+    'onUpdate:checked': update,
+  }, () => h('span', { class: 'bank-worklist-checkbox-label' }, label))
+}
+
+const columns = computed<DataTableColumns<BankReviewRow>>(() => {
+  const pageChecked = selectedOnPage.value === pageEntryIds.value.length
+  const controls: DataTableColumns<BankReviewRow> = [
+    {
+      key: 'selection', width: 36, className: 'bank-worklist-selection',
+      title: () => selectionCheckbox(t('bankWorklist.selectPage'), pageChecked,
+        checked => updateSelection(pageEntryIds.value, checked), selectedOnPage.value > 0 && !pageChecked),
+      render: (row, index) => selectionCheckbox(t('bankWorklist.selectEntry', {
+        row: index + 1, date: bookingText(row), account: accountText(row),
+      }), selectedIds.value.has(row.id), checked => updateSelection([row.id], checked)),
+    },
+    { type: 'expand', width: 30, renderExpand: inlineDetails },
+  ]
+  if (!isDesktop.value) {
+    return [...controls, {
+      key: 'movement', title: t('bankLedger.entries'),
+      render: row => h('div', { class: 'bank-worklist-compact' }, [
+        h('strong', { class: 'bank-worklist-amount' }, entryAmount(row)),
+        classificationTag(row), linkTag(row),
+        h('span', `${bookingText(row)} · ${accountText(row)}`),
+        h('span', row.description || '—'),
+        reviewButton(row),
+      ]),
+    }]
+  }
+  return [
+    ...controls,
+    { key: 'booking_date', width: 115, title: t('bankImport.field.booking_date'), render: bookingText },
+    { key: 'source', width: 110, title: t('bankLedger.account'), render: accountText },
+    { key: 'description', title: t('bankImport.field.description'), render: row => row.description || '—' },
+    { key: 'amount', width: 115, align: 'right', title: t('bankLedger.entryAmount'), render: entryAmount },
+    { key: 'classification', width: 145, title: t('bankWorklist.classification'), render: classificationTag },
+    { key: 'link_status', width: 105, title: t('bankWorklist.linkStatus'), render: linkTag },
+    { key: 'review', width: 145, title: t('bankDecision.actions'), render: reviewButton },
+  ]
+})
+
+watch(() => props.refreshVersion, load)
+watch([() => props.initialYear, () => props.initialView, () => props.initialPage], ([nextYear, nextView, nextPage]) => {
+  if ((nextYear ?? null) === year.value && (nextView ?? 'all') === view.value && (nextPage ?? 1) === page.value) return
+  year.value = nextYear ?? null
+  view.value = nextView ?? 'all'
+  page.value = nextPage ?? 1
+  store.selected = []
+  void load()
+})
+onMounted(load)
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  store.reset()
+})
+</script>
+
+<template>
+  <n-config-provider abstract namespace="bank-worklist-popovers"
+    :locale="chinese ? zhCN : enUS" :date-locale="chinese ? dateZhCN : dateEnUS">
+    <n-card tag="section" class="bank-worklist" aria-labelledby="bank-entries">
+      <template #header>
+        <h2 id="bank-entries" class="bank-section-title" tabindex="-1">{{ t('bankLedger.entries') }}</h2>
+      </template>
+      <n-tabs v-model:value="view" type="line" role="group" :aria-label="t('bankWorklist.viewOptions')" @update:value="apply">
+        <n-tab-pane v-for="name in views" :key="name" :name="name"
+          :tab-props="{ role: 'button', tabindex: 0, 'aria-pressed': view === name, onKeydown: activateOnKey }">
+          <template #tab>{{ t(`bankWorklist.views.${name}`) }} ({{ store.result?.counts[name] ?? 0 }})</template>
+        </n-tab-pane>
+      </n-tabs>
+
+      <n-form :aria-label="t('bankWorklist.filters')" @submit.prevent="submitFilters">
+        <n-space wrap align="start" class="bank-worklist-filters">
+          <n-form-item :label="t('bankWorklist.search')" :label-props="{ for: 'bank-worklist-search-input' }">
+            <n-input :value="search" clearable :maxlength="200"
+              :input-props="{ id: 'bank-worklist-search-input', 'aria-label': t('bankWorklist.search') }"
+              @update:value="updateSearch" @keydown.enter.prevent="applySearch" />
+          </n-form-item>
+          <n-form-item :label="t('bankLedger.account')" :label-props="{ id: 'bank-review-account-label' }">
+            <n-select v-model:value="account" clearable :options="accountOptions"
+              aria-labelledby="bank-review-account-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.year')" :label-props="{ id: 'bank-review-year-label' }">
+            <n-select v-model:value="year" clearable filterable :options="selectableYears"
+              aria-labelledby="bank-review-year-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.linkStatus')" :label-props="{ id: 'bank-review-link-label' }">
+            <n-select v-model:value="linkStatus" clearable :options="options(links, 'bankWorklist.link')"
+              aria-labelledby="bank-review-link-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.classification')" :label-props="{ id: 'bank-review-classification-label' }">
+            <n-select v-model:value="classification" clearable :options="options(classifications, 'bankDecision.classification')"
+              aria-labelledby="bank-review-classification-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.direction')" :label-props="{ id: 'bank-review-direction-label' }">
+            <n-select v-model:value="direction" clearable :options="options(directions, 'bankWorklist.directions')"
+              aria-labelledby="bank-review-direction-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.range')" :label-props="{ id: 'bank-review-range-label' }">
+            <n-date-picker v-model:formatted-value="range" type="daterange" format="yyyy-MM-dd"
+              value-format="yyyy-MM-dd" clearable role="group" aria-labelledby="bank-review-range-label"
+              @update:formatted-value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.amountMin')" :label-props="{ for: 'bank-review-min' }">
+            <n-input :value="amountDraft.min" clearable :input-props="{ id: 'bank-review-min', inputmode: 'decimal' }"
+              @update:value="value => updateAmount('min', value)" />
+          </n-form-item>
+          <n-form-item :label="t('bankWorklist.amountMax')" :label-props="{ for: 'bank-review-max' }">
+            <n-input :value="amountDraft.max" clearable :input-props="{ id: 'bank-review-max', inputmode: 'decimal' }"
+              @update:value="value => updateAmount('max', value)" />
+          </n-form-item>
+          <n-button attr-type="submit" class="bank-worklist-apply">{{ t('bankWorklist.apply') }}</n-button>
+        </n-space>
+      </n-form>
+
+      <n-alert v-if="store.error" type="error" role="alert">
+        {{ t(`bankWorklist.${store.error}`) }}
+        <n-button text @click="load">{{ t('common.retry') }}</n-button>
+      </n-alert>
+      <p v-else-if="store.loading" role="status">{{ t('bankLedger.loading') }}</p>
+      <template v-else-if="store.result">
+        <n-alert v-if="store.result.unknown_booking_dates_excluded" type="info" role="status">
+          {{ t('bankWorklist.unknownExcluded', { count: store.result.unknown_booking_dates_excluded }) }}
+        </n-alert>
+        <n-space role="status" aria-live="polite" wrap>
+          <span>{{ t('bankWorklist.entries', { count: store.result.total }) }}</span>
+          <span>{{ t('bankWorklist.selection', { count: store.selected.length }) }}</span>
+          <span>{{ t('bankWorklist.total', { total: store.result.signed_total }) }}</span>
+        </n-space>
+        <n-empty v-if="!entries.length" :description="t(store.result.ledger_count ? 'bankWorklist.noHits' : 'bankLedger.noEntries')" />
+      </template>
+      <div v-if="entries.length && !store.error" class="bank-worklist-table" :class="{ 'bank-worklist-desktop': isDesktop }" role="region" aria-labelledby="bank-entries" tabindex="0">
+        <n-data-table :columns="columns" :data="entries" :row-key="row => row.id"
+          :loading="store.loading" :bordered="false" striped :render-expand-icon="expandButton"
+          :row-props="row => ({ class: 'bank-worklist-row', 'data-entry-id': row.id })" />
+      </div>
+      <n-pagination v-if="store.result && store.result.total > store.result.page_size" class="bank-worklist-pages"
+        role="navigation" :aria-label="t('bankWorklist.pagination.label')" :label="paginationLabel"
+        :page="page" :page-size="store.result.page_size" :item-count="store.result.total" :page-slot="5"
+        :disabled="store.loading" @update:page="move">
+        <template #prev="{ page: currentPage }">
+          <span v-bind="paginationAction(t('bankWorklist.pagination.previous'), store.loading || currentPage <= 1)">
+            <chevron-back-outline class="bank-worklist-page-arrow" aria-hidden="true" />
+          </span>
+        </template>
+        <template #next="{ page: currentPage, pageCount }">
+          <span v-bind="paginationAction(t('bankWorklist.pagination.next'), store.loading || currentPage >= pageCount)">
+            <chevron-forward-outline class="bank-worklist-page-arrow" aria-hidden="true" />
+          </span>
+        </template>
+      </n-pagination>
+    </n-card>
+  </n-config-provider>
+</template>
+
+<style scoped>
+.bank-worklist {
+  min-width: 0;
+}
+.bank-worklist > :deep(.n-card-content) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 12px;
+}
+.bank-worklist-table :deep(.bank-worklist-selection) {
+  padding-inline: 0;
+  text-align: center;
+}
+.bank-worklist-table :deep(.bank-worklist-checkbox-label) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.bank-worklist-table {
+  overflow-x: auto;
+  min-width: 0;
+}
+.bank-worklist-desktop :deep(.n-data-table) {
+  min-width: 880px;
+}
+.bank-worklist-table :deep(td),
+.bank-worklist-table :deep(dd) {
+  overflow-wrap: anywhere;
+}
+.bank-worklist-table :deep(.bank-worklist-details) {
+  max-width: 90vw;
+}
+.bank-worklist-filters :deep(.n-select),
+.bank-worklist-filters :deep(.n-input) {
+  width: 11rem;
+}
+.bank-worklist-table :deep(.n-tag) {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+}
+.bank-worklist-table :deep(.bank-worklist-compact) {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+.bank-worklist-table :deep(.bank-worklist-amount) {
+  justify-self: end;
+}
+.bank-worklist-apply {
+  margin-block-start: 24px;
+}
+.bank-worklist-page-arrow {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+.bank-worklist-pages {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+@media (max-width: 640px) {
+  .bank-worklist-filters {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bank-worklist-filters > :deep(*) {
+    min-width: 0;
+  }
+  .bank-worklist-filters :deep(.n-select),
+  .bank-worklist-filters :deep(.n-date-picker),
+  .bank-worklist-filters :deep(.n-input) {
+    width: 100%;
+    min-width: 0;
+  }
+  :global(.bank-worklist-popovers .n-date-panel--daterange) {
+    grid-template-areas: "left-calendar" "right-calendar" "footer" "action";
+    max-height: 70dvh;
+    overflow-y: auto;
+  }
+  :global(.bank-worklist-popovers .n-date-panel__vertical-divider) {
+    display: none;
+  }
+}
+</style>

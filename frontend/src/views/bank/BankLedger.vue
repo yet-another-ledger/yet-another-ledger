@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { routeLocationKey, routerKey } from 'vue-router'
 import {
-  NAlert, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDatePicker, NDivider,
-  NEmpty, NFormItem, NInput, NModal, NSelect, NSpace, NTable, NTag, NText,
+  NAlert, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDatePicker, NDivider, NDrawer, NDrawerContent,
+  NEmpty, NFormItem, NInput, NModal, NSelect, NSpace, NTag, NText,
 } from 'naive-ui'
 import {
   confirmBankOpening,
@@ -12,12 +13,15 @@ import {
   registerBankSource,
   type BankLedger,
   type BankSource,
+  type BankReviewView,
 } from '../../api/bank'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
+import { useBankWorklistStore } from '../../stores/bankWorklist'
 import { localDateTimestamp } from '../../utils/date'
 import BankEntryReview from './BankEntryReview.vue'
 import BankOwnerMovements from './BankOwnerMovements.vue'
+import BankWorklist from './BankWorklist.vue'
 import BankRouteButton from '../../components/RouteButton.vue'
 
 interface SourceDraft {
@@ -42,8 +46,18 @@ interface OpeningDraft {
   reason: string
 }
 
-const props = defineProps<{ linkedAccountId?: string; linkedEntryId?: string; linkedMovementId?: string }>()
+const props = defineProps<{
+  linkedAccountId?: string
+  linkedEntryId?: string
+  linkedMovementId?: string
+  year?: number
+  view?: BankReviewView
+  page?: number
+}>()
+const router = inject(routerKey, undefined)
+const route = inject(routeLocationKey, undefined)
 const { t } = useI18n()
+const worklist = useBankWorklistStore()
 const ledger = ref<BankLedger | null>(null)
 const draft = ref<SourceDraft | OpeningDraft | null>(null)
 const openingDetails = ref<string[]>([])
@@ -55,9 +69,13 @@ const formError = ref<string | null>(null)
 const conflict = ref<ReturnType<typeof readBankConflict>>(null)
 const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const saveNotice = ref<{ key: 'accountReady' | 'openingSaved'; account: string } | null>(null)
-const entryDates = ['booking_date', 'value_date', 'transaction_date'] as const
+const sections = ref<string[]>([])
+const reviewBlocked = ref(false)
+const worklistRefreshVersion = ref(0)
 const reviewingEntryId = ref<string | null>(null)
 const entryReviewTrigger = ref<HTMLElement | null>(null)
+const restoreFocusPending = ref(false)
+let reviewRowPosition = 0
 const ownerRefreshVersion = ref(0)
 const entryRefreshVersion = ref(0)
 
@@ -122,7 +140,7 @@ async function load() {
   loading.value = true
   loadFailed.value = false
   try {
-    const nextLedger = await readBankLedger()
+    const nextLedger = await readBankLedger(false)
     const input = draft.value
     if (input?.kind === 'opening') {
       const source = nextLedger.sources.find(item => item.id === input.sourceId)
@@ -170,28 +188,59 @@ function accountOpenedDateDisabled(date: number) {
 }
 
 function reviewEntry(id: string, event: MouseEvent) {
-  if (reviewingEntryId.value) {
-    if (reviewingEntryId.value === id) focusField('bank-entry-review-heading')
-    return
-  }
+  if (reviewingEntryId.value) return
   entryReviewTrigger.value = event.currentTarget as HTMLElement
+  const actions = Array.from(document.querySelectorAll('.bank-worklist button[id^="bank-review-"]'))
+  reviewRowPosition = Math.max(0, actions.indexOf(entryReviewTrigger.value))
   reviewingEntryId.value = id
 }
 
 function closeEntryReview() {
+  if (reviewBlocked.value) return
   reviewingEntryId.value = null
-  void nextTick(() => {
-    const origin = entryReviewTrigger.value
-    if (origin?.isConnected) origin.focus()
-    else document.getElementById('bank-entries')?.focus()
-    entryReviewTrigger.value = null
-  })
+}
+
+function restoreReviewFocus() {
+  restoreFocusPending.value = true
+}
+
+watch([restoreFocusPending, () => worklist.loading], ([pending, loading]) => {
+  if (!pending || loading) return
+  restoreFocusPending.value = false
+  const origin = entryReviewTrigger.value
+  if (origin?.isConnected) origin.focus()
+  else {
+    const actions = document.querySelectorAll<HTMLElement>('.bank-worklist button[id^="bank-review-"]')
+    const next = actions[Math.min(reviewRowPosition, actions.length - 1)]
+    const heading = document.getElementById('bank-entries')
+    const target = next ?? heading
+    target?.focus()
+  }
+  entryReviewTrigger.value = null
+}, { flush: 'post' })
+
+function onReviewChanged() {
+  ownerRefreshVersion.value++
+  worklistRefreshVersion.value++
+}
+
+function updateListScope(year: number | null, view: BankReviewView, page: number) {
+  if (!route || !router) return
+  const next = {
+    year: year === null ? undefined : String(year),
+    view: view === 'all' ? undefined : view,
+    page: page === 1 ? undefined : String(page),
+  }
+  if (route.query.year !== next.year || route.query.view !== next.view || route.query.page !== next.page) {
+    void router.replace({ query: { ...route.query, ...next } })
+  }
 }
 
 function startSource() {
   if (!canStart.value) return
   clearFormFeedback()
   saveNotice.value = null
+  sections.value = [...new Set([...sections.value, 'accounts'])]
   draft.value = { kind: 'source', label: '', iban: '', replaces_source_id: null }
   focusField('bank-label')
 }
@@ -288,14 +337,18 @@ onMounted(load)
 watch([accountOpenedAfterBaseline, closureNeedsEvidence], ([invalidOpening, incompleteClosure]) => {
   if (invalidOpening || incompleteClosure) openingDetails.value = ['evidence']
 })
-watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId], ([loaded, account, entry]) => {
+watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId,
+  () => props.linkedMovementId], ([loaded, account, entry, movement]) => {
   if (!loaded) return
-  if (entry) {
+  if (entry && !reviewBlocked.value) {
     entryReviewTrigger.value = null
     reviewingEntryId.value = entry
   } else if (account) {
+    sections.value = [...new Set([...sections.value, 'accounts'])]
     focusField(`bank-account-${account}`)
   }
+  if (movement) sections.value = [...new Set([...sections.value, 'movements'])]
+  if (!sources.value.length) sections.value = [...new Set([...sections.value, 'accounts'])]
 })
 </script>
 
@@ -503,141 +556,124 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
       </form>
     </component>
 
-    <n-card v-if="ledger" tag="section" aria-labelledby="bank-accounts">
-      <template #header><h2 id="bank-accounts" class="bank-section-title">{{ t('bankLedger.accounts') }}</h2></template>
-      <n-empty v-if="!sources.length" :description="t('bankLedger.noAccounts')" />
-      <n-card
-        v-for="{ source, balance, coverageGaps } in accounts"
-        :key="source.id"
-        :id="`bank-account-${source.id}`"
-        tabindex="-1"
-        size="small"
-        class="bank-account"
-        :title="source.label"
-        :data-source-id="source.id"
-      >
-        <p>{{ source.iban }} · {{ source.currency }}</p>
-        <p v-if="source.replaces_source_id">
-          {{ t('bankLedger.replacesAccount', { account: sourceName(source.replaces_source_id) }) }}
-        </p>
-        <dl v-if="balance" class="bank-balance">
-          <div>
-            <dt>{{ t('bankLedger.balance') }}</dt>
-            <dd>
-              {{ balance.balance === null ? t('bankLedger.unknownBalance') : `${balance.currency} ${balance.balance}` }}
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t('bankLedger.verifiedDate') }}</dt>
-            <dd>
-              <time v-if="balance.balance_as_of" :datetime="balance.balance_as_of">{{ balance.balance_as_of }}</time>
-              <span v-else>—</span>
-            </dd>
-          </div>
-          <div v-if="source.opening?.account_opened_on">
-            <dt>{{ t('bankLedger.accountOpenedOnRead') }}</dt>
-            <dd><time :datetime="source.opening.account_opened_on">{{ source.opening.account_opened_on }}</time></dd>
-          </div>
-          <div>
-            <dt>{{ t('bankLedger.verification') }}</dt>
-            <dd>
-              <n-tag size="small" :type="balance.verification_state === 'MISSING_OPENING' ? 'warning' : 'success'">
-                {{ t(`bankLedger.verificationState.${balance.verification_state}`) }}
-              </n-tag>
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t('bankLedger.coverage') }}</dt>
-            <dd v-if="balance.coverage_start && balance.coverage_end">
-              {{ balance.coverage_start }} – {{ balance.coverage_end }}
-            </dd>
-            <dd v-else>{{ t('bankLedger.noCoverage') }}</dd>
-          </div>
-        </dl>
-        <dl v-if="source.opening?.account_closure" class="bank-balance" data-account-closure>
-          <div>
-            <dt>{{ t('bankLedger.accountClosure.date') }}</dt>
-            <dd><time :datetime="source.opening.account_closure.closed_on">{{ source.opening.account_closure.closed_on }}</time></dd>
-          </div>
-          <div>
-            <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
-            <dd>{{ source.opening.account_closure.source_reference }}</dd>
-          </div>
-        </dl>
-        <n-alert v-if="coverageGaps.length" type="warning" :title="t('bankLedger.coverageGaps')" class="bank-coverage-gaps">
-          <ul>
-            <li v-for="gap in coverageGaps" :key="gap.start">
-              <time :datetime="gap.start">{{ gap.start }}</time> – <time :datetime="gap.end">{{ gap.end }}</time>
-            </li>
-          </ul>
-        </n-alert>
-        <n-button
-          :id="`bank-opening-${source.id}`"
-          :disabled="!canStart"
-          @click="startOpening(source)"
-        >
-          {{ t(source.opening ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening') }}
-        </n-button>
-      </n-card>
-    </n-card>
+    <n-collapse v-if="ledger" v-model:expanded-names="sections" display-directive="show">
+      <n-collapse-item name="accounts">
+        <template #header="{ collapsed }">
+          <n-button text :aria-expanded="!collapsed" data-bank-accounts>{{ t('bankLedger.accounts') }}</n-button>
+        </template>
+        <n-card tag="section" :aria-label="t('bankLedger.accounts')">
+          <n-empty v-if="!sources.length" :description="t('bankLedger.noAccounts')" />
+          <n-card
+            v-for="{ source, balance, coverageGaps } in accounts"
+            :key="source.id"
+            :id="`bank-account-${source.id}`"
+            tabindex="-1"
+            size="small"
+            class="bank-account"
+            :title="source.label"
+            :data-source-id="source.id"
+          >
+            <p>{{ source.iban }} · {{ source.currency }}</p>
+            <p v-if="source.replaces_source_id">
+              {{ t('bankLedger.replacesAccount', { account: sourceName(source.replaces_source_id) }) }}
+            </p>
+            <dl v-if="balance" class="bank-balance">
+              <div>
+                <dt>{{ t('bankLedger.balance') }}</dt>
+                <dd>
+                  {{ balance.balance === null ? t('bankLedger.unknownBalance') : `${balance.currency} ${balance.balance}` }}
+                </dd>
+              </div>
+              <div>
+                <dt>{{ t('bankLedger.verifiedDate') }}</dt>
+                <dd>
+                  <time v-if="balance.balance_as_of" :datetime="balance.balance_as_of">{{ balance.balance_as_of }}</time>
+                  <span v-else>—</span>
+                </dd>
+              </div>
+              <div v-if="source.opening?.account_opened_on">
+                <dt>{{ t('bankLedger.accountOpenedOnRead') }}</dt>
+                <dd><time :datetime="source.opening.account_opened_on">{{ source.opening.account_opened_on }}</time></dd>
+              </div>
+              <div>
+                <dt>{{ t('bankLedger.verification') }}</dt>
+                <dd>
+                  <n-tag size="small" :type="balance.verification_state === 'MISSING_OPENING' ? 'warning' : 'success'">
+                    {{ t(`bankLedger.verificationState.${balance.verification_state}`) }}
+                  </n-tag>
+                </dd>
+              </div>
+              <div>
+                <dt>{{ t('bankLedger.coverage') }}</dt>
+                <dd v-if="balance.coverage_start && balance.coverage_end">
+                  {{ balance.coverage_start }} – {{ balance.coverage_end }}
+                </dd>
+                <dd v-else>{{ t('bankLedger.noCoverage') }}</dd>
+              </div>
+            </dl>
+            <dl v-if="source.opening?.account_closure" class="bank-balance" data-account-closure>
+              <div>
+                <dt>{{ t('bankLedger.accountClosure.date') }}</dt>
+                <dd><time :datetime="source.opening.account_closure.closed_on">{{ source.opening.account_closure.closed_on }}</time></dd>
+              </div>
+              <div>
+                <dt>{{ t('bankLedger.accountClosure.reference') }}</dt>
+                <dd>{{ source.opening.account_closure.source_reference }}</dd>
+              </div>
+            </dl>
+            <n-alert v-if="coverageGaps.length" type="warning" :title="t('bankLedger.coverageGaps')" class="bank-coverage-gaps">
+              <ul>
+                <li v-for="gap in coverageGaps" :key="gap.start">
+                  <time :datetime="gap.start">{{ gap.start }}</time> – <time :datetime="gap.end">{{ gap.end }}</time>
+                </li>
+              </ul>
+            </n-alert>
+            <n-button
+              :id="`bank-opening-${source.id}`"
+              :disabled="!canStart"
+              @click="startOpening(source)"
+            >
+              {{ t(source.opening ? 'bankLedger.reviseOpening' : 'bankLedger.confirmOpening') }}
+            </n-button>
+          </n-card>
+        </n-card>
 
-    <BankOwnerMovements
-      v-if="ledger"
-      :refresh-version="ownerRefreshVersion"
-      :reviewing-entry-id="reviewingEntryId"
-      :linked-movement-id="linkedMovementId"
-      @review-entry="reviewEntry"
-      @changed="entryRefreshVersion++"
-    />
+      </n-collapse-item>
+      <n-collapse-item name="movements">
+        <template #header="{ collapsed }">
+          <n-button text :aria-expanded="!collapsed" data-bank-movements>{{ t('bankDecision.ownerMovements') }}</n-button>
+        </template>
+        <BankOwnerMovements
+          :refresh-version="ownerRefreshVersion"
+          :reviewing-entry-id="reviewingEntryId"
+          :linked-movement-id="linkedMovementId"
+          @review-entry="reviewEntry"
+          @changed="entryRefreshVersion++; worklistRefreshVersion++"
+        />
+      </n-collapse-item>
+    </n-collapse>
 
-    <n-card v-if="ledger" tag="section" class="bank-entries" aria-labelledby="bank-entries">
-      <template #header><h2 id="bank-entries" class="bank-section-title" tabindex="-1">{{ t('bankLedger.entries') }}</h2></template>
-      <BankEntryReview
-        v-if="reviewingEntryId"
-        :key="reviewingEntryId"
-        :entry-id="reviewingEntryId"
-        :refresh-version="entryRefreshVersion"
-        :source-name="sourceName"
-        @close="closeEntryReview"
-        @changed="ownerRefreshVersion++"
-      />
-      <n-empty v-if="!ledger.entries.length" :description="t('bankLedger.noEntries')" />
-      <div v-else class="bank-entry-table" tabindex="0" role="region" aria-labelledby="bank-entries">
-        <n-table>
-          <thead>
-            <tr>
-              <th v-for="field in entryDates" :key="field" scope="col">{{ t(`bankImport.field.${field}`) }}</th>
-              <th scope="col">{{ t('bankLedger.account') }}</th>
-              <th scope="col">{{ t('bankImport.field.description') }}</th>
-              <th scope="col">{{ t('bankLedger.entryAmount') }}</th>
-              <th scope="col">{{ t('bankLedger.evidenceCount') }}</th>
-              <th scope="col">{{ t('bankDecision.actions') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in ledger.entries" :key="entry.id" :data-entry-id="entry.id">
-              <td v-for="field in entryDates" :key="field">
-                <time v-if="entry[field]" :datetime="entry[field]">{{ entry[field] }}</time>
-                <span v-else>{{ t('bankImport.unknown') }}</span>
-              </td>
-              <td>{{ sourceName(entry.source_id) }}</td>
-              <td>{{ entry.description || '—' }}</td>
-              <td>{{ entry.amount }}</td>
-              <td>{{ entry.evidence_count ?? 0 }}</td>
-              <td>
-                <n-button
-                  size="small"
-                  :disabled="!!reviewingEntryId && reviewingEntryId !== entry.id"
-                  :aria-expanded="reviewingEntryId === entry.id"
-                  :aria-controls="reviewingEntryId === entry.id ? 'bank-entry-review' : undefined"
-                  @click="reviewEntry(entry.id, $event)"
-                >{{ t('bankDecision.reviewEntry') }}</n-button>
-              </td>
-            </tr>
-          </tbody>
-        </n-table>
-      </div>
-    </n-card>
+    <BankWorklist v-if="ledger" :sources="sources" :review-id="reviewingEntryId"
+      :refresh-version="worklistRefreshVersion" :initial-year="year" :initial-view="view" :initial-page="page"
+      @review="reviewEntry" @scope="updateListScope" />
+
+    <n-drawer :show="!!reviewingEntryId" placement="right" width="min(640px, 100vw)"
+      aria-labelledby="bank-entry-review-heading" :auto-focus="false"
+      :mask-closable="false" :close-on-esc="!reviewBlocked" @update:show="shown => !shown && closeEntryReview()"
+      @after-leave="restoreReviewFocus">
+      <n-drawer-content>
+        <BankEntryReview
+          v-if="reviewingEntryId"
+          :key="reviewingEntryId"
+          :entry-id="reviewingEntryId"
+          :refresh-version="entryRefreshVersion"
+          :source-name="sourceName"
+          @guard="reviewBlocked = $event"
+          @close="closeEntryReview"
+          @changed="onReviewChanged"
+        />
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
@@ -708,16 +744,5 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 .bank-coverage-gaps ul {
   margin-block: 0;
   padding-inline-start: 1.25rem;
-}
-.bank-entry-table {
-  overflow-x: auto;
-}
-.bank-entries :deep(> .n-card__content) {
-  display: grid;
-  gap: 0.75rem;
-  min-width: 0;
-}
-.bank-entry-table time {
-  white-space: nowrap;
 }
 </style>

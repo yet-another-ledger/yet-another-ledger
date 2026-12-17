@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createPinia } from 'pinia'
 import { NSelect } from 'naive-ui'
 import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
+import { inlineBankDrawer, withBankWorklist } from '../fixtures/bankWorklist'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import { difference, empty, entryId, invoice, payment, removed, secondInvoice, stale, suggestions } from '../fixtures/bankBusinessLinks'
 import { closedBookConflict } from '../fixtures/closedBookConflict'
 
 type Bank = components['schemas']
 const entries = '/api/v1/bank/entries'
+const ledgerPath = `${entries}?include_entries=false`
 const classification = `${entries}/${entryId}/classification`
 const links = `${entries}/${entryId}/links`
 const sourceId = '87000000-0000-4000-8000-000000000009'
@@ -55,15 +58,12 @@ async function openLedger(bankLinks: Bank['BankBusinessLinksRead'], description:
     id: entryId, source_id: sourceId, amount: '118.000', booking_date: '2026-01-13',
     value_date: '2026-01-13', transaction_date: '2026-01-12', description, evidence_count: 1,
   } satisfies Bank['BankEntryRead']
-  respond(entries, {
+  respond(ledgerPath, {
     sources: [{ id: sourceId, label: 'Test payments', iban: 'NL69TEST0000000001', currency: 'EUR', opening: null, replaces_source_id: null }],
     entries: [entry],
     balances: [{ source_id: sourceId, currency: 'EUR', balance: '1118.000', balance_as_of: entry.booking_date,
       verification_state: 'OPENING_CONFIRMED', coverage_start: null, coverage_end: null }],
   } satisfies Bank['BankLedgerRead'])
-  respond('/api/v1/bank/owner-movements', {
-    year: null, items: [], contributions: '0.00', drawings: '0.00',
-  } satisfies Bank['BankOwnerMovementList'])
   respond(classification, {
     entry, current: { version: 1, classification: 'PLATFORM_SETTLEMENT', action: 'CLASSIFY', reason: 'Processor settlement',
       actor_id: null, changed_at: null, manual_movement_id: null, counterpart_entry_id: null, recognized_date: entry.booking_date,
@@ -72,12 +72,13 @@ async function openLedger(bankLinks: Bank['BankBusinessLinksRead'], description:
     linked_manual_movement: null, transfer_counterpart: null,
   } satisfies Bank['BankEntryClassificationRead'])
   wrapper = mount(BankLedger, { attachTo: document.body, global: {
-    plugins: [createI18n({ legacy: false, locale: 'en', messages: { en, zh } })], stubs: { RouterLink: RouterLinkStub },
+    plugins: [createPinia(), createI18n({ legacy: false, locale: 'en', messages: { en, zh } })], stubs: { RouterLink: RouterLinkStub, Drawer: inlineBankDrawer, DrawerContent: { template: '<div><slot /></div>' } },
   } })
   await flushPromises()
+  await wrapper.get('[data-bank-accounts]').trigger('click')
   await button(wrapper, 'Review bank entry').trigger('click')
   await flushPromises()
-  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([entries, '/api/v1/bank/owner-movements', classification])
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([ledgerPath, classification])
   respond(links, bankLinks)
   await button(wrapper, 'Review business links').trigger('click')
   await flushPromises()
@@ -88,7 +89,7 @@ async function openLedger(bankLinks: Bank['BankBusinessLinksRead'], description:
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockRejectedValue(new Error('Unexpected request'))
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', withBankWorklist(fetchMock))
 })
 
 afterEach(() => {
@@ -154,21 +155,22 @@ describe('business links in the bank ledger', () => {
     expect(panel.text()).toContain('No business records were suggested from the bank reference or description.')
     expect(view.get('section[aria-labelledby="bank-entry-review-heading"]').text()).toContain('Platform settlement')
     expect(requests(links)).toEqual([])
-    const kinds = view.getComponent(NSelect)
+    const kinds = panel.getComponent(NSelect)
     expect(kinds.props('options').map(option => option.label))
       .toEqual(['All record types', 'Invoice', 'Payment', 'Refund', 'Purchase'])
 
     kinds.vm.$emit('update:value', 'PAYMENT')
     await flushPromises()
     await panel.get('#bank-business-search').setValue('Sample & Trade')
-    respond(`${links}?kind=PAYMENT&search=Sample+%26+Trade`, empty)
+    respond(`${links}/search`, empty, 'POST')
     await submit(view, 'Search business records')
     expect(panel.text()).toContain('No business records matched this search.')
+    expect(requests(`${links}/search`)).toEqual([{ kind: 'PAYMENT', text: 'Sample & Trade' }])
 
     await panel.get('#bank-business-search').setValue(' Sample buyer ')
-    respond(`${links}?kind=PAYMENT&search=Sample+buyer`, {
+    respond(`${links}/search`, {
       ...empty, candidates: [{ ...payment, match_sources: [] }],
-    } satisfies Bank['BankBusinessLinksRead'])
+    } satisfies Bank['BankBusinessLinksRead'], 'POST')
     await submit(view, 'Search business records')
     await choose(view, 'manual', 'Payment · INV-2026-041').trigger('click')
     await panel.get('input[inputmode="decimal"]').setValue('80.00')
@@ -176,9 +178,9 @@ describe('business links in the bank ledger', () => {
     kinds.vm.$emit('update:value', 'INVOICE')
     await flushPromises()
     await panel.get('#bank-business-search').setValue('')
-    respond(`${links}?kind=INVOICE`, {
+    respond(`${links}/search`, {
       ...empty, candidates: [{ ...secondInvoice, match_sources: [] }],
-    } satisfies Bank['BankBusinessLinksRead'])
+    } satisfies Bank['BankBusinessLinksRead'], 'POST')
     await submit(view, 'Search business records')
     await choose(view, 'manual', 'Invoice · INV-2026-088').trigger('click')
     await panel.get('textarea').setValue('Processor report grouped these receipts')

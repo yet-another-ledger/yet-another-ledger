@@ -6,6 +6,7 @@ import {
   confirmBankBusinessLinks,
   readBankBusinessLinkConflict,
   readBankBusinessLinks,
+  searchBankBusinessLinks,
   removeBankBusinessLinks,
   type BankBusinessLinkCandidate,
   type BankBusinessLinkKind,
@@ -19,7 +20,7 @@ import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
 const props = defineProps<{ entryId: string }>()
-const emit = defineEmits<{ saving: [active: boolean] }>()
+const emit = defineEmits<{ saving: [active: boolean]; dirty: [active: boolean]; changed: [] }>()
 const { t } = useI18n()
 const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies readonly BankBusinessLinkKind[]
 const targetLimit = 50
@@ -88,8 +89,8 @@ async function searchManual() {
   searchFailed.value = false
   searchResults.value = null
   try {
-    const next = await readBankBusinessLinks(props.entryId, {
-      kind: searchKind.value || undefined, search: searchText.value.trim() || undefined,
+    const next = await searchBankBusinessLinks(props.entryId, {
+      kind: searchKind.value || undefined, text: searchText.value.trim() || undefined,
     })
     if (detail.value && next.version > detail.value.version) {
       if (hasLinkDraft.value || removing.value) {
@@ -166,6 +167,7 @@ async function save(action: 'confirm' | 'remove') {
       clearRemoval()
     }
     notice.value = action === 'confirm' ? 'bankBusinessLinks.confirmedNotice' : 'bankBusinessLinks.removedNotice'
+    emit('changed')
     void nextTick(() => heading.value?.focus())
   } catch (error) {
     closedYearConflict.value = readClosedBookYearConflict(error)
@@ -193,6 +195,7 @@ async function save(action: 'confirm' | 'remove') {
 }
 
 watch(saving, active => emit('saving', active))
+watch(() => hasLinkDraft.value || removing.value, active => emit('dirty', active))
 onMounted(() => {
   heading.value?.focus()
   void reload()

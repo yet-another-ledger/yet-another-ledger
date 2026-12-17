@@ -549,6 +549,10 @@ async def test_filled_annual_and_quarterly_statement_in_both_orders(
     assert ledger["balances"][0]["balance"] == "140.00"
     assert ledger["balances"][0]["verification_state"] == "VERIFIED"
     assert await _counts(admin_session_maker) == (3, 3, 3, 8, 6)
+    review = await _get(db_client, "/api/v1/bank/review")
+    assert review["counts"]["all"] == 3
+    assert sorted(row["evidence_count"] for row in review["items"]) == [2, 3, 3]
+
 
 
 async def test_simultaneous_overlapping_account_orders_and_exact_replays(
@@ -1448,6 +1452,13 @@ async def test_company_rls_and_composite_posting_relationships(
     assert (await _confirm(db_client, path, accepted["review_version"])).status_code == 404
     assert (await db_client.get(ENTRIES, params={"source_id": first_source})).status_code == 404
     assert (await _get(db_client, ENTRIES))["entries"] == []
+    review_path = "/api/v1/bank/review"
+    assert (await db_client.get(review_path, params={"source_id": first_source})).json() == {
+        "detail": "BANK_SOURCE_NOT_FOUND",
+    }
+    assert (await _get(db_client, review_path))["items"] == []
+    searched = await db_client.post(f"{review_path}/search", json={"text": JAN_ROW.description})
+    assert searched.status_code == 200 and searched.json()["total"] == 0
     second_source = await _source(db_client, ALPHA, 100)
 
     async with runtime_session_maker() as session:

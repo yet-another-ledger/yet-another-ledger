@@ -50,8 +50,8 @@ export function bankImportLink(id: string): RouteLocationRaw {
   return { name: 'bank-import-preview', params: { id } }
 }
 
-export function bankEntryLink(id: string, account?: string | null): RouteLocationRaw {
-  return { name: 'bank-ledger', query: { entry: id, account: account ?? undefined } }
+export function bankEntryLink(id: string, account?: string | null, year?: number): RouteLocationRaw {
+  return { name: 'bank-ledger', query: { entry: id, account: account ?? undefined, year: year?.toString() } }
 }
 
 export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | undefined {
@@ -65,7 +65,7 @@ export function bookCloseIssueLink(issue: BookCloseIssue): RouteLocationRaw | un
     case 'bank_import':
       return resource ? bankImportLink(resource) : { name: 'bank-imports' }
     case 'bank_entry':
-      return resource ? bankEntryLink(resource, account) : { name: 'bank-ledger' }
+      return resource ? bankEntryLink(resource, account, year) : { name: 'bank-ledger' }
     case 'fixed_asset':
       return { name: 'fixed-asset-register', query: { asset: resource, year: String(year) } }
     case 'book_amount':

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createPinia } from 'pinia'
 import { NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
+import { inlineBankDrawer, withBankWorklist } from '../fixtures/bankWorklist'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import type { components } from '../../src/api/schema'
 import { closedBookConflict } from '../fixtures/closedBookConflict'
@@ -16,7 +18,8 @@ type Movement = Bank['BankOwnerMovementRead']
 type MovementRevision = Bank['BankOwnerMovementRevisionRead']
 type BankCandidate = Bank['BankOwnerBankCandidateRead']
 
-const ledgerPath = '/api/v1/bank/entries'
+const entriesPath = '/api/v1/bank/entries'
+const ledgerPath = `${entriesPath}?include_entries=false`
 const ownerPath = '/api/v1/bank/owner-movements'
 const account: Bank['BankSourceRead'] = {
   id: '42000000-0000-4000-8000-000000000001',
@@ -99,10 +102,10 @@ const classifiedOwner: Decision = {
   ...unclassified, version: 3, classification: 'OWNER_CONTRIBUTION', action: 'CLASSIFY',
   reason: bankMovement.explanation, recognized_date: bankCandidate.movement_date,
 }
-const classificationPath = `${ledgerPath}/${bankEntry.id}/classification`
+const classificationPath = `${entriesPath}/${bankEntry.id}/classification`
 const ownerDetailPath = `${ownerPath}/${manual.id}`
-const linkPath = `${ledgerPath}/${bankEntry.id}/owner-history/link`
-const unlinkPath = `${ledgerPath}/${bankEntry.id}/owner-history/unlink`
+const linkPath = `${entriesPath}/${bankEntry.id}/owner-history/link`
+const unlinkPath = `${entriesPath}/${bankEntry.id}/owner-history/unlink`
 const fetchMock = vi.fn<typeof fetch>()
 let wrapper: VueWrapper | undefined
 
@@ -147,7 +150,7 @@ function review(options: Partial<Review> = {}): Review {
   }
 }
 
-function initialLedger(entries: LedgerEntry[], list: Bank['BankOwnerMovementList'] = ownerList(), source = account) {
+function initialLedger(entries: LedgerEntry[], list: Bank['BankOwnerMovementList'] = ownerList(), source = account, includeMovements = true) {
   respond(ledgerPath, 'GET', {
     sources: [source, savings], entries,
     balances: [{
@@ -155,18 +158,24 @@ function initialLedger(entries: LedgerEntry[], list: Bank['BankOwnerMovementList
       verification_state: 'OPENING_CONFIRMED', coverage_start: null, coverage_end: null,
     }],
   } satisfies Bank['BankLedgerRead'])
-  respond(ownerPath, 'GET', list)
+  if (includeMovements) respond(ownerPath, 'GET', list)
 }
 
-function setup(locale = 'en', props: { linkedEntryId?: string; linkedMovementId?: string } = {}) {
+async function setup(locale = 'en', props: { linkedEntryId?: string; linkedMovementId?: string } = {}) {
   wrapper = mount(BankLedger, {
     attachTo: document.body,
     props,
     global: {
-      plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
-      stubs: { RouterLink: RouterLinkStub },
+      plugins: [createPinia(), createI18n({ legacy: false, locale, messages: { en, zh } })],
+      stubs: { RouterLink: RouterLinkStub, Drawer: inlineBankDrawer, DrawerContent: { template: '<div><slot /></div>' } },
     },
   })
+  await flushPromises()
+  if (!props.linkedEntryId && !props.linkedMovementId) {
+    await wrapper.get('[data-bank-accounts]').trigger('click')
+    await wrapper.get('[data-bank-movements]').trigger('click')
+    await flushPromises()
+  }
   return wrapper
 }
 
@@ -229,7 +238,7 @@ async function fillNewMovement(view: VueWrapper, movement: Movement) {
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockRejectedValue(new Error('Unexpected request'))
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', withBankWorklist(fetchMock))
   vi.stubGlobal('crypto', {
     randomUUID: vi.fn().mockReturnValueOnce(submissionId).mockReturnValue(independentSubmissionId),
   })
@@ -244,7 +253,7 @@ afterEach(() => {
 describe('bank ledger owner decisions', () => {
   it('preserves the new owner movement date, raw amount and explanation on a closed-year conflict', async () => {
     initialLedger([], ownerList())
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await button(view, 'Record owner movement').trigger('click')
     const date = view.get<HTMLInputElement>('#bank-owner-date.n-date-picker input')
@@ -264,9 +273,9 @@ describe('bank ledger owner decisions', () => {
   })
 
   it('opens the actual bank entry or manual movement from a book evidence link', async () => {
-    initialLedger([bankEntry])
+    initialLedger([bankEntry], ownerList(), account, false)
     respond(classificationPath, 'GET', review())
-    const view = setup('en', { linkedEntryId: bankEntry.id })
+    const view = await setup('en', { linkedEntryId: bankEntry.id })
     await flushPromises()
     expect(bankPanel(view).text()).toContain(firstObservation.filename)
     expect(document.activeElement?.id).toBe('bank-entry-review-heading')
@@ -274,7 +283,7 @@ describe('bank ledger owner decisions', () => {
     view.unmount()
     initialLedger([bankEntry], ownerList({ items: [manual] }))
     respond(ownerDetailPath, 'GET', { current: manual, history: [createdManual] } satisfies Bank['BankOwnerMovementDetail'])
-    const movementView = setup('en', { linkedMovementId: manual.id })
+    const movementView = await setup('en', { linkedMovementId: manual.id })
     await flushPromises()
     expect(ownerPanel(movementView).text()).toContain(manual.evidence)
     expect(document.activeElement?.id).toBe('bank-owner-detail')
@@ -282,7 +291,7 @@ describe('bank ledger owner decisions', () => {
 
   it('shows an empty annual result and saves a dated manual drawing with raw EUR input and evidence', async () => {
     initialLedger([])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     expect(ownerPanel(view).text()).toContain('No owner movements for this period.')
     expect(ownerPanel(view).text()).toContain('0.00 EUR')
@@ -325,7 +334,7 @@ describe('bank ledger owner decisions', () => {
 
   it('reuses the draft submission UUID after a lost response and assigns a new one to an independent identical movement', async () => {
     initialLedger([])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await fillNewMovement(view, manual)
     const created = {
@@ -374,7 +383,7 @@ describe('bank ledger owner decisions', () => {
 
   it('opens the already saved movement after an edited retry conflicts and allows a versioned revision', async () => {
     initialLedger([])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await fillNewMovement(view, manual)
     fetchMock.mockRejectedValueOnce(new TypeError('Response lost'))
@@ -442,7 +451,7 @@ describe('bank ledger owner decisions', () => {
     const linkedManual = { ...manual, bank_entry_id: bankEntry.id, bank_effect: 'PRE_OPENING' } satisfies Movement
     const draft = { ...manual, movement_date: bankEntry.transaction_date! }
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await fillNewMovement(view, draft)
 
@@ -492,7 +501,7 @@ describe('bank ledger owner decisions', () => {
     const previousList = ownerList({ items: [bankMovement], contributions: '120.00' })
     const latestList = ownerList({ items: [bankMovement, { ...bankMovement, id: entryId }], contributions: '240.00' })
     initialLedger([bankEntry], previousList)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await fillNewMovement(view, draft)
 
@@ -542,7 +551,7 @@ describe('bank ledger owner decisions', () => {
       const created = { ...createdManual, amount: previous.amount }
       const total = ownerList({ items: [previous, bankMovement], contributions: '239.00' })
       initialLedger([bankEntry], total)
-      const view = setup()
+      const view = await setup()
       await flushPromises()
       respond(ownerDetailPath, 'GET', { current: previous, history: [created] } satisfies Bank['BankOwnerMovementDetail'])
       await button(view, 'View owner movement').trigger('click')
@@ -604,7 +613,7 @@ describe('bank ledger owner decisions', () => {
 
   it('refreshes a new match inside an open classification draft and recovers a committed link on both panels', async () => {
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review())
     await button(view, 'Classify entry').trigger('click')
@@ -670,7 +679,7 @@ describe('bank ledger owner decisions', () => {
     const previous = { ...manual, amount: '119.00' }
     const created = { ...createdManual, amount: previous.amount }
     initialLedger([bankEntry], ownerList({ items: [previous], contributions: previous.amount }))
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review())
     expect(bankPanel(view).text()).not.toContain('Link manual evidence')
@@ -722,7 +731,7 @@ describe('bank ledger owner decisions', () => {
     const annualPath = `${ownerPath}?year=2026`
     const manualTotal = ownerList({ year: 2026, items: [manual], contributions: '120.00' })
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get('#bank-owner-year').setValue('2026')
     respond(annualPath, 'GET', manualTotal)
@@ -763,7 +772,7 @@ describe('bank ledger owner decisions', () => {
 
   it('recovers a match created in another tab and links it with the preserved classification reason', async () => {
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review())
     const panel = bankPanel(view)
@@ -824,7 +833,7 @@ describe('bank ledger owner decisions', () => {
     { change: 'the same matches were read back after the conflict', candidates: [manual], versions: { [manual.id]: 1 } },
   ])('uses only the current distinct confirmation after a conflict when $change', async ({ candidates, versions }) => {
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({ manual_candidates: [manual] }))
     const panel = bankPanel(view)
@@ -876,7 +885,7 @@ describe('bank ledger owner decisions', () => {
     } satisfies Decision
     const ownerTotal = ownerList({ items: [revisedMatch], contributions: '120.00' })
     initialLedger([bankEntry], ownerTotal)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({ current: original, history: [original], manual_candidates: [revisedMatch] }))
     const panel = bankPanel(view)
@@ -915,7 +924,7 @@ describe('bank ledger owner decisions', () => {
     const previous = { ...manual, amount: '119.00' }
     const created = { ...createdManual, amount: previous.amount }
     initialLedger([bankEntry], ownerList({ items: [previous], contributions: previous.amount }))
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     respond(ownerDetailPath, 'GET', { current: previous, history: [created] } satisfies Bank['BankOwnerMovementDetail'])
     await button(view, 'View owner movement').trigger('click')
@@ -960,7 +969,7 @@ describe('bank ledger owner decisions', () => {
   it('links and unlinks the pre-opening €120 movement with both versions and original evidence retained', async () => {
     const ownerTotal = ownerList({ items: [manual], contributions: '120.00' })
     initialLedger([bankEntry], ownerTotal)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({ manual_candidates: [manual] }))
 
@@ -1042,7 +1051,7 @@ describe('bank ledger owner decisions', () => {
     }
     const annual = ownerList({ year: 2025, items: [yearEndMovement], contributions: '120.00' })
     initialLedger([entry], ownerList({ items: [yearEndMovement], contributions: '120.00' }), openingSource)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get('#bank-owner-year').setValue('2025')
     respond(`${ownerPath}?year=2025`, 'GET', annual)
@@ -1111,7 +1120,7 @@ describe('bank ledger owner decisions', () => {
     } satisfies Bank['BankOriginalObservation']
     const withMissingOriginal = { ...reviewed, import_id: secondObservation.import_id, filename: 'later-evidence.csv' }
     initialLedger([bankEntry])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({
       entry: { ...bankEntry, description: reviewed.description },
@@ -1161,7 +1170,7 @@ describe('bank ledger owner decisions', () => {
   it('keeps a classification draft on a stale version and requires review after a successful refresh', async () => {
     const entryWithoutBooking = { ...bankEntry, amount: '-120.00', booking_date: null }
     initialLedger([entryWithoutBooking])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({ entry: entryWithoutBooking, bank_effect: 'UNKNOWN', manual_link_dates: [] }))
     expect(bankPanel(view).findAll('button').map(item => item.text())).not.toContain('Link manual evidence')
@@ -1226,7 +1235,7 @@ describe('bank ledger owner decisions', () => {
       manual_movement_id: linked.id, reason: 'Original matching record',
     }
     initialLedger([bankEntry], ownerList({ items: [linked], contributions: '120.00' }))
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({ current: linkedDecision, linked_manual_movement: linked }))
     await button(view, 'Unlink manual evidence').trigger('click')
@@ -1253,7 +1262,7 @@ describe('bank ledger owner decisions', () => {
 
   it('pairs and unpairs two opposite entries using the chosen counterpart and its current version', async () => {
     initialLedger([transferDebit, transferCredit])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await openBankReview(view, review({
       entry: transferDebit, bank_effect: 'BOOKED', transfer_candidates: [{ entry: transferCredit, version: 4 }],
@@ -1313,7 +1322,7 @@ describe('bank ledger owner decisions', () => {
       changed_at: '2026-02-04T11:01:00Z',
     }
     initialLedger([], ownerList({ items: [manual], contributions: '120.00' }))
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     respond(ownerDetailPath, 'GET', { current: manual, history: [created] } satisfies Bank['BankOwnerMovementDetail'])
     await button(view, 'View owner movement').trigger('click')
@@ -1374,7 +1383,7 @@ describe('bank ledger owner decisions', () => {
     await button(view, 'Close owner movement details').trigger('click')
     view.unmount()
     initialLedger([])
-    const reloaded = setup()
+    const reloaded = await setup()
     await flushPromises()
     expect(ownerPanel(reloaded).findAll('tbody tr')).toHaveLength(0)
     expect(ownerPanel(reloaded).text()).toContain('Owner contributions0.00 EUR')

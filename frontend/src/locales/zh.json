@@ -728,6 +728,56 @@
       "BANK_IMPORT_NOT_EDITABLE": "当前导入记录为只读。服务器报告版本 {version}（{status}）。"
     }
   },
+  "bankWorklist": {
+    "viewOptions": "流水视图",
+    "pagination": {
+      "label": "流水分页",
+      "page": "第 {page} 页",
+      "previous": "上一页",
+      "next": "下一页",
+      "fast-backward": "向前跳过数页",
+      "fast-forward": "向后跳过数页"
+    },
+    "apply": "应用筛选",
+    "details": "其他日期和复核原因",
+    "filters": "流水筛选",
+    "search": "搜索流水",
+    "year": "账簿年度",
+    "range": "入账日期范围",
+    "classification": "分类",
+    "linkStatus": "业务关联",
+    "link": {"linked": "已关联", "unlinked": "未关联"},
+    "direction": "资金方向",
+    "directions": {"inflow": "流入", "outflow": "流出", "zero": "零金额"},
+    "views": {
+      "all": "全部",
+      "unclassified": "未分类",
+      "high_confidence": "高置信度",
+      "needs_review": "需要复核",
+      "deferred": "暂缓",
+      "classified": "已分类"
+    },
+    "amountMin": "最低绝对金额（欧元）",
+    "amountMax": "最高绝对金额（欧元）",
+    "entries": "{count} 笔流水",
+    "selection": "已选 {count} 笔",
+    "selectPage": "选择本页流水",
+    "selectEntry": "选择第 {row} 笔流水，{date}，{account}",
+    "total": "净额 {total} 欧元",
+    "reason": "复核原因",
+    "closeSeverity": "关账影响",
+    "severity": {"blocker": "阻塞关账", "notice": "提示"},
+    "reasons": {
+      "booking_date_unknown": "入账日期未知",
+      "optional_business_link_missing": "缺少可选业务关联",
+      "bank_cutoff_unresolved": "入账日期需要复核",
+      "classification_unresolved": "需要分类"
+    },
+    "noHits": "没有符合筛选条件的流水",
+    "unknownExcluded": "因入账日期不明而排除 {count} 笔流水",
+    "invalidFilters": "请检查日期范围，填写有效的欧元金额，且最低金额不能超过最高金额。",
+    "loadFailed": "无法加载银行流水。"
+  },
   "bankLedger": {
     "addAccount": "添加账户",
     "accounts": "银行账户",

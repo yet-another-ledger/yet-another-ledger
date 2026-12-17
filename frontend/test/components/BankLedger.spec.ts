@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createPinia } from 'pinia'
 import { NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
+import { withBankWorklist } from '../fixtures/bankWorklist'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import type { components } from '../../src/api/schema'
 import { closedBookConflict } from '../fixtures/closedBookConflict'
@@ -12,7 +14,7 @@ type Bank = components['schemas']
 type Source = Bank['BankSourceRead']
 
 const sourcesPath = '/api/v1/bank/sources'
-const entriesPath = '/api/v1/bank/entries'
+const entriesPath = '/api/v1/bank/entries?include_entries=false'
 const first: Source = {
   id: '11111111-1111-4111-8111-111111111111',
   label: 'First account',
@@ -70,15 +72,18 @@ function reads(sources: Source[]) {
   reply(entriesPath, 'GET', ledgerSnapshot(sources))
 }
 
-function setup(locale = 'en', linkedAccountId?: string) {
+async function setup(locale = 'en', linkedAccountId?: string) {
   wrapper = mount(BankLedger, {
     attachTo: document.body,
     props: { linkedAccountId },
     global: {
-      plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
+      plugins: [createPinia(), createI18n({ legacy: false, locale, messages: { en, zh } })],
       stubs: { RouterLink: RouterLinkStub, BankOwnerMovements: true, teleport: true },
     },
   })
+  await flushPromises()
+  const accounts = wrapper.find('[data-bank-accounts]')
+  if (accounts.exists() && accounts.attributes('aria-expanded') === 'false') await accounts.trigger('click')
   return wrapper
 }
 
@@ -104,7 +109,7 @@ async function chooseReplacement(view: VueWrapper, source: Source) {
 beforeEach(() => {
   fetchMock.mockReset()
   fetchMock.mockRejectedValue(new Error('Unexpected request'))
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', withBankWorklist(fetchMock))
 })
 
 afterEach(() => {
@@ -116,14 +121,14 @@ afterEach(() => {
 describe('Bank ledger account setup', () => {
   it('focuses the specific account linked from book evidence after loading', async () => {
     reads([first, second])
-    const view = setup('en', second.id)
+    const view = await setup('en', second.id)
     await flushPromises()
     expect(document.activeElement).toBe(view.get(`[data-source-id="${second.id}"]`).element)
   })
 
   it('registers the first account and distinguishes missing opening from empty entries', async () => {
     reads([])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     expect(view.text()).toContain('No bank accounts yet')
     expect(view.text()).toContain('No posted bank entries')
@@ -155,7 +160,7 @@ describe('Bank ledger account setup', () => {
   it('registers a replacement while keeping the previous account and its dated balance visible', async () => {
     const old = savedOpening(first, 1, '100.00')
     reads([old])
-    const view = setup('zh')
+    const view = await setup('zh')
     await flushPromises()
     await view.get('#bank-add-account').trigger('click')
     await view.get('#bank-label').setValue(second.label)
@@ -186,7 +191,7 @@ describe('Bank ledger account setup', () => {
 
   it('refreshes registered accounts after a replacement conflict and keeps the draft', async () => {
     reads([first, second])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get('#bank-add-account').trigger('click')
     await view.get('#bank-label').setValue('Unsaved account name')
@@ -214,7 +219,7 @@ describe('Bank ledger account setup', () => {
 describe('Bank ledger opening confirmation', () => {
   it('lets a pending account retry with a proven actual opening after a closed-year rejection', async () => {
     reads([first])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     const openingDate = view.get<HTMLInputElement>('#bank-opening-date input')
@@ -255,7 +260,7 @@ describe('Bank ledger opening confirmation', () => {
   it('keeps unsaved baseline and account termination details on a closed-year rejection', async () => {
     const saved = savedOpening(first, 1, '0.00', '2025-01-01')
     reads([saved])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await showOpeningEvidence(view)
@@ -303,7 +308,7 @@ describe('Bank ledger opening confirmation', () => {
       }, secondBalance!],
     }
     reply(entriesPath, 'GET', afterPosting)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     const account = view.get(`[data-source-id="${first.id}"]`)
     expect(account.text()).toContain('Opening confirmed')
@@ -324,7 +329,7 @@ describe('Bank ledger opening confirmation', () => {
         coverage_start: '2026-01-01', coverage_end: '2026-04-30', coverage_gaps: [],
       }, secondBalance!],
     } satisfies Bank['BankLedgerRead'])
-    const afterFilling = setup()
+    const afterFilling = await setup()
     await flushPromises()
     expect(afterFilling.find('.bank-coverage-gaps').exists()).toBe(false)
     expect(afterFilling.text()).toContain('2026-01-01 – 2026-04-30')
@@ -343,7 +348,7 @@ describe('Bank ledger opening confirmation', () => {
       return new Response(JSON.stringify(ledgerSnapshot([zero])))
     })
 
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     expect(view.text()).toContain('EUR 0.00')
     expect(view.text()).toContain('Opening confirmed')
@@ -373,7 +378,7 @@ describe('Bank ledger opening confirmation', () => {
 
   it('shows an explicitly confirmed zero and revises it with a reason and raw signed amount', async () => {
     reads([first])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await view.get('#bank-opening-date input').setValue('2026-01-01')
@@ -421,7 +426,7 @@ describe('Bank ledger opening confirmation', () => {
 
   it('confirms a separately evidenced account opening date, preserves it on omission, and explicitly clears it', async () => {
     reads([first])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await showOpeningEvidence(view)
@@ -486,7 +491,7 @@ describe('Bank ledger opening confirmation', () => {
     const replacement = savedOpening(second, 1, '0.00', '2026-04-01', '2026-04-01')
     const evidence = { closed_on: '2026-03-31', source_reference: 'SYNTH-CLOSE-31' }
     reads([old, replacement])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     const source = view.get(`[data-source-id="${first.id}"]`)
     const newer = view.get(`[data-source-id="${second.id}"]`)
@@ -554,7 +559,7 @@ describe('Bank ledger opening confirmation', () => {
   it('preserves closure edits and the reason through stale and evidence conflicts in the same form', async () => {
     const original = savedOpening(first, 1, '0.00')
     reads([original, second])
-    const view = setup('zh')
+    const view = await setup('zh')
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await showOpeningEvidence(view)
@@ -603,7 +608,7 @@ describe('Bank ledger opening confirmation', () => {
 
   it('preserves a stale first opening, refreshes persisted values and requires a revision reason before retry', async () => {
     reads([first])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await view.get('#bank-opening-date input').setValue('2026-01-02')
@@ -643,7 +648,7 @@ describe('Bank ledger opening confirmation', () => {
 
   it('prevents a stale revision retry after a failed refresh and preserves every input until refresh succeeds', async () => {
     reads([savedOpening(first, 1, '5.00')])
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await view.get('#bank-opening-date input').setValue('2026-01-02')
@@ -691,14 +696,17 @@ describe('Bank ledger opening confirmation', () => {
       }],
     }
     reply(entriesPath, 'GET', ledger)
-    const view = setup()
+    const view = await setup()
     await flushPromises()
     expect(view.text()).toContain('Statement coverage verified')
     expect(view.text()).toContain('EUR 103.75')
-    expect(view.get('tbody tr').findAll('td').map(cell => cell.text())).toEqual([
-      '2026-01-02', '2026-01-01', '2025-12-31', first.label + ' · ' + first.iban,
-      'Synthetic bank movement', '3.75', '3', 'Review bank entry',
-    ])
+    const entry = view.get('[data-entry-id]')
+    expect(entry.text()).toContain('2026-01-02')
+    expect(entry.text()).toContain('Synthetic bank movement')
+    expect(entry.text()).toContain('EUR +3.75')
+    await entry.get('button[aria-label="Other dates and review reasons"]').trigger('click')
+    expect(view.get('.bank-worklist-details').text()).toContain('2026-01-01')
+    expect(view.get('.bank-worklist-details').text()).toContain('2025-12-31')
 
     await view.get(`#bank-opening-${first.id}`).trigger('click')
     await view.get('#bank-opening-balance').setValue('50.00')

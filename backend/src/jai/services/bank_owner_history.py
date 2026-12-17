@@ -6,7 +6,8 @@ from decimal import Decimal
 from typing import Literal, cast
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Uuid, and_, any_, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -182,7 +183,9 @@ def _current_classification(
 ) -> type[BankClassificationRevision]:
     latest = select(BankClassificationRevision)
     if entry_ids is not None:
-        latest = latest.where(BankClassificationRevision.entry_id.in_(entry_ids))
+        latest = latest.where(
+            BankClassificationRevision.entry_id == any_(literal(list(entry_ids), ARRAY(Uuid)))
+        )
     return aliased(
         BankClassificationRevision,
         latest.distinct(BankClassificationRevision.company_id, BankClassificationRevision.entry_id)

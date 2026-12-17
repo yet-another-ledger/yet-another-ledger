@@ -52,6 +52,19 @@ def _without(spans: list[DaySpan], other: DaySpan) -> list[DaySpan]:
     return kept
 
 
+def annual_booking_scope(
+    coverage: list[DaySpan], options: list[DaySpan], annual: DaySpan,
+) -> tuple[bool, bool]:
+    """Return possible and definite year membership using accepted booking evidence."""
+    # When individual dates are unavailable, the accepted statement's coverage
+    # still establishes which year(s) the entry could affect.
+    possible = any(overlap(span, annual) for span in (options or coverage))
+    definite = bool(options) and all(
+        annual[0] <= start and stop <= annual[1] for start, stop in options
+    )
+    return possible, definite
+
+
 def booking_spans(periods: list[Period]) -> dict[UUID, list[DaySpan]]:
     by_entry: dict[UUID, list[DaySpan]] = {}
     for period in periods:

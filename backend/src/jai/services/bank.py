@@ -275,7 +275,8 @@ async def confirm_opening(
 
 
 async def read_ledger(
-    session: AsyncSession, company_id: UUID, source_id: UUID | None
+    session: AsyncSession, company_id: UUID, source_id: UUID | None,
+    *, include_entries: bool = True,
 ) -> BankLedgerRead:
     # Anchor openings, posted groups and entries to one database snapshot,
     # including when a new source is registered while the ledger is read.
@@ -290,9 +291,11 @@ async def read_ledger(
         account = accounts[source.id]
         verified = coverage_from_opening(account.periods, opening) if opening is not None else None
         opening_date = opening.opening_date if opening else None
-        entries.extend(
-            entry_read(source.id, entry_id, entry) for entry_id, entry in account.entries.items()
-        )
+        if include_entries:
+            entries.extend(
+                entry_read(source.id, entry_id, entry)
+                for entry_id, entry in account.entries.items()
+            )
         balances.append(
             BankLedgerBalanceRead(
                 source_id=source.id,

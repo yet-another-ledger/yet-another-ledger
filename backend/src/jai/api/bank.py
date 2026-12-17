@@ -82,8 +82,15 @@ from jai.schemas.bank_posting import (
     BankPostingResult,
     BankPostingReviewRequest,
 )
+from jai.schemas.bank_review import (
+    BankReviewFilters,
+    BankReviewLinkSearch,
+    BankReviewList,
+    BankReviewSearch,
+    BankReviewSourceNotFound,
+)
 from jai.schemas.book_guard import ClosedBookYearConflictResponse
-from jai.services import bank, bank_import, bank_links, bank_owner, bank_posting
+from jai.services import bank, bank_import, bank_links, bank_owner, bank_posting, bank_review
 from jai.services.pdf import build_content_disposition
 from jai.services.storage import get_storage
 
@@ -223,15 +230,45 @@ async def confirm_bank_opening(
 @router.get("/entries", response_model=BankLedgerRead)
 async def list_bank_entries(
     source_id: UUID | None = None,
+    include_entries: bool = True,
     user: User = Depends(_owner),
     # Authentication has already queried its session. The ledger sets its read
     # isolation before issuing any queries on a separate transaction.
     session: AsyncSession = Depends(get_session, use_cache=False),
 ) -> BankLedgerRead:
     try:
-        return await bank.read_ledger(session, _company(user), source_id)
+        return await bank.read_ledger(
+            session, _company(user), source_id, include_entries=include_entries,
+        )
     except bank.BankSourceNotFound as exc:
         raise HTTPException(status_code=404, detail="Bank source not found.") from exc
+
+
+@router.get("/review", responses={404: {"model": BankReviewSourceNotFound}})
+async def list_bank_review(
+    filters: BankReviewFilters = Query(),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankReviewList:
+    return await _bank_review(session, user, BankReviewSearch(**filters.model_dump()))
+
+
+@router.post("/review/search", responses={404: {"model": BankReviewSourceNotFound}})
+async def search_bank_review(
+    filters: BankReviewSearch,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankReviewList:
+    return await _bank_review(session, user, filters)
+
+
+async def _bank_review(
+    session: AsyncSession, user: User, filters: BankReviewSearch,
+) -> BankReviewList:
+    try:
+        return await bank_review.read_worklist(session, _company(user), filters)
+    except bank.BankSourceNotFound as exc:
+        raise HTTPException(status_code=404, detail="BANK_SOURCE_NOT_FOUND") from exc
 
 
 def _raise_bank_business_link_error(
@@ -256,6 +293,24 @@ async def read_bank_business_links(
 ) -> BankBusinessLinksRead:
     try:
         return await bank_links.read_links(session, _company(user), entry_id, kind, search)
+    except bank_links.BankBusinessLinkNotFound as exc:
+        _raise_bank_business_link_error(exc)
+
+
+@router.post(
+    "/entries/{entry_id}/links/search",
+    responses={404: {"model": BankBusinessLinkNotFoundResponse}},
+)
+async def search_bank_business_links(
+    entry_id: UUID,
+    filters: BankReviewLinkSearch,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBusinessLinksRead:
+    try:
+        return await bank_links.read_links(
+            session, _company(user), entry_id, filters.kind, filters.text,
+        )
     except bank_links.BankBusinessLinkNotFound as exc:
         _raise_bank_business_link_error(exc)
 

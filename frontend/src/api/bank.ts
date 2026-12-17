@@ -35,6 +35,13 @@ export type BankOriginalObservation = BankSchemas['BankOriginalObservation']
 export type BankPostingDecision = BankSchemas['BankPostingDecision']
 export type BankPostingRequest = BankSchemas['BankPostingRequest']
 export type BankPostingResult = BankSchemas['BankPostingResult']
+export type BankReviewRow = BankSchemas['BankReviewRow']
+export type BankReviewList = BankSchemas['BankReviewList']
+export type BankReviewSearch = BankSchemas['BankReviewSearch']
+export type BankReviewView = BankSchemas['BankReviewView']
+export type BankReviewDirection = BankSchemas['BankReviewDirection']
+export type BankReviewLinkStatus = BankSchemas['BankReviewLinkStatus']
+type BankReviewQuery = NonNullable<operations['list_bank_review_api_v1_bank_review_get']['parameters']['query']>
 export type BankEntry = BankSchemas['BankEntryRead']
 export type BankClassification = BankSchemas['BankClassification']
 export type BankEntryClassification = BankSchemas['BankEntryClassificationRead']
@@ -50,7 +57,6 @@ export type BankBusinessLink = BankSchemas['BankBusinessLinkRead']
 export type BankBusinessLinkKind = BankSchemas['BankBusinessLinkKind']
 export type BankBusinessLinkTarget = BankSchemas['BankBusinessLinkTarget']
 export type BankBusinessLinkCandidate = BankSchemas['BankBusinessLinkCandidate']
-type BankBusinessLinkQuery = operations['read_bank_business_links_api_v1_bank_entries__entry_id__links_get']['parameters']['query']
 type BankBusinessLinkConflict = BankSchemas['BankBusinessLinkConflictDetail']
 type BankPostingConflict = BankSchemas['BankPostingConflictDetail']
 type BankConflict = BankSchemas['BankOpeningConflictDetail'] | BankSchemas['BankSourceConflictDetail']
@@ -60,8 +66,8 @@ const importsPath = '/api/v1/bank/imports'
 const entriesPath = '/api/v1/bank/entries'
 const ownerMovementsPath = '/api/v1/bank/owner-movements'
 
-export function readBankLedger(): Promise<BankLedger> {
-  return get<BankLedger>(entriesPath)
+export function readBankLedger(includeEntries = true): Promise<BankLedger> {
+  return get<BankLedger>(includeEntries ? entriesPath : `${entriesPath}?include_entries=false`)
 }
 
 export function readBankOwnerMovements(year: number | null, includeVoided = false): Promise<BankOwnerMovementList> {
@@ -95,11 +101,24 @@ function bankEntryPath(id: string): string {
   return `${entriesPath}/${encodeURIComponent(id)}`
 }
 
-export function readBankBusinessLinks(id: string, filter?: BankBusinessLinkQuery): Promise<BankBusinessLinks> {
-  const path = `${bankEntryPath(id)}/links`
+export function readBankBusinessLinks(id: string): Promise<BankBusinessLinks> {
+  return get(`${bankEntryPath(id)}/links`)
+}
+
+export function searchBankBusinessLinks(id: string, filters: BankSchemas['BankReviewLinkSearch']): Promise<BankBusinessLinks> {
+  return post(`${bankEntryPath(id)}/links/search`, filters)
+}
+
+export function readBankWorklist(filters: BankReviewSearch): Promise<BankReviewList> {
+  const { text, amount_min, amount_max, booking_from, booking_to, ...publicFilters } = filters
+  const path = '/api/v1/bank/review'
+  if (text || amount_min != null || amount_max != null || booking_from || booking_to) {
+    return post(`${path}/search`, filters)
+  }
   const query = new URLSearchParams()
-  if (filter?.kind) query.set('kind', filter.kind)
-  if (filter?.search) query.set('search', filter.search)
+  for (const [key, value] of Object.entries(publicFilters satisfies BankReviewQuery)) {
+    if (value != null) query.set(key, String(value))
+  }
   return get(query.size ? `${path}?${query}` : path)
 }
 

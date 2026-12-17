@@ -8,7 +8,8 @@ from decimal import Decimal
 from typing import Literal, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Uuid, any_, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models.bank_links import BankBusinessLinkRevision
@@ -38,6 +39,7 @@ from jai.services.bank_posting_chain import (
     DaySpan,
     Period,
     account_closed_on_issue,
+    annual_booking_scope,
     balance_at,
     booking_spans,
     overlap,
@@ -290,7 +292,7 @@ def _coverage_issues(
                 yield _bank_source_issue(year, "bank_coverage_gap", item, period=period)
 
 
-async def _entry_revisions(
+async def read_entry_revisions(
     session: AsyncSession, entry_ids: set[UUID],
 ) -> tuple[dict[UUID, BankClassificationRevisionRead], dict[UUID, BankBusinessLinkRevisionRead]]:
     if not entry_ids:
@@ -308,7 +310,7 @@ async def _entry_revisions(
             link=BankBusinessLinkRead.model_validate(record.link),
         )
         for record in await session.scalars(
-            select(link).where(link.entry_id.in_(entry_ids))
+            select(link).where(link.entry_id == any_(literal(list(entry_ids), ARRAY(Uuid))))
             .distinct(link.company_id, link.entry_id)
             .order_by(link.company_id, link.entry_id, link.version.desc())
         )
@@ -350,7 +352,7 @@ async def _read_entries(
         for entry_id, entry in account.entries.items()
         if _entry_is_in_scope(entry, year_span)
     }
-    classifications, links = await _entry_revisions(session, ids)
+    classifications, links = await read_entry_revisions(session, ids)
     entries, issues = [], []
     for source_id, account in bank.accounts.items():
         days = booking_spans(account.periods)
@@ -359,17 +361,9 @@ async def _read_entries(
                 continue
             options = days[entry_id]
             actual = entry_read(source_id, entry_id, observations)
-            # If a bank only reports a dated annual period, its entries need no
-            # individual booking dates to establish their calendar year.
-            can_be_in_year = (
-                any(overlap(span, year_span) for span in options)
-                or not options and _entry_is_in_scope(observations, year_span)
-            )
+            can_be_in_year, in_year = annual_booking_scope(observations.periods, options, year_span)
             if not can_be_in_year and entry_id not in annual_owner_entry_ids:
                 continue
-            in_year = bool(options) and all(
-                year_span[0] <= start and stop <= year_span[1] for start, stop in options
-            )
             decision = classifications.get(entry_id)
             link = links.get(entry_id)
             classification: BankClassification = "UNCLASSIFIED"

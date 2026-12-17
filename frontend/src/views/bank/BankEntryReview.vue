@@ -31,7 +31,7 @@ type Draft =
   | { kind: 'unlink' | 'unpair'; reason: string; targetId: string }
 
 const props = defineProps<{ entryId: string; refreshVersion: number; sourceName: (id: string) => string }>()
-const emit = defineEmits<{ close: []; changed: [] }>()
+const emit = defineEmits<{ close: []; changed: []; guard: [blocked: boolean] }>()
 const { t } = useI18n()
 const { evidenceLocation, showValue } = useBankObservationPresentation()
 const draft = ref<Draft | null>(null)
@@ -39,6 +39,7 @@ const notice = ref(false)
 const heading = ref<HTMLElement | null>(null)
 const businessLinksOpen = ref(false)
 const businessLinksSaving = ref(false)
+const businessLinksDirty = ref(false)
 const dates = ['booking_date', 'value_date', 'transaction_date'] as const
 const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
 const classifications = [
@@ -62,6 +63,8 @@ const decision = useBankDecisionDetail<BankEntryClassification>(
   },
 )
 const { detail, loading, loadFailed, saving, busy, errorKey, conflict, closedYearConflict, needsReview, canReviewLatest } = decision
+const closeBlocked = computed(() => saving.value || !!draft.value || businessLinksSaving.value || businessLinksDirty.value)
+watch(closeBlocked, blocked => emit('guard', blocked))
 const canStart = computed(() => !busy.value && !loadFailed.value && !!detail.value)
 const hasPossibleDuplicate = computed(() => {
   const input = draft.value
@@ -269,7 +272,7 @@ onMounted(() => {
     <section id="bank-entry-review" class="bank-decision-stack" aria-labelledby="bank-entry-review-heading">
       <header class="bank-decision-actions bank-decision-review-header">
         <h3 id="bank-entry-review-heading" ref="heading" tabindex="-1">{{ t('bankDecision.reviewEntry') }}</h3>
-        <n-button :disabled="busy || businessLinksSaving" @click="$emit('close')">
+        <n-button :disabled="closeBlocked" @click="$emit('close')">
           {{ t('bankDecision.closeEntry') }}
         </n-button>
       </header>
@@ -431,6 +434,7 @@ onMounted(() => {
 
         <BankBusinessLinks
           v-if="businessLinksOpen" :entry-id="entryId" @saving="businessLinksSaving = $event"
+          @dirty="businessLinksDirty = $event" @changed="$emit('changed')"
         />
         <div v-else class="bank-decision-actions">
           <n-button @click="businessLinksOpen = true">{{ t('bankBusinessLinks.open') }}</n-button>

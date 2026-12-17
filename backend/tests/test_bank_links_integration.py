@@ -234,6 +234,10 @@ async def test_confirmation_and_removal_are_trace_only_and_audited(
     })
     assert manual.status_code == 200, manual.text
     assert [item["id"] for item in manual.json()["candidates"]] == [payment["id"]]
+    private = await db_client.post(f"{path}/search", json={
+        "kind": "PAYMENT", "text": str(invoice["invoice_number"]),
+    })
+    assert private.status_code == 200 and private.json() == manual.json()
 
     command = {"expected_version": 0, "reason": "Compared the settlement with the actual receipt",
                "targets": [{"kind": "PAYMENT", "id": payment["id"]}]}
@@ -250,6 +254,11 @@ async def test_confirmation_and_removal_are_trace_only_and_audited(
     assert stale.json() == {"detail": {
         "code": "BANK_BUSINESS_LINK_VERSION_CONFLICT", "current_version": 1,
     }}
+    worklist = "/api/v1/bank/review"
+    linked, = (await _get(db_client, f"{worklist}?link_status=linked"))["items"]
+    assert (linked["id"], linked["link_version"], linked["classification"]) == (
+        entry["id"], 1, "UNCLASSIFIED",
+    )
     saved = success.json()
     link = saved["confirmed"]
     assert [Decimal(link[key]) for key in ("bank_amount", "business_amount", "difference")] == [
@@ -262,6 +271,9 @@ async def test_confirmation_and_removal_are_trace_only_and_audited(
     })
     assert removed.status_code == 200, removed.text
     assert removed.json()["confirmed"] is None
+    assert (await _get(db_client, f"{worklist}?link_status=linked"))["items"] == []
+    unlinked, = (await _get(db_client, f"{worklist}?link_status=unlinked"))["items"]
+    assert unlinked["link_version"] == 2
     assert [event["action"] for event in removed.json()["history"]] == ["CONFIRM", "REMOVE"]
     assert removed.json()["history"][1]["link"] == link
     assert await _get(db_client, path) == removed.json()

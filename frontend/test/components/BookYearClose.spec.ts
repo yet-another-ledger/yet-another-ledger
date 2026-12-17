@@ -123,7 +123,7 @@ describe('annual book pre-close checks', () => {
     const notice = view.get('[data-close-issue="optional_business_link_missing"][data-severity="notice"]')
     expect(notice.text()).toContain('Classified Mollie payout')
     expect(notice.text()).toContain('118.00')
-    expect(notice.get('a.n-button').attributes('href')).toBe(`/bank-ledger?entry=${bankEntryId}&account=${bankAccountId}`)
+    expect(notice.get('a.n-button').attributes('href')).toBe(`/bank-ledger?entry=${bankEntryId}&account=${bankAccountId}&year=2026`)
 
     const cutoff = view.get('[data-close-time]')
     expect(cutoff.text()).toContain('Jan 1, 2027')
