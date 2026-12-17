@@ -2,11 +2,11 @@
 
 > 🌐 [English](README.md) · **中文**
 
-面向自由职业者和小微企业的自托管发票与业务管理系统。发票、报价、开支、收款、PDF + 邮件，以及荷兰 **BTW（增值税）申报**汇总——通过 Docker Compose 运行（一个应用容器 + PostgreSQL）。
+面向自由职业者和小微企业的自托管发票与业务管理系统。发票、报价、开支、收款、PDF + 邮件、银行台账、年度关账，以及荷兰 **BTW（增值税）申报**汇总——通过 Docker Compose 运行（一个应用容器 + PostgreSQL）。
 
 技术栈 **FastAPI + Vue 3 + PostgreSQL**。
 
-> **状态——1.0 前版本（`v0.16.1`）。** 开源、自托管。容器镜像已发布到 GitHub Container Registry（GHCR）。`v1.0` 之前仍可能有粗糙之处与破坏性变更。
+> **状态——1.0 前版本（`v0.17.0`）。** 开源、自托管。容器镜像已发布到 GitHub Container Registry（GHCR）。`v1.0` 之前仍可能有粗糙之处与破坏性变更。
 
 ## 功能
 
@@ -17,6 +17,8 @@
 - **成本核算 → 报价** —— 内部按 margin 反推卖价，成本/毛利绝不泄漏给客户。
 - **收付款与退款** —— 分次收款、Quote 定金、自动结算状态、关联 Credit 的 Refund，以及 Refund Confirmation。
 - **开支** —— 先审阅后入账的票据收件箱、图片／PDF 原件的 AI 提取、周期性开支、记账字段（付款来源 / 业务使用 % / 折旧年限）、独立P/L计入选择及NET/GROSS/AUTO成本口径。
+- **银行台账（M21）** —— 导入欧元对账单，按账户核对余额和覆盖期，合并重复凭证，登记业主投入与提取，按需关联业务记录。
+- **年度关账与所得税底稿（M21）** —— 核对资产负债和权益变动，保存关账版本，比较重开前后的账簿，追溯荷兰 2026 税年填报数据的每次修订。
 - **固定资产（M20）** —— 从已有或新增采购登记设备，估计并确认残值，跟踪待投用资产和直线折旧，并查看年度混合用途投影。折旧进入盈亏报表和仪表盘；电池 VAT 调整仍单独确认。
 - **AI 设置（M20）** —— 为票据识别、外部销售、PDF 核验和残值估计选择 Responses 或 Chat Completions。全新配置默认 Responses；未显式设置协议的旧配置保留 Chat Completions。残值建议为可选项，需用户复核。
 - **外部销售** —— 保留平台／能源原件及原编号，审核可选AI建议、按多税率汇总入账，并审计修订、credit、结算差额及作废；可排除P/L收入而仍计入VAT。
@@ -61,7 +63,7 @@ docker compose up -d
 
 停止：`docker compose down`（加 `-v` 同时删除数据库卷）。
 
-> `:latest` 指向最新的非预发布版本。想固定本次版本就在 `.env` 里设 `JAI_IMAGE=ghcr.io/yet-another-ledger/yet-another-ledger:0.16.1`。想自行 build 而非拉取，在 `docker compose up -d` 之前先跑 `docker build -t ghcr.io/yet-another-ledger/yet-another-ledger:latest .`。
+> `:latest` 指向最新的非预发布版本。想固定本次版本就在 `.env` 里设 `JAI_IMAGE=ghcr.io/yet-another-ledger/yet-another-ledger:0.17.0`。想自行 build 而非拉取，在 `docker compose up -d` 之前先跑 `docker build -t ghcr.io/yet-another-ledger/yet-another-ledger:latest .`。
 
 ## 配置
 
@@ -103,11 +105,20 @@ SMTP 测试失败仍返回通用的 `SMTP_SEND_FAILED` API 错误。服务端日
 
 M17 在 v0.11.0 引入 `0053` 和 `0054` 迁移。从 v0.10.0 升级时，既有报价的附录清单初始为空。每次升级前先备份 PostgreSQL 和票据存储。
 
-v0.16.0 的 M20 加入固定资产登记、残值估计与 AI 协议选择。从 v0.15.0 升级会应用迁移 `0059`–`0061`。未显式设置协议的旧 AI 配置继续使用 Chat Completions。v0.16.1 补丁对齐了损益报表的固定资产折旧卡片，无新增迁移。若 `.env` 显式设置了 `APP_VERSION`，请更新为 `0.16.1`。
+v0.16.0 的 M20 加入固定资产登记、残值估计与 AI 协议选择。从 v0.15.0 升级会应用迁移 `0059`–`0061`。未显式设置协议的旧 AI 配置继续使用 Chat Completions。v0.16.1 补丁对齐了损益报表的固定资产折旧卡片，无新增迁移。
+
+### 银行台账与年度关账（v0.17.0）
+
+从 v0.16.1 升级前，请一起备份 PostgreSQL 和 `STORAGE_DIR`，其中包括对账单原件。同步更新应用和迁移服务的镜像。若部署配置显式设置了 `APP_VERSION`，请改为 `0.17.0`。运行 `docker compose pull app db-migration`，再运行 `docker compose up -d`。确认迁移服务成功执行 `0062`–`0075`，并检查 `/api/health`。升级后由业主选择要导入的对账单及关账年度。
+
+1. 进入**银行台账**，保存欧元账户，再确认记账起始日和期初余额。在对账单收件箱导入 CAMT.053 XML 或 CSV。CSV 可复用已确认的列映射。PDF 提供辅助识别，请对照原件核实并手工补全不明确的行。
+2. 核对各账户的覆盖期、期初、净变动和期末。多账户文件须各组都通过后一次确认。重叠凭证可关联到原流水。关联发票、付款或支出只用于追溯。登记业主投入和提取时，已有记录可直接关联。
+3. 在**所得税底稿**查看关账预检，按凭证补全未知余额，核对权益变动。自次年 1 月 1 日起（阿姆斯特丹时间），业主可确认关账。关账会冻结账簿，后续可追加纯凭证。更正账务需说明原因、重开并重新关账。
+4. 荷兰 2026 税年底稿用于准备企业部分的填报数据。系统保留荷兰语字段和中英文解释，其他未支持的国家或年度仍可查看通用账务数字。税务补录通过显式修订保存新旧值、原因、操作者、时间和对应账簿版本。个人税额计算和向税局提交由用户另行完成。
 
 ## Agent 接入与升级
 
-当前应用镜像通过 `/api/v1/mcp` 提供 Streamable HTTP MCP，包含 21 个工具、十项 scope，迁移最高到 `0061`，包括 M18 里程录入。通过 MFA 登录的 owner 在**设置 → Agent access** 创建具名令牌、选择权限、将只显示一次的密钥保存到客户端私有环境，之后可随时撤销。客户端 HTTP 地址填写 `http://127.0.0.1:<JAI端口>/api/v1/mcp`，通过客户端私有密钥配置传入 `Authorization: Bearer <token>`。端点保持同机／私网使用，浏览器审阅链接单独配置 JAI 的 `BASE_URL`。
+当前应用镜像通过 `/api/v1/mcp` 提供 Streamable HTTP MCP，包含 21 个工具、十项 scope，迁移最高到 `0075`，包括 M18 里程录入。通过 MFA 登录的 owner 在**设置 → Agent access** 创建具名令牌、选择权限、将只显示一次的密钥保存到客户端私有环境，之后可随时撤销。客户端 HTTP 地址填写 `http://127.0.0.1:<JAI端口>/api/v1/mcp`，通过客户端私有密钥配置传入 `Authorization: Bearer <token>`。端点保持同机／私网使用，浏览器审阅链接单独配置 JAI 的 `BASE_URL`。
 
 v0.14.0 的 scope 为 `receipt:intake`、`customer:read`、`customer:create`、`catalog:read`、`quote:read`、`quote:write_draft`、`invoice:read`、`invoice:write_draft`、`expense:read` 和 `mileage:create`。现有令牌保留原有授权；新增权限需创建替代令牌。仅收据接入使用 `receipt:intake`。v0.14.0 完整工作流包含十项 scope、21 个工具，包括只读开支列表／详情和三个受限里程录入工具。较早的 `v0.13.0` 镜像仍为 18 个工具／九项 scope，迁移最高到 `0057`；历史 M15 范围仍为八项 scope／16 个工具，SI4 扩展另有记录。参见 [M15](docs/plan/milestones/M15_zh.md)、[SI4](docs/plan/improvements/SI4_zh.md) 和[客户端通用 M18 工作流](docs/plan/milestones/M18-agent-workflow_zh.md)。每次调用（包括重放）都会检查授权。每次修改都需要调用方生成稳定 `request_id`；完全相同参数的重试使用相同 ID，新操作使用新 ID。普通 CLI 客户端省略 Telegram `source` 元数据。
 
@@ -127,7 +138,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 
 ## 路线图
 
-M0–M20 均已按各自记录范围验收。**M15 于 2026-11-09 验收并纳入 v0.12.0**，证据包括历史真实收据接收、自动化 Codex MCP 验收与隔离真实 Hermes CLI 验证。作者跳过及暂缓的检查继续保留在 [M15 验收结论](docs/plan/milestones/M15_zh.md)和[路线图](docs/plan/roadmap_zh.md)。
+M0–M21 均已按各自记录范围验收。**M15 于 2026-11-09 验收并纳入 v0.12.0**，证据包括历史真实收据接收、自动化 Codex MCP 验收与隔离真实 Hermes CLI 验证。作者跳过及暂缓的检查继续保留在 [M15 验收结论](docs/plan/milestones/M15_zh.md)和[路线图](docs/plan/roadmap_zh.md)。
 
 作者已于 2026-11-01 按记录的代表性走查范围验收 [M16](docs/plan/milestones/M16_zh.md)，外部销售凭证记账、VAT／P&L 分离、储能年度私用调整及并入的 SI3 里程利润拆分已交付；跳过／未重测路径及已知遗留仍明确记录。
 
@@ -140,6 +151,8 @@ SI1（单据排序、Quote 复制和服务器侧 Sent 副本）已于2026-10-25�
 🟢 **M19 正常流程已验收（v0.15.0）。** 作者于 2026-11-15 确认记录范围内的正常流程（Happy Flow）通过。收件箱和 Expense 附件识别为荷兰本地、EU B2B 反向征税及 EU 国外 VAT 采购提供可复核的 VAT 类型建议。走查记录包含真实提供商与报表核对，以及采用自动化回归覆盖的项目。详见 [M19 验收结论](docs/plan/milestones/M19_zh.md#验收结论)。
 
 🟢 **M20 已验收（v0.16.0）。** 作者于 2026-11-24 按记录的开发环境走查范围验收，覆盖采购转换和登记、混用电池报表及真实 OpenRouter Responses。详见 [M20 验收结论](docs/plan/milestones/M20_zh.md#验收结论)。
+
+🟢 **M21 已验收（v0.17.0）。** 2026-12-04 完成合成账套走查，覆盖多账户导入、关账、补证、重开与申报修订。生产账套另行核对。详见 [M21 验收结论](docs/plan/milestones/M21_zh.md#验收结论)。
 
 ## 文档
 
