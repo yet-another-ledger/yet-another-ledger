@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 
 import pyotp
@@ -288,7 +289,10 @@ async def test_new_historical_purchase_is_not_a_conversion_and_future_date_is_re
     future_payload = {
         **body,
         "client_submission_id": str(uuid.uuid4()),
-        "fixed_asset": {"asset_name": "Future equipment", "in_service_date": "2026-12-09"},
+        "fixed_asset": {
+            "asset_name": "Future equipment",
+            "in_service_date": (date.today() + timedelta(days=2)).isoformat(),
+        },
     }
     rejected = await db_client.post("/api/v1/expenses", json=future_payload)
     assert rejected.status_code == 422, rejected.text
