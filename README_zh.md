@@ -109,7 +109,7 @@ v0.16.0 的 M20 加入固定资产登记、残值估计与 AI 协议选择。从
 
 ### 银行台账与年度关账（v0.17.0）
 
-从 v0.16.1 升级前，请一起备份 PostgreSQL 和 `STORAGE_DIR`，其中包括对账单原件。同步更新应用和迁移服务的镜像。若部署配置显式设置了 `APP_VERSION`，请改为 `0.17.0`。运行 `docker compose pull app db-migration`，再运行 `docker compose up -d`。确认迁移服务成功执行 `0062`–`0075`，并检查 `/api/health`。升级后由业主选择要导入的对账单及关账年度。
+从 v0.16.1 升级前，请一起备份 PostgreSQL 和 `STORAGE_DIR`，其中包括对账单原件。同步更新应用和迁移服务的镜像。将挂载的[角色配置脚本](docker/postgres-init/provision-application-roles.sh)同步到本次发布版本，确保后续重启时保留 PDF 识别历史和 Agent 操作日志的权限限制。若部署配置显式设置了 `APP_VERSION`，请改为 `0.17.0`。运行 `docker compose pull app db-migration`，再运行 `docker compose up -d`。确认迁移服务成功执行 `0062`–`0075`，并检查 `/api/health`。升级后由业主选择要导入的对账单及关账年度。
 
 1. 进入**银行台账**，保存欧元账户，再确认记账起始日和期初余额。在对账单收件箱导入 CAMT.053 XML 或 CSV。CSV 可复用已确认的列映射。PDF 提供辅助识别，请对照原件核实并手工补全不明确的行。
 2. 核对各账户的覆盖期、期初、净变动和期末。多账户文件须各组都通过后一次确认。重叠凭证可关联到原流水。关联发票、付款或支出只用于追溯。登记业主投入和提取时，已有记录可直接关联。
