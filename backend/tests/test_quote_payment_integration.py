@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ import pyotp
 import pypdfium2
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -1618,6 +1619,52 @@ class TestQuotePaymentConversion:
         assert "VAT buckets" in response.json()["detail"]["message"]
 
 
+async def _render_during_payment_delete(
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    payment_id: uuid.UUID,
+    company_id: uuid.UUID,
+    *,
+    parent: str,
+    render: Callable[[AsyncSession], Awaitable[tuple[bytes, str]]],
+) -> bytes:
+    """Hold the parent read until PostgreSQL confirms that this delete is blocked."""
+    monkeypatch.setattr(pdf_service, "html_to_pdf", lambda html: html.encode())
+    async with (
+        sessions() as reader,
+        sessions() as writer,
+        asyncio.timeout(15),
+        asyncio.TaskGroup() as tasks,
+    ):
+        writer_pid = await writer.scalar(text("SELECT pg_backend_pid()"))
+        execute = reader.execute
+        parent_locked = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def gated_execute(statement, *args, **kwargs):
+            result = await execute(statement, *args, **kwargs)
+            if not parent_locked.is_set() and f"FROM {parent}" in str(statement):
+                parent_locked.set()
+                await resume.wait()
+            return result
+
+        monkeypatch.setattr(reader, "execute", gated_execute)
+        rendering = tasks.create_task(render(reader))
+        await parent_locked.wait()
+        deletion = tasks.create_task(delete_payment(writer, payment_id, company_id))
+        # The renderer is paused between queries on this connection.
+        blocked = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
+        while not (await execute(blocked, {"pid": writer_pid})).scalar_one():
+            assert not deletion.done(), f"payment delete bypassed the {parent} parent lock"
+            await asyncio.sleep(0.01)
+
+        resume.set()
+        html, _ = await rendering
+        await reader.rollback()
+        assert (await deletion).deleted is True
+        return html
+
+
 @pytest.mark.integration
 class TestPdfPaymentSnapshot:
     async def test_final_invoice_pdf_waits_for_payment_delete_and_renders_old_snapshot(
@@ -1646,45 +1693,15 @@ class TestPdfPaymentSnapshot:
         invoice_id = uuid.UUID(invoice["id"])
         company_id = uuid.UUID(seeds["company_id"])
 
-        parent_locked = asyncio.Event()
-        release_renderer = asyncio.Event()
-        monkeypatch.setattr(pdf_service, "html_to_pdf", lambda html: html.encode())
-
-        async with db_session_maker() as pdf_session:
-            original_execute = pdf_session.execute
-
-            async def gated_execute(statement, *args, **kwargs):
-                result = await original_execute(statement, *args, **kwargs)
-                if not parent_locked.is_set() and "FROM invoice" in str(statement):
-                    parent_locked.set()
-                    await release_renderer.wait()
-                return result
-
-            monkeypatch.setattr(pdf_session, "execute", gated_execute)
-            render_task = asyncio.create_task(
-                pdf_service.render_invoice_pdf(pdf_session, invoice_id, company_id)
-            )
-            await asyncio.wait_for(parent_locked.wait(), timeout=2)
-
-            async with db_session_maker() as mutation_session:
-                delete_task = asyncio.create_task(
-                    delete_payment(mutation_session, payment_id, company_id)
-                )
-                await asyncio.sleep(0.05)
-                assert not delete_task.done(), "payment delete bypassed the invoice parent lock"
-
-                release_renderer.set()
-                html, _ = await asyncio.wait_for(render_task, timeout=2)
-                assert b"INVOICE-PDF-RACE" in html
-                assert b"-60.00" in html
-                assert b">61.00<" in html
-
-                # Request-scoped sessions release this read lock at request end.
-                # Do that explicitly here before awaiting the writer's commit.
-                await pdf_session.rollback()
-                deleted = await asyncio.wait_for(delete_task, timeout=2)
-
-        assert deleted.deleted is True
+        html = await _render_during_payment_delete(
+            db_session_maker, monkeypatch, payment_id, company_id,
+            parent="invoice", render=lambda session: pdf_service.render_invoice_pdf(
+                session, invoice_id, company_id
+            ),
+        )
+        assert b"INVOICE-PDF-RACE" in html
+        assert b"-60.00" in html
+        assert b">61.00<" in html
 
 
 @pytest.mark.integration
@@ -1948,43 +1965,15 @@ class TestPaymentReceiptEmail:
         payment_id = uuid.UUID(payment_response.json()["items"][0]["id"])
         company_id = uuid.UUID(seeds["company_id"])
 
-        parent_locked = asyncio.Event()
-        release_renderer = asyncio.Event()
-        monkeypatch.setattr(pdf_service, "html_to_pdf", lambda html: html.encode())
-
-        async with db_session_maker() as pdf_session:
-            original_execute = pdf_session.execute
-
-            async def gated_execute(statement, *args, **kwargs):
-                result = await original_execute(statement, *args, **kwargs)
-                if not parent_locked.is_set() and "FROM invoice" in str(statement):
-                    parent_locked.set()
-                    await release_renderer.wait()
-                return result
-
-            monkeypatch.setattr(pdf_session, "execute", gated_execute)
-            render_task = asyncio.create_task(
-                pdf_service.render_payment_receipt_pdf(pdf_session, payment_id, company_id)
-            )
-            await asyncio.wait_for(parent_locked.wait(), timeout=2)
-
-            async with db_session_maker() as mutation_session:
-                delete_task = asyncio.create_task(
-                    delete_payment(mutation_session, payment_id, company_id)
-                )
-                await asyncio.sleep(0.05)
-                assert not delete_task.done(), "payment delete bypassed the invoice parent lock"
-
-                release_renderer.set()
-                html, _ = await asyncio.wait_for(render_task, timeout=2)
-                assert b"INVOICE-RECEIPT-RACE" in html
-                assert b">60.00<" in html
-                assert b">61.00<" in html
-
-                await pdf_session.rollback()
-                deleted = await asyncio.wait_for(delete_task, timeout=2)
-
-        assert deleted.deleted is True
+        html = await _render_during_payment_delete(
+            db_session_maker, monkeypatch, payment_id, company_id,
+            parent="invoice", render=lambda session: pdf_service.render_payment_receipt_pdf(
+                session, payment_id, company_id
+            ),
+        )
+        assert b"INVOICE-RECEIPT-RACE" in html
+        assert b">60.00<" in html
+        assert b">61.00<" in html
 
     async def test_receipt_endpoint_releases_snapshot_locks_before_slow_smtp(
         self,
@@ -2065,43 +2054,15 @@ class TestPaymentReceiptEmail:
         payment_id = uuid.UUID(aggregate["items"][0]["id"])
         company_id = uuid.UUID(seeds["company_id"])
 
-        parent_locked = asyncio.Event()
-        release_renderer = asyncio.Event()
-        monkeypatch.setattr(pdf_service, "html_to_pdf", lambda html: html.encode())
-
-        async with db_session_maker() as pdf_session:
-            original_execute = pdf_session.execute
-
-            async def gated_execute(statement, *args, **kwargs):
-                result = await original_execute(statement, *args, **kwargs)
-                if not parent_locked.is_set() and "FROM quote" in str(statement):
-                    parent_locked.set()
-                    await release_renderer.wait()
-                return result
-
-            monkeypatch.setattr(pdf_session, "execute", gated_execute)
-            render_task = asyncio.create_task(
-                pdf_service.render_payment_receipt_pdf(pdf_session, payment_id, company_id)
-            )
-            await asyncio.wait_for(parent_locked.wait(), timeout=2)
-
-            async with db_session_maker() as mutation_session:
-                delete_task = asyncio.create_task(
-                    delete_payment(mutation_session, payment_id, company_id)
-                )
-                await asyncio.sleep(0.05)
-                assert not delete_task.done(), "payment delete bypassed the quote parent lock"
-
-                release_renderer.set()
-                html, _ = await asyncio.wait_for(render_task, timeout=2)
-                assert b"QUOTE-RECEIPT-RACE" in html
-                assert b">60.00<" in html
-                assert b">61.00<" in html
-
-                await pdf_session.rollback()
-                deleted = await asyncio.wait_for(delete_task, timeout=2)
-
-        assert deleted.deleted is True
+        html = await _render_during_payment_delete(
+            db_session_maker, monkeypatch, payment_id, company_id,
+            parent="quote", render=lambda session: pdf_service.render_payment_receipt_pdf(
+                session, payment_id, company_id
+            ),
+        )
+        assert b"QUOTE-RECEIPT-RACE" in html
+        assert b">60.00<" in html
+        assert b">61.00<" in html
 
 
 @pytest.mark.integration
