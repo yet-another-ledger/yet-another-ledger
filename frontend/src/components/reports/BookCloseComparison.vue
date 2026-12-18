@@ -201,6 +201,14 @@ function rowLabel(change: BookCloseVersionComparison['changes'][number]) {
                         {{ t('bookYear.classificationRevision', { version: entry.classification_version }) }}
                       </small>
                     </dd>
+                    <template v-if="decision?.vat">
+                      <dt>{{ t('bankDecision.vat.period') }}</dt>
+                      <dd>{{ t('bankDecision.vat.periodValue', { year: decision.vat.tax_year, quarter: decision.vat.quarter }) }}</dd>
+                    </template>
+                    <template v-if="decision?.vat?.reference">
+                      <dt>{{ t('bankDecision.vat.reference') }}</dt>
+                      <dd>{{ decision.vat.reference }}</dd>
+                    </template>
                     <template v-if="decision?.recognized_date">
                       <dt>{{ t('bankDecision.recognizedDate') }}</dt>
                       <dd><time :datetime="decision.recognized_date">{{ decision.recognized_date }}</time></dd>

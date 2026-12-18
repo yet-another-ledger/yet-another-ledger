@@ -46,6 +46,7 @@ class EntryMatchFacts:
     deferred: bool
     conflicting_decision: bool
     historical_overlap: bool = False
+    business_link_allowed: bool = True
 
 
 @dataclass
@@ -198,6 +199,8 @@ class BusinessMatchIndex:
     def candidates(
         self, facts: EntryMatchFacts, manual_keys: set[BusinessKey] | None = None,
     ) -> list[BankBusinessLinkCandidate]:
+        if not facts.business_link_allowed:
+            return []
         entry = facts.entry
         parties = {
             search_key(field.value) for field in facts.fields

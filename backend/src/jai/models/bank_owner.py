@@ -126,3 +126,26 @@ class BankClassificationRevision(Base):
     reason: Mapped[str] = mapped_column(Text)
     actor_id: Mapped[UUID]
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class BankClassificationVat(Base):
+    __tablename__ = "bank_classification_vat"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "entry_id", "version"],
+            [
+                "bank_classification_revision.company_id",
+                "bank_classification_revision.entry_id",
+                "bank_classification_revision.version",
+            ],
+            name="fk_bank_classification_vat_revision",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    entry_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    tax_year: Mapped[int]
+    quarter: Mapped[int]
+    reference: Mapped[str | None] = mapped_column(Text)

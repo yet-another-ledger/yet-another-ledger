@@ -40,7 +40,7 @@ const { isDesktop } = useBreakpoint()
 const views = ['all', 'unclassified', 'high_confidence', 'no_match', 'needs_review', 'deferred', 'classified'] as const
 const classifications = [
   'UNCLASSIFIED', 'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'REIMBURSEMENT_RETURN',
-  'OWNER_CONTRIBUTION', 'OWNER_DRAWING', 'INTERNAL_TRANSFER',
+  'OWNER_CONTRIBUTION', 'OWNER_DRAWING', 'INTERNAL_TRANSFER', 'VAT_PAYMENT', 'VAT_REFUND',
 ] as const
 const directions = ['inflow', 'outflow', 'zero'] as const
 const links = ['linked', 'unlinked'] as const
@@ -51,6 +51,8 @@ const account = ref<string | null>(null)
 const direction = ref<BankReviewDirection | null>(null)
 const linkStatus = ref<BankReviewLinkStatus | null>(null)
 const classification = ref<BankClassification | null>(null)
+const vatYear = ref<number | null>(null)
+const vatQuarter = ref<number | null>(null)
 const amountDraft = ref({ min: '', max: '' })
 const appliedAmounts = ref({ min: '', max: '' })
 const range = ref<[string, string] | null>(null)
@@ -69,6 +71,9 @@ const selectableYears = [
   ...yearOptions.filter(option => option.value === currentYear),
   ...yearOptions.filter(option => option.value !== currentYear),
 ]
+const vatQuarters = computed(() => [1, 2, 3, 4].map(value => ({
+  value, label: t('bankDecision.vat.quarterOption', { quarter: value }),
+})))
 const options = <T extends string>(values: readonly T[], key: string) =>
   values.map(value => ({ value, label: t(`${key}.${value}`) }))
 const entries = computed(() => store.result?.items ?? [])
@@ -201,6 +206,7 @@ function reviewFilters(requestedPage = page.value, anchorEntryId?: string): Bank
   return {
     source_id: account.value, year: year.value, view: view.value,
     direction: direction.value, classification: classification.value, link_status: linkStatus.value,
+    vat_tax_year: vatYear.value, vat_quarter: vatQuarter.value,
     page: requestedPage, booking_from: range.value?.[0], booking_to: range.value?.[1],
     amount_min: appliedAmounts.value.min || null, amount_max: appliedAmounts.value.max || null,
     text: appliedSearch.value || null, anchor_entry_id: anchorEntryId,
@@ -295,7 +301,12 @@ const dateText = (date: string | null | undefined) => formatDate(date) || t('ban
 const amountText = (amount: string, inflow: boolean) => `EUR ${inflow ? '+' : ''}${amount}`
 const tag = (text: string, warning = false) => h(NTag, { size: 'small', type: warning ? 'warning' : 'default' }, () => text)
 const classificationTag = (row: BankReviewRow) =>
-  tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED')
+  h('div', [
+    tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED'),
+    row.vat_period ? h('div', t('bankDecision.vat.periodValue', {
+      year: row.vat_period.tax_year, quarter: row.vat_period.quarter,
+    })) : null,
+  ])
 const linkTag = (row: BankReviewRow) => {
   const match = row.match
   if (row.link_status === 'linked' || !match) {
@@ -465,6 +476,16 @@ onBeforeUnmount(() => {
           <n-form-item :label="t('bankWorklist.direction')" :label-props="{ id: 'bank-review-direction-label' }">
             <n-select v-model:value="direction" clearable :options="options(directions, 'bankWorklist.directions')"
               aria-labelledby="bank-review-direction-label" @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankDecision.vat.year')" :label-props="{ id: 'bank-review-vat-year-label' }">
+            <n-select v-model:value="vatYear" clearable filterable :options="selectableYears"
+              :placeholder="t('bankDecision.vat.year')" aria-labelledby="bank-review-vat-year-label"
+              @update:value="apply" />
+          </n-form-item>
+          <n-form-item :label="t('bankDecision.vat.quarter')" :label-props="{ id: 'bank-review-vat-quarter-label' }">
+            <n-select v-model:value="vatQuarter" clearable :options="vatQuarters"
+              :placeholder="t('bankDecision.vat.quarter')" aria-labelledby="bank-review-vat-quarter-label"
+              @update:value="apply" />
           </n-form-item>
           <n-form-item :label="t('bankWorklist.range')" :label-props="{ id: 'bank-review-range-label' }">
             <n-date-picker v-model:formatted-value="range" type="daterange" format="yyyy-MM-dd"

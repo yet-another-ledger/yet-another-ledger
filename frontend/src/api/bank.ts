@@ -168,6 +168,7 @@ export function readBankBusinessLinkConflict(error: unknown): BankBusinessLinkCo
     case 'BANK_BUSINESS_LINK_INVALID_ALLOCATION':
     case 'BANK_BUSINESS_LINK_OVERLAPPING_TARGETS':
     case 'BANK_BUSINESS_LINK_CAPACITY_EXCEEDED':
+    case 'BANK_BUSINESS_LINK_VAT_CONFLICT':
       return { code: detail.code, current_version: detail.current_version }
     default:
       return null
@@ -214,6 +215,7 @@ export function readBankDecisionConflict(error: unknown): BankSchemas['BankDecis
     case 'BANK_BOOKING_DATE_REQUIRED':
     case 'BANK_REIMBURSEMENT_VERSION_CONFLICT':
     case 'BANK_REIMBURSEMENT_MISMATCH':
+    case 'BANK_VAT_BUSINESS_LINK_CONFLICT':
     case 'BANK_REIMBURSEMENT_RETURN_EXCESS':
     case 'BANK_REIMBURSEMENT_HAS_RETURNS':
       return { ...detail, code: detail.code, current_version: detail.current_version }

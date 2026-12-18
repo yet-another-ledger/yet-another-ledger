@@ -18,6 +18,7 @@ from jai.models.bank_links import (  # noqa: F401
 )
 from jai.models.bank_owner import (  # noqa: F401
     BankClassificationRevision,
+    BankClassificationVat,
     BankOwnerMovement,
     BankOwnerMovementRevision,
 )
@@ -45,6 +46,7 @@ from jai.models.book_year import (  # noqa: F401
     BookCloseCommandRecord,
     BookCloseEvidenceRecord,
     BookCloseExpenseAttachmentRecord,
+    BookCloseVatEvidenceRecord,
     BookCloseVersionRecord,
     BookSupplementDecisionRecord,
     BookSupplementRevisionRecord,

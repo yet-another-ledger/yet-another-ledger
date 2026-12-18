@@ -20,7 +20,7 @@ from jai.schemas.bank_links import (
     BankBusinessLinkRevisionRead,
     BankBusinessMatch,
 )
-from jai.schemas.bank_owner import BankClassificationRevisionRead
+from jai.schemas.bank_owner import BankClassificationRevisionRead, BankVatPeriod
 from jai.schemas.bank_review import (
     BankReviewCounts,
     BankReviewDetail,
@@ -237,6 +237,7 @@ async def load_match_scope(
             fields=[field for observation in fields for field in observation],
             transaction_day=day,
             historical_overlap=entry_id in ambiguous_entries,
+            business_link_allowed=decision is None or decision.vat is None,
             blocked=bool(groups[entry_id] or reasons[entry_id] or
                          (review is not None and review.document_follow_up)),
             deferred=bool(review is not None and review.deferred),
@@ -298,6 +299,14 @@ async def project_worklist(
                 "linked" if link and link.action == "CONFIRM" else "unlinked"
             )
             if filters.classification and classification != filters.classification:
+                continue
+            vat = decision.vat if decision else None
+            if (
+                filters.vat_tax_year is not None
+                and (vat is None or vat.tax_year != filters.vat_tax_year)
+                or filters.vat_quarter is not None
+                and (vat is None or vat.quarter != filters.vat_quarter)
+            ):
                 continue
             if filters.link_status and link_status != filters.link_status:
                 continue
@@ -455,6 +464,8 @@ def _review_row(
         direction=_direction(entry.amount),
         classification=classification,
         classification_version=decision.version if decision else 0,
+        vat_period=BankVatPeriod(tax_year=decision.vat.tax_year, quarter=decision.vat.quarter)
+        if decision is not None and decision.vat is not None else None,
         link_status=link_status,
         link_version=link.version if link else 0,
         reasons=reasons,

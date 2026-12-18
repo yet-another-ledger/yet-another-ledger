@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models.bank_links import BankBusinessLinkRevision
+from jai.models.bank_owner import BankClassificationVat
 from jai.schemas.bank import BankSourceRead
 from jai.schemas.bank_import import BankImportPreviewRead, BankStatementGroupRead
 from jai.schemas.bank_links import BankBusinessLinkRead, BankBusinessLinkRevisionRead
@@ -299,8 +300,10 @@ async def read_entry_revisions(
         return {}, {}
     current = _current_classification(entry_ids)
     classifications = {
-        record.entry_id: classification_revision_read(record)
-        for record in await session.scalars(select(current))
+        record.entry_id: classification_revision_read(record, vat)
+        for record, vat in (await session.execute(
+            select(current, BankClassificationVat).outerjoin(BankClassificationVat),
+        )).tuples()
     }
     link = BankBusinessLinkRevision
     links = {

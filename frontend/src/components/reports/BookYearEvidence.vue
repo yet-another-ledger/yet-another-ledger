@@ -229,6 +229,14 @@ function bookLabel(id: string) {
           :year="detail.book_year.year"
           :version="detail.metadata.version"
         />
+        <template v-else-if="item.kind === 'vat_classification'">
+          <strong>{{ t('bookYear.laterKind.vat_classification') }}</strong>
+          <div><BookYearTime :value="item.added_at" /> · {{ t('bookYear.actor') }} <code>{{ item.actor_id }}</code></div>
+          <p v-if="item.reason">{{ item.reason }}</p>
+          <p v-if="item.reference">{{ t('bankDecision.vat.reference') }} · {{ item.reference }}</p>
+          <RouterLink :to="bankEntryLink(item.entry_id, null, detail.book_year.year)">{{ t('bookYear.openEntry') }}</RouterLink>
+          <span> · {{ t('bookYear.classificationRevision', { version: item.classification_version }) }}</span>
+        </template>
         <template v-else>
           <strong>{{ item.reference }}</strong> · {{ t(`bookYear.laterKind.${item.kind}`) }}
           <div><BookYearTime :value="item.added_at" /> · {{ t('bookYear.actor') }} <code>{{ item.actor_id }}</code></div>
@@ -249,7 +257,7 @@ details { border-block-start: 1px solid var(--n-border-color, #ddd); }
 summary { padding-block: 0.45rem; cursor: pointer; }
 ul { padding-inline-start: 1.4rem; }
 li { margin-block: 0.4rem; }
-li p { margin-block: 0.25rem; }
+li p { margin-block: 0.25rem; overflow-wrap: anywhere; }
 .revision-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.15rem 0.8rem; }
 dd { margin: 0; }
 a { color: inherit; margin-inline-end: 0.35rem; }

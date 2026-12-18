@@ -1221,6 +1221,29 @@ describe('read-only annual book history', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('shows supplemental VAT evidence with the exact revision and a link to the original bank entry', async () => {
+    const bankEntry = '10000000-0000-4000-8000-000000000051'
+    const supplemental: S['BookCloseSubsequentVatEvidence'] = {
+      id: '10000000-0000-4000-8000-000000000052',
+      kind: 'vat_classification', entry_id: bankEntry, classification_version: 3,
+      actor_id: savedVersion.metadata.actor_id, added_at: '2027-01-03T13:00:00+01:00',
+      reason: 'Reviewed the synthetic original', reference: 'VAT-REFERENCE-'.repeat(24),
+    }
+    respond(`${api}/versions/1`, {
+      ...savedVersion, subsequent_evidence: [...savedVersion.subsequent_evidence, supplemental],
+    } satisfies S['BookCloseVersionDetail'])
+    const { view, i18n } = await open(`${versions}/1`)
+    const later = view.get(`[data-subsequent-evidence="${supplemental.id}"]`)
+    expect(later.text()).toContain('VAT classification evidence')
+    expect(later.text()).toContain('Classification version 3')
+    expect(later.text()).toContain(supplemental.reason)
+    expect(later.text()).toContain(supplemental.reference)
+    expect(later.get('a').attributes('href')).toBe(`/bank-ledger?entry=${bankEntry}&year=2026`)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(later.text()).toContain('VAT 分类追加证据')
+  })
+
   it('downloads the retained expense original from its own evidence section and book version', async () => {
     const inboxId = '10000000-0000-4000-8000-000000000034'
     const original: S['BookCloseExpenseAttachment'] = {

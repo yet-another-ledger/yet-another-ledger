@@ -35,6 +35,9 @@ type Draft =
     classification: BankClassification | ''
     counterpartId: string
     reimbursementKey: string
+    vatYear: number | null
+    vatQuarter: number | null
+    vatReference: string
     distinctManualVersions: Record<string, number> | null
   }
   | { kind: 'link'; reason: string; movementId: string }
@@ -71,8 +74,15 @@ const dates = ['booking_date', 'value_date', 'transaction_date'] as const
 const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
 const classifications = [
   'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'REIMBURSEMENT_RETURN', 'OWNER_CONTRIBUTION',
-  'OWNER_DRAWING', 'INTERNAL_TRANSFER', 'UNCLASSIFIED',
+  'OWNER_DRAWING', 'INTERNAL_TRANSFER', 'VAT_PAYMENT', 'VAT_REFUND', 'UNCLASSIFIED',
 ] as const satisfies readonly BankClassification[]
+const vatYears = Array.from({ length: 101 }, (_, index) => {
+  const value = 2100 - index
+  return { label: String(value), value }
+})
+const vatQuarters = computed(() => [1, 2, 3, 4].map(value => ({
+  value, label: t('bankDecision.vat.quarterOption', { quarter: value }),
+})))
 const submitLabels = {
   classify: 'bankDecision.saveClassification',
   link: 'bankDecision.confirmLink',
@@ -270,9 +280,11 @@ const canSave = computed(() => {
     case 'unpair': return true
     case 'link': return !!manualCandidate.value
     case 'classify':
-      return !!input.classification && (
+      return !!input.classification &&
+        (!isVatClassification(input.classification) || (input.vatYear !== null && input.vatQuarter !== null)) && (
         input.classification !== current.current.classification ||
-        (input.classification === 'REIMBURSEMENT_RETURN' && input.reimbursementKey !== currentReimbursementKey.value)
+        (input.classification === 'REIMBURSEMENT_RETURN' && input.reimbursementKey !== currentReimbursementKey.value) ||
+        isVatClassification(input.classification)
       ) &&
         (!hasPossibleDuplicate.value || confirmedDistinct.value) &&
         !classificationUnavailable(input.classification) &&
@@ -301,7 +313,18 @@ function isOwnerClassification(classification: BankClassification) {
   return classification === 'OWNER_CONTRIBUTION' || classification === 'OWNER_DRAWING'
 }
 
+function isVatClassification(classification: BankClassification | '') {
+  return classification === 'VAT_PAYMENT' || classification === 'VAT_REFUND'
+}
+
 function classificationUnavailable(classification: BankClassification) {
+  const row = evidence.value
+  const recordedVat = !!detail.value?.current.vat && classification === detail.value.current.classification
+  if (row?.review_closed_year && detail.value?.current.vat && !recordedVat) return true
+  if (isVatClassification(classification)) {
+    return !row?.booking_date || (!!row.review_closed_year && !recordedVat) || row.link_status === 'linked' ||
+      row.direction !== (classification === 'VAT_PAYMENT' ? 'outflow' : 'inflow')
+  }
   if (classification === 'PRIVATE_REIMBURSEMENT' || classification === 'REIMBURSEMENT_RETURN') {
     return detail.value?.reimbursement_category !== classification
   }
@@ -345,8 +368,12 @@ function start(kind: Draft['kind'], reason = '') {
   switch (kind) {
     case 'classify':
       draft.value = {
-        kind, classification: '', counterpartId: '', reimbursementKey: currentReimbursementKey.value,
+        kind, classification: current.current.vat ? current.current.classification : '',
+        counterpartId: '', reimbursementKey: currentReimbursementKey.value,
         reason: '', distinctManualVersions: null,
+        vatYear: current.current.vat?.tax_year ?? null,
+        vatQuarter: current.current.vat?.quarter ?? null,
+        vatReference: current.current.vat?.reference ?? '',
       }
       focusField('bank-entry-classification')
       break
@@ -395,6 +422,9 @@ async function save(advance = false) {
         return classifyBankEntry(props.entryId, {
           ...expected,
           classification,
+          ...(isVatClassification(classification) && input.vatYear !== null && input.vatQuarter !== null
+            ? { vat: { tax_year: input.vatYear, quarter: input.vatQuarter, reference: input.vatReference.trim() || null } }
+            : {}),
           ...(hasPossibleDuplicate.value && input.distinctManualVersions
             ? { distinct_manual_versions: input.distinctManualVersions }
             : {}),
@@ -500,6 +530,14 @@ onMounted(() => {
               </n-tag>
             </dd>
           </div>
+          <div v-if="detail.current.vat">
+            <dt>{{ t('bankDecision.vat.period') }}</dt>
+            <dd>{{ t('bankDecision.vat.periodValue', { year: detail.current.vat.tax_year, quarter: detail.current.vat.quarter }) }}</dd>
+          </div>
+          <div v-if="detail.current.vat?.reference">
+            <dt>{{ t('bankDecision.vat.reference') }}</dt>
+            <dd>{{ detail.current.vat.reference }}</dd>
+          </div>
           <div v-if="detail.current.recognized_date">
             <dt>{{ t('bankDecision.recognizedDate') }}</dt>
             <dd><time :datetime="detail.current.recognized_date">{{ detail.current.recognized_date }}</time></dd>
@@ -517,6 +555,9 @@ onMounted(() => {
             <dd>{{ t(`bankDecision.effect.${detail.bank_effect}`) }}</dd>
           </div>
         </dl>
+        <n-alert v-if="evidence?.reasons.includes('tax_indicator') && !detail.current.vat" type="warning">
+          {{ t('bankDecision.vat.uncertain') }}
+        </n-alert>
         <p v-if="reviewedManualMovement">{{ t('bankDecision.manualLinkDateEffect') }}</p>
 
         <section v-if="detail.linked_manual_movement" class="bank-decision-stack" aria-labelledby="bank-entry-linked">
@@ -568,7 +609,7 @@ onMounted(() => {
           </n-button>
           <template v-else>
             <n-button :disabled="!canStart" @click="start('classify')">{{ t('bankDecision.classifyEntry') }}</n-button>
-            <n-button v-if="detail.manual_candidates.length" :disabled="!canStart" @click="start('link')">
+            <n-button v-if="detail.manual_candidates.length && !detail.current.vat" :disabled="!canStart" @click="start('link')">
               {{ t('bankDecision.linkEvidence') }}
             </n-button>
           </template>
@@ -582,10 +623,30 @@ onMounted(() => {
                 :value="draft.classification || null" :input-props="{ id: 'bank-entry-classification' }"
                 :placeholder="t('bankDecision.chooseClassification')" :disabled="saving" filterable
                 :options="classifications.map(value => ({ value, label: t(`bankDecision.classification.${value}`),
-                  disabled: (value === detail?.current.classification && value !== 'REIMBURSEMENT_RETURN') || classificationUnavailable(value) }))"
+                  disabled: (value === detail?.current.classification && value !== 'REIMBURSEMENT_RETURN' && !isVatClassification(value)) || classificationUnavailable(value) }))"
                 @update:value="draft.classification = $event; confirmedDistinct = false"
               />
             </n-form-item>
+            <template v-if="isVatClassification(draft.classification)">
+              <p>{{ t(evidence?.review_closed_year ? 'bankDecision.vat.closedHint' : 'bankDecision.vat.hint') }}</p>
+              <n-form-item :label="t('bankDecision.vat.year')" :label-props="{ id: 'bank-entry-vat-year-label' }" required>
+                <n-select v-model:value="draft.vatYear" :options="vatYears" filterable
+                  :placeholder="t('bankDecision.vat.year')" aria-labelledby="bank-entry-vat-year-label"
+                  :disabled="saving || !!evidence?.review_closed_year" />
+              </n-form-item>
+              <n-form-item :label="t('bankDecision.vat.quarter')" :label-props="{ id: 'bank-entry-vat-quarter-label' }" required>
+                <n-select v-model:value="draft.vatQuarter" :options="vatQuarters"
+                  :placeholder="t('bankDecision.vat.quarter')" aria-labelledby="bank-entry-vat-quarter-label"
+                  :disabled="saving || !!evidence?.review_closed_year" />
+              </n-form-item>
+              <n-form-item :label="t('bankDecision.vat.reference')" :label-props="{ for: 'bank-entry-vat-reference' }">
+                <n-input v-model:value="draft.vatReference" :maxlength="400"
+                  :input-props="{ id: 'bank-entry-vat-reference' }" :disabled="saving" @keydown.enter.prevent />
+              </n-form-item>
+            </template>
+            <n-alert v-if="evidence?.link_status === 'linked' && evidence.reasons.includes('tax_indicator')" type="info">
+              {{ t('bankDecision.conflict.BANK_VAT_BUSINESS_LINK_CONFLICT') }}
+            </n-alert>
             <p v-if="!detail.entry.booking_date">{{ t('bankDecision.bookingNeeded') }}</p>
             <p v-if="!detail.transfer_candidates.length">{{ t('bankDecision.noCounterparts') }}</p>
             <template v-if="hasPossibleDuplicate">
@@ -664,7 +725,8 @@ onMounted(() => {
         </n-form>
 
         <BankBusinessLinks
-          v-if="businessLinksOpen" :entry-id="entryId" :advancing="advancing" :version="evidence?.link_version"
+          v-if="businessLinksOpen" :entry-id="entryId" :advancing="advancing"
+          :version="evidence?.link_version" :read-only="!!detail.current.vat"
           :payment-navigation-blocked="closeBlocked || busy" :source-name="sourceName"
           :reviewed-entry="evidence?.classification === 'UNCLASSIFIED' && !evidence.deferred &&
             !evidence.review_closed_year && evidence.amount !== '0.00' && !evidenceLoading && !evidenceFailed &&
@@ -673,7 +735,9 @@ onMounted(() => {
           @saving="businessLinksSaving = $event" @dirty="businessLinksDirty = $event" @changed="refreshBusinessLinks"
         />
         <div v-else class="bank-decision-actions">
-          <n-button :disabled="closeBlocked" @click="businessLinksOpen = true">{{ t('bankBusinessLinks.open') }}</n-button>
+          <n-button :disabled="closeBlocked" @click="businessLinksOpen = true">
+            {{ t(detail.current.vat ? 'bankBusinessLinks.openHistory' : 'bankBusinessLinks.open') }}
+          </n-button>
         </div>
 
         <BankReviewQueue v-if="evidence" :entry="evidence" :entry-label="entryLabel"
@@ -723,6 +787,10 @@ onMounted(() => {
               <p v-if="revision.reimbursement">{{ t('bankDecision.reimbursementRevision', {
                 id: revision.reimbursement.entry_id, version: revision.reimbursement.version,
               }) }}</p>
+              <p v-if="revision.vat">{{ t('bankDecision.vat.periodValue', {
+                year: revision.vat.tax_year, quarter: revision.vat.quarter,
+              }) }}</p>
+              <p v-if="revision.vat?.reference">{{ t('bankDecision.vat.reference') }} · {{ revision.vat.reference }}</p>
               <p v-if="revision.recognized_date">{{ t('bankDecision.historyDate', { date: revision.recognized_date }) }}</p>
               <p v-if="revision.opening_version !== null">
                 {{ t('bankDecision.openingVersion', { version: revision.opening_version }) }}

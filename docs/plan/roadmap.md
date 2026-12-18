@@ -497,7 +497,7 @@ Small improvements use the same implementation-plan structure and quality gates,
 | M19 | Purchase receipt AI recognition and VAT treatment prefill | 🟢 Accepted within the recorded Happy Flow on 2026-11-15 for v0.15.0. Three supported purchase types, both purchase entry points, human-choice protection and reverse-charge rate separation. [Acceptance conclusion](milestones/M19.md#acceptance-conclusion) |
 | M20 | Fixed asset register, AI residual value estimates, and AI API protocol selection | 🟢 Accepted on 2026-11-24 for v0.16.0 within the recorded development walkthrough scope. All seven steps passed local gates and independent review. Real OpenRouter Responses passed. [Acceptance conclusion](milestones/M20.md#acceptance-conclusion) |
 | M21 | Bank ledger, year-end close and income-tax worksheet | 🟢 v0.17.0 · 17 steps complete. The author and delegated walkthrough passed on 2026-12-04, with wrap-up authorized on 2026-12-17. See the [synthetic acceptance scope](milestones/M21.md#acceptance-conclusion). |
-| M22 | Bank review, private funding and year-end VAT | 🟡 [Design finalized](milestones/M22.md). Steps 1–8 passed automated checks and review. Step 9 of 15 is in progress. |
+| M22 | Bank review, private funding and year-end VAT | 🟡 [Design finalized](milestones/M22.md). Steps 1–9 passed automated checks and review. Step 10 of 15 is in progress. |
 
 Separately numbered improvements:
 

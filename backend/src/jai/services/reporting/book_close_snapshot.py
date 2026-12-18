@@ -3,17 +3,25 @@
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from typing import cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from jai.models.book_year import BookCloseEvidenceRecord, BookCloseVersionRecord, BookYear
+from jai.models.bank_owner import BankClassificationRevision, BankClassificationVat
+from jai.models.book_year import (
+    BookCloseEvidenceRecord,
+    BookCloseVatEvidenceRecord,
+    BookCloseVersionRecord,
+    BookYear,
+)
+from jai.schemas.bank import BankEntryRead
 from jai.schemas.book_year import (
     BookCloseBankCoverage,
     BookCloseEvidence,
     BookCloseSubsequentEvidence,
+    BookCloseSubsequentVatEvidence,
     BookCloseVersionSummary,
 )
 from jai.schemas.income_tax import (
@@ -22,6 +30,7 @@ from jai.schemas.income_tax import (
     IncomeTaxAvailability,
     IncomeTaxEdition,
 )
+from jai.services.bank_evidence_text import display_text
 
 
 class BookCloseNotFound(LookupError):
@@ -139,3 +148,50 @@ async def append_close_evidence_on_snapshot(
         **evidence.model_dump(),
     ))
     await session.flush()
+
+
+async def append_closed_vat_evidence(
+    session: AsyncSession, entry: BankEntryRead, revision: int,
+) -> None:
+    if entry.booking_date is None:
+        return
+    year = entry.booking_date.year
+    close = (await read_active_closes(session, {year})).get(year)
+    if close is None or not any(
+        captured.entry_id == entry.id
+        and captured.classification_version is not None
+        and captured.classification_version < revision
+        for captured in close.snapshot.at_close_evidence.bank_entries
+    ):
+        return
+    await session.flush()
+    session.add(BookCloseVatEvidenceRecord(
+        company_id=close.identity.company_id, book_year_id=close.identity.id,
+        version=close.version, id=uuid4(), entry_id=entry.id, classification_version=revision,
+    ))
+
+
+async def read_closed_vat_evidence(
+    session: AsyncSession, identity: BookYearIdentity, version: int,
+) -> list[BookCloseSubsequentVatEvidence]:
+    evidence = BookCloseVatEvidenceRecord
+    revision = BankClassificationRevision
+    vat = BankClassificationVat
+    rows = (await session.execute(
+        select(evidence, revision, vat.reference)
+        .join(revision, (revision.company_id == evidence.company_id)
+              & (revision.entry_id == evidence.entry_id)
+              & (revision.version == evidence.classification_version))
+        .join(vat, (vat.company_id == revision.company_id)
+              & (vat.entry_id == revision.entry_id) & (vat.version == revision.version))
+        .where(evidence.book_year_id == identity.id, evidence.version == version),
+    )).tuples()
+    return [
+        BookCloseSubsequentVatEvidence(
+            id=row.id, kind="vat_classification", entry_id=row.entry_id,
+            classification_version=row.classification_version,
+            actor_id=event.actor_id, added_at=event.changed_at,
+            reason=display_text(event.reason), reference=display_text(reference),
+        )
+        for row, event, reference in rows
+    ]

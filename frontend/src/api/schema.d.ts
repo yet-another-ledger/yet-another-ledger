@@ -5731,7 +5731,7 @@ export interface components {
             targets: components["schemas"]["BankBusinessLinkTargetInput"][];
         };
         /** @enum {string} */
-        BankBusinessLinkConflictCode: "BANK_BUSINESS_LINK_VERSION_CONFLICT" | "BANK_BUSINESS_LINK_ALREADY_CONFIRMED" | "BANK_BUSINESS_LINK_NOT_CONFIRMED" | "BANK_BUSINESS_LINK_DIRECTION_MISMATCH" | "BANK_BUSINESS_LINK_INVALID_ALLOCATION" | "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS" | "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED";
+        BankBusinessLinkConflictCode: "BANK_BUSINESS_LINK_VERSION_CONFLICT" | "BANK_BUSINESS_LINK_ALREADY_CONFIRMED" | "BANK_BUSINESS_LINK_NOT_CONFIRMED" | "BANK_BUSINESS_LINK_DIRECTION_MISMATCH" | "BANK_BUSINESS_LINK_INVALID_ALLOCATION" | "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS" | "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED" | "BANK_BUSINESS_LINK_VAT_CONFLICT";
         /** BankBusinessLinkConflictDetail */
         BankBusinessLinkConflictDetail: {
             code: components["schemas"]["BankBusinessLinkConflictCode"];
@@ -6245,7 +6245,7 @@ export interface components {
             reference?: components["schemas"]["ReviewText"] | null;
         };
         /** @enum {string} */
-        BankClassification: "UNCLASSIFIED" | "OWNER_CONTRIBUTION" | "OWNER_DRAWING" | "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT" | "PRIVATE_REIMBURSEMENT" | "REIMBURSEMENT_RETURN" | "INTERNAL_TRANSFER";
+        BankClassification: "UNCLASSIFIED" | "OWNER_CONTRIBUTION" | "OWNER_DRAWING" | "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT" | "PRIVATE_REIMBURSEMENT" | "REIMBURSEMENT_RETURN" | "INTERNAL_TRANSFER" | "VAT_PAYMENT" | "VAT_REFUND";
         /** BankClassificationObservation */
         BankClassificationObservation: {
             original: components["schemas"]["BankOriginalObservation"] | null;
@@ -6273,6 +6273,7 @@ export interface components {
             /** Opening Version */
             opening_version: number | null;
             reimbursement?: components["schemas"]["BankReimbursementReference"] | null;
+            vat?: components["schemas"]["BankVatDecision"] | null;
         };
         /** @enum {string} */
         BankClosureIssue: "date_before_opening" | "coverage_gap" | "nonzero_terminal_balance" | "statement_after_closure";
@@ -6500,7 +6501,7 @@ export interface components {
             source_location?: components["schemas"]["BankEvidenceLocation"] | null;
         };
         /** @enum {string} */
-        BankDecisionConflictCode: "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_INACTIVE" | "BANK_OWNER_SUBMISSION_CONFLICT" | "BANK_MANUAL_CANDIDATES_CONFLICT" | "BANK_OWNER_BANK_CANDIDATES_CONFLICT" | "BANK_MANUAL_HISTORY_MISMATCH" | "BANK_MANUAL_HISTORY_LINK_CONFLICT" | "BANK_TRANSFER_MISMATCH" | "BANK_TRANSFER_LINK_CONFLICT" | "BANK_CLASSIFICATION_MISMATCH" | "BANK_BOOKING_DATE_REQUIRED" | "BANK_REIMBURSEMENT_VERSION_CONFLICT" | "BANK_REIMBURSEMENT_MISMATCH" | "BANK_REIMBURSEMENT_RETURN_EXCESS" | "BANK_REIMBURSEMENT_HAS_RETURNS";
+        BankDecisionConflictCode: "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_INACTIVE" | "BANK_OWNER_SUBMISSION_CONFLICT" | "BANK_MANUAL_CANDIDATES_CONFLICT" | "BANK_OWNER_BANK_CANDIDATES_CONFLICT" | "BANK_MANUAL_HISTORY_MISMATCH" | "BANK_MANUAL_HISTORY_LINK_CONFLICT" | "BANK_TRANSFER_MISMATCH" | "BANK_TRANSFER_LINK_CONFLICT" | "BANK_CLASSIFICATION_MISMATCH" | "BANK_BOOKING_DATE_REQUIRED" | "BANK_REIMBURSEMENT_VERSION_CONFLICT" | "BANK_REIMBURSEMENT_MISMATCH" | "BANK_REIMBURSEMENT_RETURN_EXCESS" | "BANK_REIMBURSEMENT_HAS_RETURNS" | "BANK_VAT_BUSINESS_LINK_CONFLICT";
         /**
          * BankDecisionConflictDetail
          * @example {
@@ -6586,6 +6587,16 @@ export interface components {
          *         "version": 1
          *       }
          *     }
+         * @example {
+         *       "classification": "VAT_PAYMENT",
+         *       "expected_version": 0,
+         *       "reason": "Verified one transfer against the Q4 filing",
+         *       "vat": {
+         *         "quarter": 4,
+         *         "reference": "Synthetic filing reference",
+         *         "tax_year": 2026
+         *       }
+         *     }
          */
         BankEntryClassify: {
             /** Expected Version */
@@ -6598,6 +6609,8 @@ export interface components {
             expected_counterpart_version?: number | null;
             /** @description Optional original reimbursement for REIMBURSEMENT_RETURN. */
             reimbursement?: components["schemas"]["BankReimbursementReference"] | null;
+            /** @description Required for an individual VAT payment or refund decision. */
+            vat?: components["schemas"]["BankVatDecision"] | null;
             /**
              * Distinct Manual Versions
              * @description For an owner classification, confirm that all current matching manual movements are separate from the bank entry, keyed by movement ID with its reviewed version.
@@ -7681,6 +7694,7 @@ export interface components {
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
             classification_version: number;
+            vat_period?: components["schemas"]["BankVatPeriod"] | null;
             link_status: components["schemas"]["BankReviewLinkStatus"];
             /** Link Version */
             link_version: number;
@@ -8024,6 +8038,7 @@ export interface components {
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
             classification_version: number;
+            vat_period?: components["schemas"]["BankVatPeriod"] | null;
             link_status: components["schemas"]["BankReviewLinkStatus"];
             /** Link Version */
             link_version: number;
@@ -8068,6 +8083,10 @@ export interface components {
             /** @default all */
             view?: components["schemas"]["BankReviewView"];
             classification?: components["schemas"]["BankClassification"] | null;
+            /** Vat Tax Year */
+            vat_tax_year?: number | null;
+            /** Vat Quarter */
+            vat_quarter?: number | null;
             link_status?: components["schemas"]["BankReviewLinkStatus"] | null;
             direction?: components["schemas"]["BankReviewDirection"] | null;
             /**
@@ -8270,6 +8289,21 @@ export interface components {
             entry: components["schemas"]["BankEntryRead"];
             /** Version */
             version: number;
+        };
+        /** BankVatDecision */
+        BankVatDecision: {
+            /** Tax Year */
+            tax_year: number;
+            /** Quarter */
+            quarter: number;
+            reference?: components["schemas"]["NonBlankText"] | null;
+        };
+        /** BankVatPeriod */
+        BankVatPeriod: {
+            /** Tax Year */
+            tax_year: number;
+            /** Quarter */
+            quarter: number;
         };
         /** @enum {string} */
         BatchCategory: "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT";
@@ -9517,6 +9551,40 @@ export interface components {
              */
             kind: "expense_attachment";
         };
+        /** BookCloseSubsequentVatEvidence */
+        BookCloseSubsequentVatEvidence: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "vat_classification";
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Classification Version */
+            classification_version: number;
+            /**
+             * Added At
+             * Format: date-time
+             */
+            added_at: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /** Reason */
+            reason: string | null;
+            /** Reference */
+            reference: string | null;
+        };
         /** BookCloseVersionComparison */
         BookCloseVersionComparison: {
             book_year: components["schemas"]["BookYearIdentity"];
@@ -9554,7 +9622,7 @@ export interface components {
             coverage: components["schemas"]["BookCloseBankCoverage"][];
             at_close_evidence: components["schemas"]["BookCloseEvidence"];
             /** Subsequent Evidence */
-            subsequent_evidence: (components["schemas"]["BookCloseSubsequentEvidence"] | components["schemas"]["BookCloseSubsequentExpenseAttachment"])[];
+            subsequent_evidence: (components["schemas"]["BookCloseSubsequentEvidence"] | components["schemas"]["BookCloseSubsequentExpenseAttachment"] | components["schemas"]["BookCloseSubsequentVatEvidence"])[];
         };
         /** BookCloseVersionError */
         BookCloseVersionError: {
@@ -24804,6 +24872,8 @@ export interface operations {
                 year?: number | null;
                 view?: components["schemas"]["BankReviewView"];
                 classification?: components["schemas"]["BankClassification"] | null;
+                vat_tax_year?: number | null;
+                vat_quarter?: number | null;
                 link_status?: components["schemas"]["BankReviewLinkStatus"] | null;
                 direction?: components["schemas"]["BankReviewDirection"] | null;
                 page?: number;

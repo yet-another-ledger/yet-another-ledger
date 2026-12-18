@@ -12,7 +12,11 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from jai.models.bank_owner import BankClassificationRevision, BankOwnerMovementRevision
+from jai.models.bank_owner import (
+    BankClassificationRevision,
+    BankClassificationVat,
+    BankOwnerMovementRevision,
+)
 from jai.models.bank_posting import BankPostedEntry
 from jai.schemas.bank import BankEntryRead, BankOpeningRead
 from jai.schemas.bank_owner import (
@@ -31,6 +35,7 @@ from jai.schemas.bank_owner import (
     BankReimbursementCandidateRead,
     BankReimbursementReference,
     BankTransferCandidateRead,
+    BankVatDecision,
 )
 from jai.services.bank import read_sources
 from jai.services.bank_evidence_text import display_text
@@ -239,15 +244,19 @@ async def manual_history(
 async def classification_history(
     session: AsyncSession, entry_id: UUID,
 ) -> list[BankClassificationRevisionRead]:
-    rows = await session.scalars(
-        select(BankClassificationRevision)
-        .where(BankClassificationRevision.entry_id == entry_id)
-        .order_by(BankClassificationRevision.version)
+    revision = BankClassificationRevision
+    rows = await session.execute(
+        select(revision, BankClassificationVat)
+        .outerjoin(BankClassificationVat)
+        .where(revision.entry_id == entry_id)
+        .order_by(revision.version)
     )
-    return [classification_revision_read(row) for row in rows]
+    return [classification_revision_read(row, vat) for row, vat in rows.tuples()]
 
 
-def classification_revision_read(row: BankClassificationRevision) -> BankClassificationRevisionRead:
+def classification_revision_read(
+    row: BankClassificationRevision, vat: BankClassificationVat | None = None,
+) -> BankClassificationRevisionRead:
     reimbursement = None
     if row.reimbursement_entry_id is not None and row.reimbursement_version is not None:
         reimbursement = BankReimbursementReference(
@@ -257,7 +266,7 @@ def classification_revision_read(row: BankClassificationRevision) -> BankClassif
         version=row.version,
         classification=cast(BankClassification, row.classification),
         action=cast(ClassificationAction, row.action),
-        reason=row.reason,
+        reason=display_text(row.reason) if vat is not None else row.reason,
         actor_id=row.actor_id,
         changed_at=row.changed_at,
         manual_movement_id=row.manual_movement_id,
@@ -265,6 +274,9 @@ def classification_revision_read(row: BankClassificationRevision) -> BankClassif
         recognized_date=row.recognized_date,
         opening_version=row.opening_version,
         reimbursement=reimbursement,
+        vat=BankVatDecision(
+            tax_year=vat.tax_year, quarter=vat.quarter, reference=display_text(vat.reference),
+        ) if vat is not None else None,
     )
 
 

@@ -9,13 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.db import set_rls_company
 from jai.models.bank import BankSource
+from jai.models.bank_links import BankBusinessLinkRevision
 from jai.models.bank_owner import (
     BankClassificationRevision,
+    BankClassificationVat,
     BankOwnerMovement,
     BankOwnerMovementRevision,
 )
 from jai.models.bank_posting import BankPostedEntry
 from jai.schemas.bank_owner import (
+    VAT_CLASSIFICATIONS,
     BankClassification,
     BankClassificationRevisionRead,
     BankDecisionConflictCode,
@@ -33,6 +36,7 @@ from jai.schemas.bank_owner import (
     BankOwnerMovementList,
     BankOwnerMovementRevise,
     BankReimbursementReference,
+    BankVatDecision,
 )
 from jai.services import book_guard
 from jai.services.bank_owner_history import BankDecisionNotFound as BankDecisionNotFound
@@ -58,6 +62,7 @@ from jai.services.bank_owner_history import (
 )
 from jai.services.bank_review_history import resolve_classified_deferral
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.book_close_snapshot import append_closed_vat_evidence
 from jai.services.reporting.private_funding import guard_frozen_coverage
 
 _OWNER_CLASSIFICATIONS = {"OWNER_CONTRIBUTION", "OWNER_DRAWING"}
@@ -140,6 +145,8 @@ class _DecisionWrite:
         manual_id: UUID | None = None,
         counterpart_id: UUID | None = None,
         reimbursement: BankReimbursementReference | None = None,
+        vat: BankVatDecision | None = None,
+        vat_evidence_only: bool = False,
     ) -> None:
         # All classification paths share the company write lock. Detach or correct
         # the active returns before changing the classification of their source.
@@ -166,7 +173,14 @@ class _DecisionWrite:
             changed_at=self.changed_at,
         ))
 
-        if classification != "UNCLASSIFIED":
+        if vat is not None:
+            await self.session.flush()
+            self.session.add(BankClassificationVat(
+                company_id=self.company_id, entry_id=facts.entry.id, version=version + 1,
+                tax_year=vat.tax_year, quarter=vat.quarter, reference=vat.reference,
+            ))
+
+        if classification != "UNCLASSIFIED" and not vat_evidence_only:
             await resolve_classified_deferral(
                 self.session, self.company_id, self.actor_id, facts, version + 1, reason,
             )
@@ -177,6 +191,8 @@ class _DecisionWrite:
         current: BankClassificationRevisionRead,
         classification: BankClassification,
         reimbursement: BankReimbursementReference | None = None,
+        *,
+        vat_period_changed: bool = False,
     ) -> None:
         if current.manual_movement_id is not None:
             raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
@@ -185,11 +201,16 @@ class _DecisionWrite:
         recognized = facts.entry.booking_date if classification in _OWNER_CLASSIFICATIONS else None
         if (
             classification != current.classification or recognized != current.recognized_date
-            or reimbursement != current.reimbursement
+            or reimbursement != current.reimbursement or vat_period_changed
         ):
             years = facts.effective_years()
             if current.recognized_date is not None:
                 years.add(current.recognized_date.year)
+            if (
+                (classification in VAT_CLASSIFICATIONS or current.vat is not None)
+                and facts.entry.booking_date is not None
+            ):
+                years.add(facts.entry.booking_date.year)
             await book_guard.guard_years(self.session, *years)
             await guard_frozen_coverage(self.session, bank_entry=facts.entry.id)
         if classification == "PRIVATE_REIMBURSEMENT" and facts.entry.amount >= 0:
@@ -505,6 +526,23 @@ async def _check_reimbursement(
         raise conflict("BANK_REIMBURSEMENT_RETURN_EXCESS")
 
 
+async def _check_vat(
+    session: AsyncSession, facts: EntryFacts, classification: BankClassification, version: int,
+) -> None:
+    _check_booking_date(facts, version)
+    amount = facts.entry.amount
+    if (classification == "VAT_PAYMENT" and amount >= 0
+            or classification == "VAT_REFUND" and amount <= 0):
+        raise _conflict("BANK_CLASSIFICATION_MISMATCH", version)
+    latest_link = await session.scalar(
+        select(BankBusinessLinkRevision.action)
+        .where(BankBusinessLinkRevision.entry_id == facts.entry.id)
+        .order_by(BankBusinessLinkRevision.version.desc()).limit(1)
+    )
+    if latest_link == "CONFIRM":
+        raise _conflict("BANK_VAT_BUSINESS_LINK_CONFLICT", version)
+
+
 async def classify(
     session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
     body: BankEntryClassify,
@@ -524,8 +562,14 @@ async def classify(
         await lock_sources(session, *rows)
         all_facts = await entry_facts(session, rows)
         facts = all_facts[entry_id]
+        same_vat_period = (
+            body.vat is not None and current.vat is not None
+            and body.vat.tax_year == current.vat.tax_year
+            and body.vat.quarter == current.vat.quarter
+        )
         await write.validate_unpaired_classification(
             facts, current, body.classification, reference,
+            vat_period_changed=body.vat is not None and not same_vat_period,
         )
         if reference is not None:
             await _check_reimbursement(
@@ -541,9 +585,16 @@ async def classify(
             candidates = await manual_candidates(session, facts.entry, manual_link_dates(facts))
             if body.distinct_manual_versions != {item.id: item.version for item in candidates}:
                 raise _conflict("BANK_MANUAL_CANDIDATES_CONFLICT", current.version)
+        if body.vat is not None:
+            await _check_vat(session, facts, body.classification, current.version)
+        vat_evidence_only = same_vat_period and body.classification == current.classification
         await write.record_classification(
-            facts, current.version, body.classification, body.reason, reimbursement=reference,
+            facts, current.version, body.classification, body.reason,
+            reimbursement=reference, vat=body.vat,
+            vat_evidence_only=vat_evidence_only,
         )
+        if vat_evidence_only:
+            await append_closed_vat_evidence(session, facts.entry, current.version + 1)
     return await write.finish_classification(entry_id)
 
 
@@ -557,6 +608,7 @@ async def link_manual(
     _check_manual_version(manual, body.expected_movement_version, current.version)
     if (
         current.manual_movement_id is not None
+        or current.classification in VAT_CLASSIFICATIONS
         or manual.bank_entry_id is not None
         or current.counterpart_entry_id is not None
     ):

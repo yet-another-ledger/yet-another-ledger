@@ -1047,6 +1047,8 @@
   },
   "bankBusinessLinks": {
     "open": "复核业务关联",
+    "openHistory": "查看业务关联历史",
+    "noHistory": "暂无业务关联记录。",
     "title": "业务关联",
     "loading": "正在加载业务关联…",
     "loadFailed": "无法加载当前业务关联。",
@@ -1144,10 +1146,22 @@
       "BANK_BUSINESS_LINK_DIRECTION_MISMATCH": "请选择与该银行流水收支方向一致的业务记录。",
       "BANK_BUSINESS_LINK_INVALID_ALLOCATION": "请输入正数 EUR 金额，且不得超过所选记录的可比较金额。",
       "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS": "请选择发票，或选择该发票相关的收付款及退款，以免同一金额被重复关联。",
+      "BANK_BUSINESS_LINK_VAT_CONFLICT": "该流水已记录增值税决定。请先核对分类，再添加业务关联。",
       "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED": "所选金额超过该对象或结算可关联的余额。"
     }
   },
   "bankDecision": {
+    "vat": {
+      "period": "增值税所属期",
+      "periodValue": "{year} 年第 {quarter} 季度",
+      "quarterOption": "第 {quarter} 季度",
+      "year": "增值税所属年度",
+      "quarter": "增值税所属季度",
+      "reference": "税款参考号",
+      "hint": "对照税款凭证核实该笔流水，再选择所属季度。上方入账日期决定银行流水的记账年度。",
+      "closedHint": "银行记账年度已关账。可以在现有增值税决定上追加税款参考号或说明。",
+      "uncertain": "可能是税款流水。请用原始凭证核实税种和所属期，尚不明确时可暂缓处理。"
+    },
     "reimbursementReturnHint": "业主退回多报销款时使用此分类。供应商退款归入业务收付款，并核对相应业务凭据。",
     "originalReimbursement": "原报销（可选）",
     "chooseReimbursement": "选择较早的报销",
@@ -1238,6 +1252,8 @@
       "BUSINESS_PAYMENT": "业务收付款",
       "PLATFORM_SETTLEMENT": "平台结算",
       "PRIVATE_REIMBURSEMENT": "报销私人垫款",
+      "VAT_PAYMENT": "缴纳增值税",
+      "VAT_REFUND": "收到增值税退款",
       "REIMBURSEMENT_RETURN": "退回多报销款",
       "INTERNAL_TRANSFER": "内部转账"
     },
@@ -1319,6 +1335,7 @@
       "BANK_REIMBURSEMENT_VERSION_CONFLICT": "原报销已变更。请查看最新流水并选择其当前版本。",
       "BANK_REIMBURSEMENT_MISMATCH": "请选择较早转出的报销款，入账日期须明确。",
       "BANK_REIMBURSEMENT_RETURN_EXCESS": "已关联的退回总额将超过原报销金额。",
+      "BANK_VAT_BUSINESS_LINK_CONFLICT": "请先核对并移除现有业务关联，再记录增值税决定。",
       "BANK_REIMBURSEMENT_HAS_RETURNS": "请先核对并更正关联的退回，再更改这笔报销的分类。",
       "BANK_BOOKING_DATE_REQUIRED": "此操作需要已确认的银行记账日期。"
     }
@@ -3451,7 +3468,7 @@
     "allocationRevisions": "工作表分配与补充修订",
     "subsequentEvidence": "后续追加的证据",
     "noSubsequentEvidence": "此版本关账后尚未追加证据。",
-    "laterKind": { "original": "补充原件", "trace_link": "仅用于追溯的关联" },
+    "laterKind": { "original": "补充原件", "trace_link": "仅用于追溯的关联", "vat_classification": "VAT 分类追加证据" },
     "openImport": "打开银行流水导入",
     "openEntry": "打开银行交易",
     "accountingYear": "记账年度 {year} 年",

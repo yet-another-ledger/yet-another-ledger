@@ -22,6 +22,7 @@ from jai.schemas.bank_links import (
     BankBusinessLinkRevisionRead,
     BankBusinessLinksRead,
 )
+from jai.schemas.bank_owner import VAT_CLASSIFICATIONS
 from jai.schemas.book_year import BookCloseSubsequentEvidence
 from jai.services import bank_review, book_guard
 from jai.services.bank_link_allocations import (
@@ -38,7 +39,7 @@ from jai.services.bank_link_candidates import (
     lock_records,
     read_match_records,
 )
-from jai.services.bank_owner_history import entry_facts
+from jai.services.bank_owner_history import _current_classification, entry_facts
 from jai.services.reporting.book_close_snapshot import (
     append_close_evidence_on_snapshot,
     read_active_closes,
@@ -240,6 +241,9 @@ async def record_confirmation(
     session: AsyncSession, entry: BankPostedEntry, actor_id: UUID,
     body: BankBusinessLinkCommand, link: BankBusinessLinkRead,
 ) -> BankBusinessLinkRevisionRead:
+    classification = _current_classification({entry.id})
+    if await session.scalar(select(classification.classification)) in VAT_CLASSIFICATIONS:
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_VAT_CONFLICT", body.expected_version)
     if any(part.target.kind == "PURCHASE" for part in link.targets):
         from jai.services.reporting.private_funding import guard_frozen_coverage
 

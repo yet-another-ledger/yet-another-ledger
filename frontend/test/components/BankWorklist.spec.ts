@@ -71,7 +71,7 @@ async function setup(
       return batch(input, init)
     }
     if (routed && input === '/api/v1/users/me') return json({ id: 'synthetic-owner' })
-    if (mutate && init?.method === 'PUT') return mutate(input, init)
+    if (mutate && (init?.method === 'PUT' || input.endsWith('/links'))) return mutate(input, init)
     if (input === '/api/v1/bank/entries?include_entries=false') return json({ sources: [source], entries: [], balances: [] })
     if (input.startsWith(`${reviewPath}/`) && input !== `${reviewPath}/search`) {
       const id = input.split('?')[0]?.split('/').at(-1)
@@ -111,6 +111,109 @@ afterEach(() => {
 })
 
 describe('bank worklist controls', () => {
+  it('reviews a tax-authority receipt with an explicit period and keeps its reference out of filters', async () => {
+    const year = 2025
+    const reference = 'SYNTHETIC-REFERENCE-'.repeat(18)
+    const snapshot = worklistSnapshot([winter])
+    const row = { ...snapshot.items[0]!, reasons: ['tax_indicator'] as const, observations: [] }
+    let current = detail(winter)
+    let requestBody: BankEntryClassification['current']['vat']
+    const readHistory = vi.fn(() => json({ ...removed, entry_id: winter.id }))
+    reviewMock.mockImplementation(async () => json(snapshot))
+    const { wrapper, i18n } = await setup(
+      async () => json(row),
+      current,
+      async (input, init) => {
+        if (input === `/api/v1/bank/entries/${winter.id}/links`) {
+          expect(init?.method ?? 'GET').toBe('GET')
+          return readHistory()
+        }
+        expect(input).toBe(`/api/v1/bank/entries/${winter.id}/classification`)
+        const body = JSON.parse(String(init?.body))
+        requestBody = body.vat
+        const revision = {
+          ...current.current, version: 1, classification: 'VAT_REFUND' as const,
+          vat: body.vat, reason: body.reason,
+        }
+        current = { ...current, current: revision, history: [revision] }
+        return json(current)
+      },
+    )
+    const review = wrapper.get(`#bank-review-${winter.id}`)
+    await review.trigger('click')
+    await flushPromises()
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const action = (label: string) => [...drawer.querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === label)!
+    expect(drawer.textContent).toContain(en.bankDecision.vat.uncertain)
+    action(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const selects = () => wrapper.findAllComponents(NSelect)
+    const classification = selects().find(node => node.props('inputProps')?.id === 'bank-entry-classification')!
+    expect(document.activeElement?.id).toBe('bank-entry-classification')
+    const options = classification.props('options')
+    expect(options.find(option => option.value === 'VAT_PAYMENT')?.disabled).toBe(true)
+    expect(options.find(option => option.value === 'VAT_REFUND')?.disabled).toBe(false)
+    classification.vm.$emit('update:value', 'VAT_REFUND')
+    await flushPromises()
+    const input = (id: string, value: string) => {
+      const field = drawer.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    input('bank-entry-vat-reference', reference)
+    input('bank-entry-reason', 'Synthetic refund reviewed')
+    await flushPromises()
+    expect(action(en.bankDecision.saveClassification).disabled).toBe(true)
+    selects().find(node => node.attributes('aria-labelledby') === 'bank-entry-vat-year-label')!
+      .vm.$emit('update:value', year)
+    selects().find(node => node.attributes('aria-labelledby') === 'bank-entry-vat-quarter-label')!
+      .vm.$emit('update:value', 4)
+    await flushPromises()
+    expect(action(en.bankDecision.saveClassification).disabled).toBe(false)
+    action(en.bankDecision.saveClassification).click()
+    await flushPromises()
+    expect(requestBody).toEqual({ tax_year: year, quarter: 4, reference })
+    expect(drawer.textContent).toContain('2025 Q4')
+    expect(drawer.textContent).toContain(reference)
+    expect(drawer.textContent).toContain('2026-01-19')
+    expect(drawer.textContent).not.toContain(en.bankBusinessLinks.open)
+    const historyAction = action(en.bankBusinessLinks.openHistory)
+    expect(historyAction.tabIndex).toBe(0)
+    historyAction.focus()
+    expect(document.activeElement).toBe(historyAction)
+    // happy-dom does not perform native button activation from Enter.
+    if (historyAction.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))) {
+      historyAction.click()
+    }
+    await flushPromises()
+    expect(readHistory).toHaveBeenCalledOnce()
+    const panel = drawer.querySelector<HTMLElement>('.bank-business-links')!
+    expect(document.activeElement?.id).toBe('bank-business-links-heading')
+    expect(panel.textContent).toContain(removed.history[1]!.reason)
+    const snapshotSummary = panel.querySelector<HTMLElement>('summary')!
+    snapshotSummary.focus()
+    expect(document.activeElement).toBe(snapshotSummary)
+    expect(panel.textContent).toContain(payment.number)
+    expect(panel.querySelector('button, input, textarea, a')).toBeNull()
+
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(drawer.textContent).toContain('2025 年第 4 季度')
+    expect(drawer.textContent).toContain(zh.bankDecision.classification.VAT_REFUND)
+    expect(panel.textContent).toContain(zh.bankBusinessLinks.history)
+    expect(panel.textContent).toContain(zh.bankBusinessLinks.action.REMOVE)
+    selects().find(node => node.attributes('aria-labelledby') === 'bank-review-vat-year-label')!
+      .vm.$emit('update:value', year)
+    selects().find(node => node.attributes('aria-labelledby') === 'bank-review-vat-quarter-label')!
+      .vm.$emit('update:value', 4)
+    await flushPromises()
+    const search = new URL(reviewMock.mock.lastCall![0], 'https://synthetic.invalid')
+    expect(search.searchParams.get('vat_tax_year')).toBe('2025')
+    expect(search.searchParams.get('vat_quarter')).toBe('4')
+    expect(search.href).not.toContain(reference)
+  })
+
   it('renders matched evidence, exact XML location and local dates in the teleported drawer', async () => {
     const importId = 'bc000000-0000-4000-8000-000000000007'
     const candidateId = 'bc000000-0000-4000-8000-000000000008'

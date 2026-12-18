@@ -25,6 +25,7 @@ from jai.schemas.bank_owner import (
     BankClassification,
     BankClassificationObservation,
     BankDecisionVersionRequest,
+    BankVatPeriod,
 )
 from jai.schemas.book_guard import ClosedBookYearConflictDetail
 
@@ -70,6 +71,8 @@ class BankReviewFilters(BaseModel):
     year: int | None = Field(default=None, ge=2000, le=2100)
     view: BankReviewView = "all"
     classification: BankClassification | None = None
+    vat_tax_year: int | None = Field(default=None, ge=2000, le=2100)
+    vat_quarter: int | None = Field(default=None, ge=1, le=4)
     link_status: BankReviewLinkStatus | None = None
     direction: BankReviewDirection | None = None
     page: int = Field(default=1, ge=1)
@@ -249,6 +252,7 @@ class BankReviewRow(BankEntryRead):
     direction: BankReviewDirection
     classification: BankClassification
     classification_version: int
+    vat_period: BankVatPeriod | None = None
     link_status: BankReviewLinkStatus
     link_version: int
     reasons: list[BankReviewReason]

@@ -241,6 +241,36 @@ class BookCloseEvidenceRecord(Base):
     link_revision: Mapped[int | None]
 
 
+class BookCloseVatEvidenceRecord(Base):
+    """Associate one immutable VAT classification revision with its active close."""
+
+    __tablename__ = "book_close_vat_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            _REVISION_KEY,
+            [f"book_close_version.{column}" for column in _REVISION_KEY],
+            name="fk_book_close_vat_evidence_close", ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "entry_id", "classification_version"],
+            ["bank_classification_vat.company_id", "bank_classification_vat.entry_id",
+             "bank_classification_vat.version"],
+            name="fk_book_close_vat_evidence_classification", ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "company_id", "entry_id", "classification_version",
+            name="uq_book_close_vat_evidence_classification",
+        ),
+    )
+
+    company_id: Mapped[UUID] = mapped_column(primary_key=True)
+    book_year_id: Mapped[UUID] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    entry_id: Mapped[UUID]
+    classification_version: Mapped[int]
+
+
 class BookCloseExpenseAttachmentRecord(Base):
     """Keep the original file reachable even after its live receipt or expense is deleted."""
 

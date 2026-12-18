@@ -44,6 +44,7 @@ from jai.schemas.book_year import (
     BookCloseSourceKind,
     BookCloseSubsequentEvidence,
     BookCloseSubsequentExpenseAttachment,
+    BookCloseSubsequentVatEvidence,
     BookCloseVersionComparison,
     BookCloseVersionDetail,
     BookCloseVersionHistory,
@@ -90,6 +91,7 @@ from jai.services.reporting.book_close_snapshot import (
 from jai.services.reporting.book_close_snapshot import (
     FrozenBooks,
     append_close_evidence_on_snapshot,
+    read_closed_vat_evidence,
     read_version_record,
     version_summary,
 )
@@ -212,10 +214,14 @@ async def read_version_detail(
         )
         .order_by(BookCloseEvidenceRecord.added_at, BookCloseEvidenceRecord.id)
     )
-    subsequent: list[BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment] = [
+    subsequent: list[
+        BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment
+        | BookCloseSubsequentVatEvidence
+    ] = [
         BookCloseSubsequentEvidence.model_validate(row, from_attributes=True)
         for row in later_evidence
     ]
+    subsequent.extend(await read_closed_vat_evidence(session, identity, version))
     for attachment in await read_attachment_references(session, identity.id, version):
         metadata = read_attachment_metadata(attachment)
         if attachment.captured_at_close:
@@ -310,6 +316,7 @@ def _accrual_source_changes(
 
 def _bank_accounting_facts(entry: BookCloseBankEntryEvidence) -> tuple[object, ...]:
     decision = entry.classification_revision
+    vat = decision.vat if decision else None
     return (
         entry.source_id, entry.amount, entry.booking_on, entry.accounting_year,
         entry.classification,
@@ -317,6 +324,7 @@ def _bank_accounting_facts(entry: BookCloseBankEntryEvidence) -> tuple[object, .
         decision.manual_movement_id if decision else None,
         decision.counterpart_entry_id if decision else None,
         decision.reimbursement if decision else None,
+        (vat.tax_year, vat.quarter) if vat else None,
     )
 
 
@@ -821,6 +829,10 @@ def _basis(
         decision = entry.classification_revision
         if decision is not None and decision.reimbursement is not None:
             data["reimbursement"] = decision.reimbursement.model_dump(mode="json")
+        if decision is not None and decision.vat is not None:
+            # Evidence-only successor revisions preserve the signed amount and period.
+            data.pop("classification_version")
+            data["vat"] = decision.vat.model_dump(mode="json", exclude={"reference"})
     contributions = [
         (
             source.id, source.recognized_on.isoformat(), str(source.amount), source.currency,

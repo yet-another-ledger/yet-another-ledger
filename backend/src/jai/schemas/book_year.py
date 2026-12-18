@@ -379,13 +379,27 @@ class BookCloseSubsequentExpenseAttachment(BookCloseExpenseAttachment):
     actor_id: UUID
 
 
+class BookCloseSubsequentVatEvidence(BaseModel):
+    kind: Literal["vat_classification"]
+    id: UUID
+    entry_id: UUID
+    classification_version: int
+    added_at: datetime
+    actor_id: UUID
+    reason: str | None
+    reference: str | None
+
+
 class BookCloseVersionDetail(BaseModel):
     book_year: BookYearIdentity
     metadata: BookCloseVersionSummary
     worksheet: AnnualIncomeTaxWorksheet
     coverage: list[BookCloseBankCoverage]
     at_close_evidence: BookCloseEvidence
-    subsequent_evidence: list[BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment]
+    subsequent_evidence: list[
+        BookCloseSubsequentEvidence | BookCloseSubsequentExpenseAttachment
+        | BookCloseSubsequentVatEvidence
+    ]
 
 
 class BookCloseVersionErrorDetail(BaseModel):

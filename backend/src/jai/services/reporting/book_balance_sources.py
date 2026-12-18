@@ -233,19 +233,28 @@ def _bank_boundary(
     if account_opened_on is not None:
         remaining = max(remaining, account_opened_on.toordinal())
     coverage: list[BookEvidence] = []
+    earlier_cutoff_proof = False
     for period in sorted(periods, key=lambda item: (item.span, item.statement_id)):
         start, stop = period.span
         if stop < year_start.toordinal() or start > coverage_through:
             continue
+        # A statement starting at the cutoff can prove the balance as of that
+        # boundary. When earlier coverage already proves it, the statement's
+        # later activity belongs to the new year. Keep pure balance evidence.
+        if start == coverage_through == ordinal and period.rows and earlier_cutoff_proof:
+            continue
         terminal_statement = closure is not None and stop == terminal_boundary and stop <= ordinal
         statement_boundary = stop if terminal_statement else ordinal
+        statement_amount = balance_at(period, statement_boundary, options)
+        if start < ordinal <= stop and statement_amount is not None and statement_amount == amount:
+            earlier_cutoff_proof = True
         coverage.append(
             evidence(
                 "bank_coverage",
                 period.statement_id,
                 source.label,
                 closure.closed_on if closure is not None and terminal_statement else effective_on,
-                balance_at(period, statement_boundary, options),
+                statement_amount,
                 period_start=period.coverage_start,
                 period_end=period.coverage_end,
                 bank_import_id=period.import_id,

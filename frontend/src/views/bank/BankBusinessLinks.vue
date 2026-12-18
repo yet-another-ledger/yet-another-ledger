@@ -5,6 +5,7 @@ import { NAlert, NButton, NCheckbox, NFormItem, NInput, NSelect, NTag, type Inpu
 import {
   confirmBankBusinessLinks,
   readBankBusinessLinkConflict,
+  readBankBusinessLinks,
   searchBankBusinessLinks,
   removeBankBusinessLinks,
   type BankBusinessLinkCandidate,
@@ -28,6 +29,7 @@ const props = defineProps<{
   entryId: string
   advancing?: boolean
   version?: number
+  readOnly?: boolean
   paymentNavigationBlocked?: boolean
   reviewedEntry?: BankReviewDetail
   sourceName: (id: string) => string
@@ -70,11 +72,11 @@ const busy = computed(() => loading.value || searching.value || saving.value || 
 const minimumVersion = computed(() => Math.max(props.version ?? 0, observedVersion.value))
 const controlsDisabled = computed(() => busy.value || loadFailed.value ||
   (detail.value?.version ?? 0) < minimumVersion.value)
-const canWrite = computed(() => !controlsDisabled.value && !review.value && !!detail.value)
+const canWrite = computed(() => !props.readOnly && !controlsDisabled.value && !review.value && !!detail.value)
 const hasLinkDraft = computed(() => !!selected.value.length || !!reason.value.trim())
 const paymentNavigationDisabled = computed(() => controlsDisabled.value || hasLinkDraft.value ||
   removing.value || props.paymentNavigationBlocked)
-const canSearch = computed(() => !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
+const canSearch = computed(() => !props.readOnly && !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
 const canConfirm = computed(() => canWrite.value && !detail.value?.confirmed &&
   selected.value.length > 0 && !!reason.value.trim())
 const reviewed = computed(() => {
@@ -128,7 +130,9 @@ async function reload() {
   loading.value = true
   loadFailed.value = false
   try {
-    const next = await searchBankBusinessLinks(props.entryId, {})
+    const next = await (props.readOnly
+      ? readBankBusinessLinks(props.entryId)
+      : searchBankBusinessLinks(props.entryId, {}))
     if (next.version < Math.max(detail.value?.version ?? 0, minimumVersion.value, review.value?.version ?? 0)) {
       loadFailed.value = true
       return
@@ -279,7 +283,9 @@ onMounted(() => {
 
 <template>
   <section class="bank-decision-stack bank-business-links" aria-labelledby="bank-business-links-heading">
-    <h4 id="bank-business-links-heading" ref="heading" tabindex="-1">{{ t('bankBusinessLinks.title') }}</h4>
+    <h4 id="bank-business-links-heading" ref="heading" tabindex="-1">
+      {{ t(readOnly ? 'bankBusinessLinks.history' : 'bankBusinessLinks.title') }}
+    </h4>
     <p v-if="loading" role="status">{{ t('bankBusinessLinks.loading') }}</p>
     <n-alert v-if="loadFailed" type="error" role="alert">
       {{ t('bankBusinessLinks.loadFailed') }}
@@ -293,7 +299,7 @@ onMounted(() => {
     <n-alert v-if="writeError" type="error" role="alert">{{ t(writeError) }}</n-alert>
     <p v-if="notice" role="status">{{ t(notice) }}</p>
 
-    <template v-if="detail">
+    <template v-if="detail && !readOnly">
       <section v-if="detail.confirmed" class="bank-decision-stack" aria-labelledby="bank-business-confirmed">
         <h5 id="bank-business-confirmed">{{ t('bankBusinessLinks.confirmed') }}</h5>
         <BankBusinessLinkSnapshot :link="detail.confirmed" :currency="detail.currency" />
@@ -443,8 +449,11 @@ onMounted(() => {
         </form>
       </template>
 
-      <section v-if="detail.history.length" class="bank-decision-stack" aria-labelledby="bank-business-history">
-        <h5 id="bank-business-history">{{ t('bankBusinessLinks.history') }}</h5>
+    </template>
+    <p v-if="readOnly && detail && !detail.history.length">{{ t('bankBusinessLinks.noHistory') }}</p>
+    <template v-if="detail?.history.length">
+      <section class="bank-decision-stack" :aria-labelledby="readOnly ? 'bank-business-links-heading' : 'bank-business-history'">
+        <h5 v-if="!readOnly" id="bank-business-history">{{ t('bankBusinessLinks.history') }}</h5>
         <ol class="bank-decision-history">
           <li v-for="revision in detail.history" :key="revision.version">
             <p>
@@ -456,7 +465,7 @@ onMounted(() => {
             <p>{{ t('bankDecision.actor', { id: revision.actor_id }) }}</p>
             <details>
               <summary>{{ t('bankBusinessLinks.auditDetails') }}</summary>
-              <BankBusinessLinkSnapshot :link="revision.link" :currency="detail.currency" />
+              <BankBusinessLinkSnapshot :link="revision.link" :currency="detail.currency" :navigable="!readOnly" />
             </details>
           </li>
         </ol>

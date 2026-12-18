@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from jai.schemas.bank import BankAmountInput, BankEntryRead, BankOpeningConfirm, NonBlankText
 from jai.schemas.bank_import import BankEvidenceLocation
 from jai.schemas.bank_posting import BankPostingObservation
+from jai.services.bank_evidence_text import display_text
 
 type BankOwnerDirection = Literal["CONTRIBUTION", "DRAWING"]
 type BankClassification = Literal[
@@ -21,6 +22,8 @@ type BankClassification = Literal[
     "PRIVATE_REIMBURSEMENT",
     "REIMBURSEMENT_RETURN",
     "INTERNAL_TRANSFER",
+    "VAT_PAYMENT",
+    "VAT_REFUND",
 ]
 type BankEffect = Literal["PRE_OPENING", "BOOKED", "UNKNOWN"]
 
@@ -115,11 +118,29 @@ class BankReimbursementReference(BaseModel):
     version: int = Field(ge=1, strict=True)
 
 
+VAT_CLASSIFICATIONS = frozenset({"VAT_PAYMENT", "VAT_REFUND"})
+
+
+class BankVatPeriod(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tax_year: int = Field(ge=2000, le=2100, strict=True)
+    quarter: int = Field(ge=1, le=4, strict=True)
+
+
+class BankVatDecision(BankVatPeriod):
+    reference: NonBlankText | None = Field(default=None, max_length=400)
+
+
 class BankEntryClassify(BankDecisionVersionRequest):
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "expected_version": 0, "reason": "Owner returned the €9 excess",
         "classification": "REIMBURSEMENT_RETURN",
         "reimbursement": {"entry_id": "00000000-0000-4000-8000-000000000001", "version": 1},
+    }, {
+        "expected_version": 0, "reason": "Verified one transfer against the Q4 filing",
+        "classification": "VAT_PAYMENT",
+        "vat": {"tax_year": 2026, "quarter": 4, "reference": "Synthetic filing reference"},
     }]})
 
     classification: BankClassification
@@ -127,6 +148,9 @@ class BankEntryClassify(BankDecisionVersionRequest):
     expected_counterpart_version: int | None = Field(default=None, ge=0, strict=True)
     reimbursement: BankReimbursementReference | None = Field(
         default=None, description="Optional original reimbursement for REIMBURSEMENT_RETURN.",
+    )
+    vat: BankVatDecision | None = Field(
+        default=None, description="Required for an individual VAT payment or refund decision.",
     )
     distinct_manual_versions: dict[UUID, Annotated[int, Field(ge=1, strict=True)]] = Field(
         default_factory=dict,
@@ -137,9 +161,23 @@ class BankEntryClassify(BankDecisionVersionRequest):
     )
 
     @model_validator(mode="after")
-    def check_reimbursement_category(self) -> "BankEntryClassify":
+    def check_classification_details(self) -> "BankEntryClassify":
         if self.reimbursement is not None and self.classification != "REIMBURSEMENT_RETURN":
             raise ValueError("A reimbursement reference requires REIMBURSEMENT_RETURN.")
+        is_vat = self.classification in VAT_CLASSIFICATIONS
+        if is_vat != (self.vat is not None):
+            raise ValueError("VAT details are required for VAT decisions only.")
+        if is_vat and (
+            self.counterpart_entry_id is not None
+            or self.expected_counterpart_version is not None
+            or self.distinct_manual_versions
+        ):
+            raise ValueError("VAT decisions cannot include transfer or owner details.")
+        if self.vat is not None:
+            if display_text(self.reason) is None:
+                raise ValueError("The VAT reason must contain visible text.")
+            if self.vat.reference is not None and display_text(self.vat.reference) is None:
+                raise ValueError("The VAT reference must contain visible text when provided.")
         return self
 
 
@@ -164,6 +202,7 @@ class BankClassificationRevisionRead(BaseModel):
     recognized_date: date | None
     opening_version: int | None
     reimbursement: BankReimbursementReference | None = None
+    vat: BankVatDecision | None = None
 
 
 class BankTransferCandidateRead(BaseModel):
@@ -249,6 +288,7 @@ type BankDecisionConflictCode = Literal[
     "BANK_REIMBURSEMENT_MISMATCH",
     "BANK_REIMBURSEMENT_RETURN_EXCESS",
     "BANK_REIMBURSEMENT_HAS_RETURNS",
+    "BANK_VAT_BUSINESS_LINK_CONFLICT",
 ]
 
 

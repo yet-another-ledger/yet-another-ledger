@@ -26,6 +26,14 @@ const { evidenceLocation, showValue } = useBankObservationPresentation()
   <details v-if="entry.classification_revision" class="bank-snapshot">
     <summary>{{ t('bookYear.capturedClassification') }}</summary>
     <div v-if="entry.classification_revision.action">{{ t(`bankDecision.action.${entry.classification_revision.action}`) }}</div>
+    <p v-if="entry.classification_revision.vat">
+      {{ t('bankDecision.vat.periodValue', {
+        year: entry.classification_revision.vat.tax_year, quarter: entry.classification_revision.vat.quarter,
+      }) }}
+    </p>
+    <p v-if="entry.classification_revision.vat?.reference" class="bank-vat-reference">
+      {{ t('bankDecision.vat.reference') }} · {{ entry.classification_revision.vat.reference }}
+    </p>
     <p v-if="entry.classification_revision.reason">{{ entry.classification_revision.reason }}</p>
     <div v-if="entry.classification_revision.changed_at"><BookYearTime :value="entry.classification_revision.changed_at" /></div>
     <div v-if="entry.classification_revision.actor_id">{{ t('bookYear.actor') }} · <code>{{ entry.classification_revision.actor_id }}</code></div>
@@ -62,6 +70,7 @@ const { evidenceLocation, showValue } = useBankObservationPresentation()
 <style scoped>
 a { color: inherit; }
 summary { cursor: pointer; }
+.bank-vat-reference { overflow-wrap: anywhere; }
 .bank-snapshot, .bank-snapshot p { margin-block: 0.3rem; }
 .bank-snapshot ul { padding-inline-start: 1.25rem; }
 .bank-snapshot li + li { margin-block-start: 0.5rem; }

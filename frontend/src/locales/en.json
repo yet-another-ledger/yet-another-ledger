@@ -1047,6 +1047,8 @@
   },
   "bankBusinessLinks": {
     "open": "Review business links",
+    "openHistory": "View business link history",
+    "noHistory": "No business links have been recorded.",
     "title": "Business links",
     "loading": "Loading business links…",
     "loadFailed": "Could not load the current business links.",
@@ -1144,10 +1146,22 @@
       "BANK_BUSINESS_LINK_DIRECTION_MISMATCH": "Choose business records with the same incoming or outgoing direction as this bank entry.",
       "BANK_BUSINESS_LINK_INVALID_ALLOCATION": "Enter a positive EUR portion within the selected record’s comparable amount.",
       "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS": "Choose either the invoice or its related payments and refunds to avoid linking the same amount twice.",
+      "BANK_BUSINESS_LINK_VAT_CONFLICT": "This entry has a VAT decision. Review its classification before adding a business link.",
       "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED": "The selected amount exceeds the available amount for this target or settlement."
     }
   },
   "bankDecision": {
+    "vat": {
+      "period": "VAT period",
+      "periodValue": "{year} Q{quarter}",
+      "quarterOption": "Q{quarter}",
+      "year": "VAT tax year",
+      "quarter": "VAT quarter",
+      "reference": "Tax reference",
+      "hint": "Verify the transfer against its tax evidence and select its quarter. The booking date above determines the bank year.",
+      "closedHint": "This booking year is closed. You can append a tax reference or a note to the recorded VAT decision.",
+      "uncertain": "Possible tax transaction. Verify the tax type and period using the original evidence. Defer the decision if either is unclear."
+    },
     "reimbursementReturnHint": "Use this for excess reimbursement returned by the owner. For a supplier refund, use the business payment classification and review its business evidence.",
     "originalReimbursement": "Original reimbursement (optional)",
     "chooseReimbursement": "Choose an earlier reimbursement",
@@ -1238,6 +1252,8 @@
       "BUSINESS_PAYMENT": "Business payment",
       "PLATFORM_SETTLEMENT": "Platform settlement",
       "PRIVATE_REIMBURSEMENT": "Private advance reimbursement",
+      "VAT_PAYMENT": "VAT payment",
+      "VAT_REFUND": "VAT refund",
       "REIMBURSEMENT_RETURN": "Return of excess reimbursement",
       "INTERNAL_TRANSFER": "Internal transfer"
     },
@@ -1319,6 +1335,7 @@
       "BANK_REIMBURSEMENT_VERSION_CONFLICT": "The original reimbursement changed. Review the latest entries and choose its current version.",
       "BANK_REIMBURSEMENT_MISMATCH": "Choose an earlier outgoing reimbursement with a known booking date.",
       "BANK_REIMBURSEMENT_RETURN_EXCESS": "The total linked returns would exceed the original reimbursement.",
+      "BANK_VAT_BUSINESS_LINK_CONFLICT": "Review and remove the current business link before recording the VAT decision.",
       "BANK_REIMBURSEMENT_HAS_RETURNS": "Review and correct the linked returns before changing this reimbursement’s classification.",
       "BANK_BOOKING_DATE_REQUIRED": "The bank entry needs a confirmed booking date for this action."
     }
@@ -3451,7 +3468,7 @@
     "allocationRevisions": "Worksheet allocation and supplement revisions",
     "subsequentEvidence": "Subsequent evidence",
     "noSubsequentEvidence": "No evidence has been added to this version since close.",
-    "laterKind": { "original": "Additional original", "trace_link": "Trace-only link" },
+    "laterKind": { "original": "Additional original", "trace_link": "Trace-only link", "vat_classification": "VAT classification evidence" },
     "openImport": "Open bank import",
     "openEntry": "Open bank entry",
     "accountingYear": "Accounting year {year}",
