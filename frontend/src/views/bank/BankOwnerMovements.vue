@@ -16,6 +16,7 @@ import {
   type BankOwnerMovementList,
 } from '../../api/bank'
 import { secureUuid } from '../../utils/uuid'
+import IncomeTaxAmount from '../../components/reports/IncomeTaxAmount.vue'
 import BankPrivateFunding from './BankPrivateFunding.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
@@ -34,12 +35,20 @@ const router = inject(routerKey, undefined)
 const yearInput = ref('')
 const year = ref<number | null>(null)
 const includeVoided = ref(false)
+const linkedFundingYear = ref(props.fundingYear)
+watch([() => props.fundingYear, () => router?.currentRoute.value.query.funding_source], ([linked]) => {
+  linkedFundingYear.value = linked
+})
 const fundingYear = computed(() => {
-  const selected = year.value ?? props.fundingYear ?? props.ledgerYear
+  const selected = linkedFundingYear.value ?? year.value ?? props.ledgerYear
   return selected != null && selected >= 2000 && selected <= 2100
     ? selected : new Date().getFullYear()
 })
 const list = ref<BankOwnerMovementList | null>(null)
+const showsAnnualBookContributions = computed(() => {
+  const selected = list.value?.year
+  return selected != null && selected >= 2000 && selected <= 2100
+})
 const listLoading = ref(false)
 const listFailed = ref(false)
 const localFundingRefresh = ref(0)
@@ -102,6 +111,7 @@ function applyYear() {
   if (next !== null && (!Number.isInteger(next) || next < 1 || next > 9999)) return
   if (next !== year.value) list.value = null
   year.value = next
+  linkedFundingYear.value = undefined
   void loadList()
 }
 
@@ -480,16 +490,20 @@ watch(conflict, currentConflict => {
       <p id="bank-owner-summary-period">
         {{ list.year === null ? t('bankDecision.allYears') : t('bankDecision.yearLabel', { year: list.year }) }}
       </p>
-      <dl class="bank-decision-facts bank-owner-totals" aria-labelledby="bank-owner-summary-period">
+      <dl class="bank-decision-facts bank-owner-totals" aria-labelledby="bank-owner-summary-period"
+        :aria-describedby="showsAnnualBookContributions ? 'bank-owner-contribution-scope' : undefined">
         <div>
-          <dt>{{ t('bankDecision.contributions') }}</dt>
-          <dd>{{ list.contributions }} EUR</dd>
+          <dt>{{ t(showsAnnualBookContributions ? 'bankDecision.annualBookContributions' : 'bankDecision.movementContributions') }}</dt>
+          <dd><IncomeTaxAmount :amount="list.contributions" /> {{ list.contribution_currency ?? 'EUR' }}</dd>
         </div>
         <div>
           <dt>{{ t('bankDecision.drawings') }}</dt>
           <dd>{{ list.drawings }} EUR</dd>
         </div>
       </dl>
+      <p v-if="showsAnnualBookContributions" id="bank-owner-contribution-scope">
+        {{ t('bankDecision.annualBookContributionScope') }}
+      </p>
       <n-empty v-if="!list.items.length" :description="t('bankDecision.noMovements')" />
       <div v-else class="bank-decision-overflow" tabindex="0" role="region" aria-labelledby="bank-owner-heading">
         <n-table>
@@ -531,7 +545,7 @@ watch(conflict, currentConflict => {
       </div>
     </template>
     <BankPrivateFunding :year="fundingYear" :refresh-version="refreshVersion + localFundingRefresh"
-      :deep-link="!!props.fundingYear" />
+      :deep-link="!!linkedFundingYear" @saved="loadList" />
 
   </n-card>
 </template>
@@ -553,5 +567,9 @@ watch(conflict, currentConflict => {
   display: flex;
   flex-wrap: wrap;
   gap: 12px 32px;
+}
+.bank-owner-totals dt,
+#bank-owner-contribution-scope {
+  overflow-wrap: anywhere;
 }
 </style>

@@ -17,12 +17,15 @@ from jai.schemas.bank import BankSourceRead
 from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.iban import normalize_iban
 from jai.schemas.income_tax import (
+    BookAmount,
+    BookAmountStatus,
     BookBankAccountCoverage,
     BookEvidence,
     BookEvidenceKind,
     BookPosition,
     BookRowId,
 )
+from jai.schemas.private_funding import PrivateFundingPreview
 from jai.services.bank import read_sources
 from jai.services.bank_owner_history import movement_list
 from jai.services.bank_posting_chain import DaySpan, Period, balance_at, booking_spans
@@ -556,3 +559,46 @@ async def read_owner_movements(
         ("owner_contributions", "period"): groups["CONTRIBUTION"],
         ("owner_drawings", "period"): groups["DRAWING"],
     }, movements.items
+
+def project_owner_contributions(base: BookAmount, funding: PrivateFundingPreview) -> BookAmount:
+    """Add verified noncash funding after recognizing the original supplement."""
+    if not funding.items:
+        return base
+    pending = funding.purchases.unresolved_sources or funding.mileage.unresolved_sources
+    net = funding.purchases.net + funding.mileage.net
+    applicable = bool(pending or net or any(item.covered_amount for item in funding.items))
+    native = (
+        money(base.native_amount + net)
+        if base.native_amount is not None and not pending else base.native_amount
+    )
+    status: BookAmountStatus
+    if pending or base.amount is None or (applicable and base.status == "not_applicable"):
+        amount, status = None, "unknown"
+    elif net:
+        amount = money(base.amount + net)
+        status = "calculated" if amount else "confirmed_zero"
+    else:
+        amount, status = base.amount, base.status
+    proofs = [
+        evidence(
+            "private_mileage_funding" if item.source.trip_id is not None
+            else "private_purchase_funding",
+            item.source.trip_id or item.source.expense_id,
+            item.source.reference,
+            item.source.date,
+            item.net_amount if all(pair.state == "resolved" for pair in item.overlaps) else None,
+        )
+        for item in funding.items
+    ]
+    return base.model_copy(update={
+        "native_amount": native,
+        "amount": amount,
+        "status": status,
+        "supplement_status": (
+            "needs_review" if applicable and base.status == "not_applicable"
+            else base.supplement_status
+        ),
+        "explanation_key": f"incomeTax.balance.status.{status}",
+        "evidence": [*base.evidence, *proofs],
+        "can_mark_not_applicable": base.can_mark_not_applicable and not applicable,
+    })

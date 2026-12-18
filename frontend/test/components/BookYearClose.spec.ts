@@ -119,7 +119,69 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('returns from a funding overlap’s closed year to the original target and preflight scope', async () => {
+  respond(`${api}/versions`, history)
+  const query = new URLSearchParams({
+    return_funding_year: '2027', return_funding_scope: '2025', view: 'deferred', page: '2',
+    return_funding_source: manualMovementId, return_close_year: '2027', return_close_group: 'blocker',
+  })
+  const { view, router } = await open(`${versions}?${query}`)
+  const link = view.findAll<HTMLAnchorElement>('nav a').find(node => node.text() === en.privateFunding.return)!
+  link.element.focus()
+  expect(document.activeElement).toBe(link.element)
+  await link.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.name).toBe('bank-ledger')
+  expect(router.currentRoute.value.query).toEqual({
+    funding_year: '2027', year: '2025', view: 'deferred', page: '2',
+    funding_source: manualMovementId, return_close_year: '2027', return_close_group: 'blocker',
+  })
+})
+
 describe('annual book pre-close checks', () => {
+  it('shows reopened funding figures and links a close blocker to its exact purchase', async () => {
+    const source = 'd91950db-a379-4fc6-8a15-22b02a3f3818'
+    const applicable = {
+      base_currency: 'EUR', bank_contributions: '0.00', manual_contributions: '121.00',
+      purchases: { gross: '121.00', covered: '0.00', net: '121.00', unresolved_sources: 1 },
+      mileage: { gross: '25.00', covered: '0.00', net: '25.00', unresolved_sources: 0 },
+    }
+    respond(worksheetApi, {
+      ...worksheet,
+      balance_sheet: {
+        ...worksheet.balance_sheet, legacy_funding_close: 1, legacy_owner_contributions: '121.00',
+        private_funding: { ...applicable, year: 2026, basis: 'a'.repeat(64), closed: false, items: [] },
+      },
+    } satisfies S['AnnualIncomeTaxWorksheet'])
+    const { view, router, i18n } = await open(`${report}?year=2026`)
+    const totals = view.get('[aria-labelledby="book-funding-heading"]')
+    expect(totals.text()).toContain(en.privateFunding.legacyReopened)
+    expect(totals.text()).toContain('25.00')
+    expect(totals.text()).toContain('—')
+    expect(totals.get(`a[href="${versions}/1"]`).text()).toBe('Book version 1')
+    expect(totals.get('a[href="/bank-ledger?funding_year=2026"]').classes()).toContain('n-button')
+    respond(`${api}/preview`, {
+      ...blockedPreview, issues: [{
+        code: 'private_funding_overlap', severity: 'blocker', year: 2026, amount: '121.00',
+        source: { kind: 'private_funding', id: source, reference: 'SYNTHETIC PURCHASE' },
+        resolution: { kind: 'private_funding', year: 2026, resource_id: source },
+      }],
+    } satisfies S['BookYearPreview'])
+    await view.get(`a[href="${preview}"]`).trigger('click')
+    await flushPromises()
+    const issue = view.get('[data-close-issue="private_funding_overlap"]')
+    expect(issue.text()).toContain(en.bookYear.issue.private_funding_overlap)
+    const link = issue.get<HTMLAnchorElement>('a.n-button')
+    link.element.focus()
+    expect(document.activeElement).toBe(link.element)
+    expect(router.resolve(link.attributes('href')!).query).toEqual({
+      funding_year: '2026', funding_source: source, return_close_year: '2026', return_close_group: 'blocker',
+    })
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(issue.text()).toContain(zh.bookYear.issue.private_funding_overlap)
+  })
+
   it('keeps the worksheet year, shows a classified unlinked payout as a notice and uses Amsterdam in both locales', async () => {
     respond(worksheetApi, worksheet)
     const { view, router, i18n } = await open(`${report}?year=2026`)
@@ -719,6 +781,30 @@ describe('formal book close and reasoned reopen', () => {
 })
 
 describe('saved annual book comparison', () => {
+  it.each([false, true])('displays frozen funding source comparison when changed=%s', async (changed) => {
+    const totals = {
+      base_currency: 'EUR', bank_contributions: '0.00', manual_contributions: '0.00',
+      purchases: { gross: '121.00', covered: '0.00', net: '121.00', unresolved_sources: 0 },
+      mileage: { gross: '25.00', covered: '0.00', net: '25.00', unresolved_sources: 0 },
+    }
+    respond(`${api}/versions/2/compare/1`, {
+      book_year: readyPreview.book_year, previous: savedVersion.metadata, current: newerVersion.metadata,
+      filing_rows_comparable: true, source_changes: [], changes: [],
+      previous_owner_funding: totals, current_owner_funding: totals, funding_sources_changed: changed,
+    } satisfies S['BookCloseVersionComparison'])
+    const { view, i18n } = await open(`${versions}/2/compare/1`)
+    const funding = view.get('[aria-labelledby="book-comparison-funding"]')
+    const figures = funding.findAll('[aria-label]').map(panel => panel.text())
+    expect(figures).toHaveLength(2)
+    expect(figures[0]).toContain('121.00')
+    expect(figures[0]).toBe(figures[1])
+    expect(funding.text().includes(en.privateFunding.sourcesChanged)).toBe(changed)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(funding.get('h2').text()).toBe(zh.privateFunding.summaryTitle)
+    expect(funding.text().includes(zh.privateFunding.sourcesChanged)).toBe(changed)
+  })
+
   it('uses signed server amount strings and unknowns in both display languages', async () => {
     respond(`${api}/versions`, history)
     const { view, i18n } = await open(versions)

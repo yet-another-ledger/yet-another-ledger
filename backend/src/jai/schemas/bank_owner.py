@@ -99,7 +99,10 @@ class BankOwnerMovementDetail(BaseModel):
 class BankOwnerMovementList(BaseModel):
     year: int | None
     items: list[BankOwnerMovementRead]
-    contributions: Decimal
+    contributions: Decimal | None = Field(
+        description="Annual book contributions, or posted movements when no book year is selected.",
+    )
+    contribution_currency: str = "EUR"
     drawings: Decimal
 
 

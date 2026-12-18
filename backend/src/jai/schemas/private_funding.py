@@ -87,7 +87,33 @@ _EXAMPLE_ID = "00000000-0000-4000-8000-000000000001"
 _EXAMPLE_TARGET = "00000000-0000-4000-8000-000000000002"
 
 
-class PrivateFundingPreview(BaseModel):
+class BookOwnerFundingTotals(BaseModel):
+    base_currency: str
+    bank_contributions: Decimal
+    manual_contributions: Decimal
+    purchases: FundingSubtotal
+    mileage: FundingSubtotal
+
+
+class LaterFundingConflict(BaseModel):
+    expense_id: UUID
+    bank_entry_id: UUID | None
+    booking_on: date | None
+    expense_reference: str | None
+    code: FundingOverlapCode
+    source_year: int | None = None
+    target: FundingTarget | None = None
+
+
+class FrozenFundingOverlap(BaseModel):
+    expense_id: UUID
+    expense_reference: str | None
+    source_year: int
+    target: FundingTarget
+    code: FundingOverlapCode
+
+
+class PrivateFundingPreview(BookOwnerFundingTotals):
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "year": 2026, "closed": False, "base_currency": "EUR", "basis": "a" * 64,
         "bank_contributions": "0.00", "manual_contributions": "0.00",
@@ -96,13 +122,17 @@ class PrivateFundingPreview(BaseModel):
 
     year: int
     closed: bool
-    base_currency: str
     basis: FundingVersion
-    bank_contributions: Decimal
-    manual_contributions: Decimal
-    purchases: FundingSubtotal
-    mileage: FundingSubtotal
+    legacy_snapshot: bool = False
     items: list[FundingItem]
+    later_conflicts: list[LaterFundingConflict] = Field(
+        default_factory=list,
+        description="Live notices on a closed funding review. Excluded from the frozen basis.",
+    )
+    frozen_overlaps: list[FrozenFundingOverlap] = Field(
+        default_factory=list,
+        description="Unresolved overlaps between this year's contributions and active closes.",
+    )
 
 
 class _FundingCommand(BaseModel):

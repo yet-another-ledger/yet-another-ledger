@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from jai.schemas.private_funding import PrivateFundingPreview
+
 type IncomeTaxAvailability = Literal[
     "supported", "missing_country", "unsupported_country", "unavailable_year"
 ]
@@ -204,7 +206,8 @@ type BookEvidenceKind = Literal[
     "bank_account", "bank_account_not_yet_open", "bank_account_closed", "bank_coverage",
     "fixed_asset",
     "invoice_issuance", "invoice_credit", "payment", "application", "refund", "owner_movement",
-    "history_unavailable", "book_supplement", "prior_close", "provisional_carry"
+    "history_unavailable", "book_supplement", "prior_close", "provisional_carry",
+    "private_purchase_funding", "private_mileage_funding",
 ]
 
 
@@ -369,6 +372,9 @@ class BookBalanceSheet(BaseModel):
     opening_totals: BookBalanceTotals
     closing_totals: BookBalanceTotals
     equity_check: BookEquityCheck
+    private_funding: PrivateFundingPreview | None = None
+    legacy_funding_close: int | None = None
+    legacy_owner_contributions: Decimal | None = None
 
 
 class AnnualIncomeTaxWorksheet(IncomeTaxWorksheet):

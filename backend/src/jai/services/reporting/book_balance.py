@@ -61,6 +61,7 @@ from jai.schemas.income_tax import (
     BookYearIdentity,
     IncomeTaxWorksheet,
 )
+from jai.schemas.private_funding import PrivateFundingPreview
 from jai.services import book_guard
 from jai.services.reporting import income_tax
 from jai.services.reporting.book_balance_sources import (
@@ -73,6 +74,7 @@ from jai.services.reporting.book_balance_sources import (
     NativeAmount,
     evidence,
     money,
+    project_owner_contributions,
     read_bank,
     read_equipment,
     read_owner_movements,
@@ -316,6 +318,10 @@ class _BookFacts:
     year_exists: bool
     stored_currency: str | None
     has_monetary_basis: bool
+    private_funding: PrivateFundingPreview | None = None
+    private_funding_basis: str | None = None
+    legacy_funding_close: int | None = None
+    legacy_owner_contributions: Decimal | None = None
 
     def effective_decision(self, cell: BookCell) -> _VersionedDecision | None:
         row, position = cell
@@ -339,6 +345,7 @@ async def _load(
     *,
     recognition_through: date | None = None,
     bank_source_override: BankSourceRead | None = None,
+    include_private_funding: bool = True,
 ) -> _BookFacts:
     worksheet, contributions = await income_tax.project_accounting_on_snapshot(
         session, identity.company_id, identity.year, recognition_through=recognition_through,
@@ -426,7 +433,7 @@ async def _load(
             revision_aliases.setdefault(invoice_id, []).append(revision_id)
     native.update(customers)
     native.update(owner)
-    return _BookFacts(
+    facts = _BookFacts(
         identity=identity,
         currency=currency,
         version=await _latest_version(session, identity),
@@ -459,6 +466,35 @@ async def _load(
         ),
     )
 
+    if include_private_funding:
+        # The funding evidence reader resolves supplement coverage against this
+        # same worksheet with the derived amounts explicitly disabled.
+        from jai.services.reporting import private_funding
+        from jai.services.reporting.book_close_snapshot import read_frozen_worksheet_on_snapshot
+
+        projection = await private_funding.project_on_snapshot(
+            session, identity.company_id, identity.year,
+            recognition_through=recognition_through,
+            book_currency=currency,
+            owner_movements=owner_movements,
+        )
+        facts.private_funding = projection.preview
+        facts.private_funding_basis = private_funding.book_funding_basis(projection.preview)
+        # Read the first pre-M22 close only while the live books are open and
+        # still being reviewed against that original accounting policy.
+        if (
+            year_record and year_record.close_version_counter
+            and not year_record.active_close_version
+        ):
+            version = year_record.close_version_counter
+            _, frozen = await read_frozen_worksheet_on_snapshot(session, identity, version)
+            if frozen.balance_sheet.private_funding is None:
+                facts.legacy_funding_close = version
+                facts.legacy_owner_contributions = (
+                    frozen.balance_sheet.equity_check.owner_contributions
+                )
+    return facts
+
 
 def _has_numeric_evidence(native: NativeAmount) -> bool:
     return any(item.amount is not None for item in native.evidence)
@@ -479,6 +515,7 @@ def _scalar_amount_conflict(
     cell: BookCell,
     native: NativeAmount,
     decision: BookAmountSupplement,
+    funding: PrivateFundingPreview | None = None,
 ) -> bool:
     row, position = cell
     if row == "bank" and decision.amount and provenance.has_excluded_bank_reference(
@@ -486,6 +523,10 @@ def _scalar_amount_conflict(
     ):
         return True
     if decision.mode == "documented_balance":
+        if row == "owner_contributions" and funding is not None and any(
+            item.source.amount is not None for item in funding.items
+        ):
+            return True
         return not native.incomplete and (
             native.amount not in (None, ZERO) or _has_numeric_evidence(native)
         )
@@ -828,6 +869,8 @@ def _amount(
     duplicate_references: set[BookCell],
     bank_supplement: _BankSupplement | None,
     overdraft: _BankOverdraft | None,
+    *,
+    include_private_funding: bool = True,
 ) -> BookAmount:
     cell = row_id, position
     native = facts.native.get(cell, NativeAmount())
@@ -908,7 +951,10 @@ def _amount(
                 for item in bank_discrepancies
             ):
                 amount = (native_amount or ZERO) + (supplemental_amount or ZERO)
-        elif _scalar_amount_conflict(facts.provenance, cell, native, decision) or (
+        elif _scalar_amount_conflict(
+            facts.provenance, cell, native, decision,
+            facts.private_funding if include_private_funding else None,
+        ) or (
             row_id == "bank" and native.bank_accounts
         ) or (has_overdraft and decision.mode == "documented_balance"):
             amount, supplement_status = None, "needs_review"
@@ -966,7 +1012,7 @@ def _amount(
         )
 
     status = "not_applicable" if not_applicable else _status(amount)
-    return BookAmount(
+    result = BookAmount(
         native_amount=money(native_amount) if native_amount is not None else None,
         supplemental_amount=supplemental_amount,
         amount=money(amount) if amount is not None else None,
@@ -981,6 +1027,12 @@ def _amount(
         can_edit=True,
         can_mark_not_applicable=can_mark_not_applicable,
     )
+    if (
+        include_private_funding and row_id == "owner_contributions"
+        and facts.private_funding is not None
+    ):
+        return project_owner_contributions(result, facts.private_funding)
+    return result
 
 
 def _complete_sum(values: list[Decimal | None]) -> Decimal | None:
@@ -1134,6 +1186,7 @@ def _project(facts: _BookFacts) -> BookBalanceSheet:
             ],
             equity.model_dump(mode="json"),
             facts.worksheet.basis_version,
+            facts.private_funding_basis,
         ]
     )
     return BookBalanceSheet(
@@ -1148,6 +1201,9 @@ def _project(facts: _BookFacts) -> BookBalanceSheet:
         opening_totals=opening,
         closing_totals=closing,
         equity_check=equity,
+        private_funding=facts.private_funding,
+        legacy_funding_close=facts.legacy_funding_close,
+        legacy_owner_contributions=facts.legacy_owner_contributions,
     )
 
 
@@ -1158,9 +1214,21 @@ async def read_annual_worksheet(
     *,
     prior_close_reader: PriorCloseReader = no_prior_close,
 ) -> AnnualIncomeTaxWorksheet:
+    from jai.services.reporting.book_close_snapshot import read_active_closes
+
     identity = identify_book_year(company_id, year)
     for attempt in range(3):
         await _begin(session, company_id, write=True)
+        close = (await read_active_closes(session, [year])).get(year)
+        if close is not None:
+            # Filing presentation retains the current edition. The book facts
+            # displayed beside it come from the active immutable close.
+            worksheet, _ = await income_tax.project_accounting_on_snapshot(
+                session, company_id, year,
+            )
+            return AnnualIncomeTaxWorksheet(
+                **worksheet.model_dump(), balance_sheet=close.snapshot.worksheet.balance_sheet,
+            )
         facts = await _load(session, identity, prior_close_reader)
         if facts.year_exists and (
             facts.stored_currency is not None or not facts.has_monetary_basis
@@ -1188,9 +1256,12 @@ def _annual_worksheet(facts: _BookFacts) -> AnnualIncomeTaxWorksheet:
 
 async def project_annual_worksheet_on_snapshot(
     session: AsyncSession, identity: BookYearIdentity, prior_close_reader: PriorCloseReader,
+    *, include_private_funding: bool = True,
 ) -> AnnualIncomeTaxWorksheet:
     """Read the live annual worksheet without establishing a book-year record."""
-    return _annual_worksheet(await _load(session, identity, prior_close_reader))
+    return _annual_worksheet(await _load(
+        session, identity, prior_close_reader, include_private_funding=include_private_funding,
+    ))
 
 
 @dataclass(slots=True)
@@ -1278,7 +1349,7 @@ def _invalid_edit(
             if any(accounts[source_id] == "verified" for source_id in sources):
                 return "native_evidence_conflict"
             return None
-        if _scalar_amount_conflict(facts.provenance, cell, native, decision):
+        if _scalar_amount_conflict(facts.provenance, cell, native, decision, facts.private_funding):
             return "native_evidence_conflict"
         if row == "bank" and native.bank_accounts:
             return "bank_allocation_required" if native.incomplete else "native_evidence_conflict"
@@ -1475,6 +1546,47 @@ async def _record(
     return True
 
 
+async def _reproject_funding_after_supplement(
+    session: AsyncSession, facts: _BookFacts,
+) -> BookBalanceSheet:
+    """Evaluate overlap against the proposed supplement in the guarded transaction."""
+    from jai.services.reporting import private_funding
+    from jai.services.reporting.private_funding_sources import read_m21_owner_cell
+
+    identity = facts.identity
+    cell: BookCell = "owner_contributions", "period"
+    book = await session.get(BookYear, (identity.company_id, identity.id))
+    proposed_book = BookYear(
+        company_id=identity.company_id, id=identity.id, year=identity.year,
+        currency=facts.currency, close_version_counter=book.close_version_counter if book else 0,
+    )
+    effective = facts.decisions.get(cell)
+    proposed_decision = (
+        DecisionRecord(version=effective.revision.version, **_decision_columns(effective.value))
+        if effective is not None else None
+    )
+
+    async def read_owner_cell(
+        snapshot: AsyncSession, company_id: UUID, year: int,
+    ) -> tuple[str, BookAmount]:
+        if year == identity.year:
+            base = _amount(
+                facts, *cell, _duplicate_references(facts), None, None,
+                include_private_funding=False,
+            )
+            return facts.currency, base
+        return await read_m21_owner_cell(snapshot, company_id, year)
+
+    projection = await private_funding.project_on_snapshot(
+        session, identity.company_id, identity.year, read_owner_cell=read_owner_cell,
+        book_currency=facts.currency, owner_movements=facts.owner_movements,
+        supplement_override=(proposed_book, proposed_decision),
+    )
+    facts.private_funding = projection.preview
+    facts.private_funding_basis = private_funding.book_funding_basis(projection.preview)
+    return _project(facts)
+
+
 async def review_supplements(
     session: AsyncSession,
     company_id: UUID,
@@ -1491,6 +1603,13 @@ async def review_supplements(
     facts = await _load(session, identity, prior_close_reader)
     current = _project(facts)
     changes, proposed = _validate(facts, command, current)
+    writes_owner_supplement = any(change.row_id == "owner_contributions" for change in changes)
+    if writes_owner_supplement:
+        from jai.services.reporting.private_funding import guard_frozen_coverage
+
+        await guard_frozen_coverage(session, ("SUPPLEMENT", identity.id))
+    if (facts.private_funding and facts.private_funding.items) or writes_owner_supplement:
+        proposed = await _reproject_funding_after_supplement(session, facts)
     adds_monetary_history = any(
         isinstance(change.decision, BookAmountSupplement)
         and not isinstance(change.previous_decision, BookAmountSupplement)

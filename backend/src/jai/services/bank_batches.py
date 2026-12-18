@@ -690,7 +690,7 @@ async def commit(
         if item.added_link is not None:
             await bank_links.record_confirmation(session, entry, actor_id, command, item.added_link)
         elif item.removed_link is not None:
-            bank_links.record_removal(session, entry, actor_id, command, item.removed_link)
+            await bank_links.record_removal(session, entry, actor_id, command, item.removed_link)
     await session.flush()
 
     decisions = projection.match_scope.decisions

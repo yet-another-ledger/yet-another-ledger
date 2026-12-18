@@ -7031,8 +7031,16 @@ export interface components {
             year: number | null;
             /** Items */
             items: components["schemas"]["BankOwnerMovementRead"][];
-            /** Contributions */
-            contributions: string;
+            /**
+             * Contributions
+             * @description Annual book contributions, or posted movements when no book year is selected.
+             */
+            contributions: string | null;
+            /**
+             * Contribution Currency
+             * @default EUR
+             */
+            contribution_currency?: string;
             /** Drawings */
             drawings: string;
         };
@@ -8956,6 +8964,11 @@ export interface components {
             opening_totals: components["schemas"]["BookBalanceTotals"];
             closing_totals: components["schemas"]["BookBalanceTotals"];
             equity_check: components["schemas"]["BookEquityCheck"];
+            private_funding?: components["schemas"]["PrivateFundingPreview"] | null;
+            /** Legacy Funding Close */
+            legacy_funding_close?: number | null;
+            /** Legacy Owner Contributions */
+            legacy_owner_contributions?: string | null;
         };
         /** BookBalanceTotals */
         BookBalanceTotals: {
@@ -9352,7 +9365,7 @@ export interface components {
             period_end?: string | null;
         };
         /** @enum {string} */
-        BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending";
+        BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending" | "private_funding_basis_missing" | "private_funding_overlap";
         /** BookCloseOwnerMovementChange */
         BookCloseOwnerMovementChange: {
             /**
@@ -9403,7 +9416,7 @@ export interface components {
             bank_source_id?: string | null;
         };
         /** @enum {string} */
-        BookCloseResolutionKind: "book_year" | "worksheet" | "book_amount" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing";
+        BookCloseResolutionKind: "book_year" | "worksheet" | "book_amount" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding";
         /** BookCloseRowEvidence */
         BookCloseRowEvidence: {
             row_id: components["schemas"]["BookRowId"];
@@ -9427,7 +9440,7 @@ export interface components {
             bank_import_id?: string | null;
         };
         /** @enum {string} */
-        BookCloseSourceKind: "book_year" | "book_row" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing";
+        BookCloseSourceKind: "book_year" | "book_row" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding";
         /** BookCloseSubsequentEvidence */
         BookCloseSubsequentEvidence: {
             /**
@@ -9524,6 +9537,13 @@ export interface components {
             account_changes?: components["schemas"]["BookCloseBankAccountChange"][];
             /** Owner Movement Changes */
             owner_movement_changes?: components["schemas"]["BookCloseOwnerMovementChange"][];
+            previous_owner_funding?: components["schemas"]["BookOwnerFundingTotals"] | null;
+            current_owner_funding?: components["schemas"]["BookOwnerFundingTotals"] | null;
+            /**
+             * Funding Sources Changed
+             * @default false
+             */
+            funding_sources_changed?: boolean;
         };
         /** BookCloseVersionDetail */
         BookCloseVersionDetail: {
@@ -9708,7 +9728,7 @@ export interface components {
             bank_source_id?: string | null;
         };
         /** @enum {string} */
-        BookEvidenceKind: "bank_account" | "bank_account_not_yet_open" | "bank_account_closed" | "bank_coverage" | "fixed_asset" | "invoice_issuance" | "invoice_credit" | "payment" | "application" | "refund" | "owner_movement" | "history_unavailable" | "book_supplement" | "prior_close" | "provisional_carry";
+        BookEvidenceKind: "bank_account" | "bank_account_not_yet_open" | "bank_account_closed" | "bank_coverage" | "fixed_asset" | "invoice_issuance" | "invoice_credit" | "payment" | "application" | "refund" | "owner_movement" | "history_unavailable" | "book_supplement" | "prior_close" | "provisional_carry" | "private_purchase_funding" | "private_mileage_funding";
         /** BookNotApplicableSupplement */
         BookNotApplicableSupplement: {
             /**
@@ -9735,6 +9755,17 @@ export interface components {
             close_version: number | null;
             /** Provisional */
             provisional: boolean;
+        };
+        /** BookOwnerFundingTotals */
+        BookOwnerFundingTotals: {
+            /** Base Currency */
+            base_currency: string;
+            /** Bank Contributions */
+            bank_contributions: string;
+            /** Manual Contributions */
+            manual_contributions: string;
+            purchases: components["schemas"]["FundingSubtotal"];
+            mileage: components["schemas"]["FundingSubtotal"];
         };
         /** @enum {string} */
         BookPosition: "opening" | "closing" | "period";
@@ -13828,6 +13859,20 @@ export interface components {
              */
             email: string;
         };
+        /** FrozenFundingOverlap */
+        FrozenFundingOverlap: {
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /** Expense Reference */
+            expense_reference: string | null;
+            /** Source Year */
+            source_year: number;
+            target: components["schemas"]["FundingTarget"];
+            code: components["schemas"]["FundingOverlapCode"];
+        };
         /** @enum {string} */
         FundingAction: "already_recorded" | "separate_events";
         /**
@@ -15763,6 +15808,24 @@ export interface components {
              */
             lines: components["schemas"]["InvoiceLineInput"][];
         };
+        /** LaterFundingConflict */
+        LaterFundingConflict: {
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /** Bank Entry Id */
+            bank_entry_id: string | null;
+            /** Booking On */
+            booking_on: string | null;
+            /** Expense Reference */
+            expense_reference: string | null;
+            code: components["schemas"]["FundingOverlapCode"];
+            /** Source Year */
+            source_year?: number | null;
+            target?: components["schemas"]["FundingTarget"] | null;
+        };
         /**
          * LegacyDetailErrorResponse
          * @description Existing Quote routes return plain string details for legacy errors.
@@ -16652,21 +16715,36 @@ export interface components {
          *     }
          */
         PrivateFundingPreview: {
-            /** Year */
-            year: number;
-            /** Closed */
-            closed: boolean;
             /** Base Currency */
             base_currency: string;
-            basis: components["schemas"]["FundingVersion"];
             /** Bank Contributions */
             bank_contributions: string;
             /** Manual Contributions */
             manual_contributions: string;
             purchases: components["schemas"]["FundingSubtotal"];
             mileage: components["schemas"]["FundingSubtotal"];
+            /** Year */
+            year: number;
+            /** Closed */
+            closed: boolean;
+            basis: components["schemas"]["FundingVersion"];
+            /**
+             * Legacy Snapshot
+             * @default false
+             */
+            legacy_snapshot?: boolean;
             /** Items */
             items: components["schemas"]["FundingItem"][];
+            /**
+             * Later Conflicts
+             * @description Live notices on a closed funding review. Excluded from the frozen basis.
+             */
+            later_conflicts?: components["schemas"]["LaterFundingConflict"][];
+            /**
+             * Frozen Overlaps
+             * @description Unresolved overlaps between this year's contributions and active closes.
+             */
+            frozen_overlaps?: components["schemas"]["FrozenFundingOverlap"][];
         };
         /**
          * ProductCategoryListResponse

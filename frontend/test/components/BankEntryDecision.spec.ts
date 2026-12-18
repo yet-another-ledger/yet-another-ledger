@@ -293,7 +293,7 @@ describe('bank ledger owner decisions', () => {
     initialLedger([])
     const view = await setup()
     await flushPromises()
-    expect(ownerPanel(view).text()).toContain('No owner movements for this period.')
+    expect(ownerPanel(view).text()).toContain('No bank or manual owner movements for this period.')
     expect(ownerPanel(view).text()).toContain('0.00 EUR')
     await view.get('#bank-owner-year').setValue('2026')
     respond(`${ownerPath}?year=2026`, 'GET', ownerList({ year: 2026 }))
@@ -358,7 +358,7 @@ describe('bank ledger owner decisions', () => {
     await submit(view, 'Save owner movement')
     expect(ownerPanel(view).text()).not.toContain('Could not save the change')
     expect(ownerPanel(view).text()).toContain('Owner movement saved.')
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
     expect(ownerPanel(view).findAll('ol li')).toHaveLength(1)
     expect(view.find('#bank-owner-amount').exists()).toBe(false)
@@ -377,7 +377,7 @@ describe('bank ledger owner decisions', () => {
       amount: manual.amount, explanation: manual.explanation, evidence: manual.evidence,
     } satisfies Bank['BankOwnerMovementCreate']
     expect(requests(ownerPath, 'POST')).toEqual([body, body, { ...body, client_submission_id: independentSubmissionId }])
-    expect(ownerPanel(view).text()).toContain('Owner contributions240.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions240.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(2)
   })
 
@@ -443,7 +443,7 @@ describe('bank ledger owner decisions', () => {
       explanation: manual.explanation, evidence: manual.evidence,
       expected_version: 1, reason: revised.reason,
     } satisfies Bank['BankOwnerMovementRevise']])
-    expect(ownerPanel(view).text()).toContain('Owner contributions121.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions121.00 EUR')
     expect(ownerPanel(view).text()).toContain('Revised · Version 2')
   })
 
@@ -487,7 +487,7 @@ describe('bank ledger owner decisions', () => {
     await button(ownerPanel(view), 'Cancel').trigger('click')
 
     expect(view.find('#bank-owner-date.n-date-picker input').exists()).toBe(false)
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(requests(ownerPath, 'POST')).toHaveLength(1)
     expect(requests(classificationPath, 'GET')).toHaveLength(1)
   })
@@ -540,7 +540,7 @@ describe('bank ledger owner decisions', () => {
       body, { ...body, distinct_bank_versions: { [bankEntry.id]: 3 } }, reviewed, reviewed,
     ])
     expect(crypto.randomUUID).toHaveBeenCalledTimes(1)
-    expect(ownerPanel(view).text()).toContain('Owner contributions360.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions360.00 EUR')
     expect(ownerPanel(view).text()).toContain('Owner movement saved.')
     expect(ownerPanel(view).findAll('ol > li')).toHaveLength(1)
   })
@@ -662,7 +662,7 @@ describe('bank ledger owner decisions', () => {
     expect(bankPanel(view).findAll('ol > li')).toHaveLength(1)
     expect(view.get<HTMLTextAreaElement>('#bank-entry-reason').element.value).toBe(reason)
     expect(button(bankPanel(view), 'Confirm evidence link').element.disabled).toBe(true)
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).get('tbody tr').text()).toContain('Manual with bank evidence')
     expect(ownerPanel(view).text()).toContain('The saved details changed while you were editing.')
     expect(ownerPanel(view).text()).toContain('Linked to a bank entry.')
@@ -713,7 +713,7 @@ describe('bank ledger owner decisions', () => {
     respond(classificationPath, 'GET', review())
     await submit(view, 'Confirm void')
 
-    expect(ownerPanel(view).text()).toContain('Owner contributions0.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions0.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(0)
     expect(ownerPanel(view).findAll('ol > li').filter(item => item.text().startsWith('Voided'))).toHaveLength(1)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-reason').element.value).toBe(reason)
@@ -746,7 +746,7 @@ describe('bank ledger owner decisions', () => {
 
     fetchMock.mockRejectedValueOnce(new TypeError('Response lost after committing the classification'))
     await submit(view, 'Save classification')
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Annual book contributions120.00 EUR')
     const current = {
       ...unclassified, version: 1, classification: 'OWNER_CONTRIBUTION', action: 'CLASSIFY', reason,
     } satisfies Decision
@@ -758,7 +758,7 @@ describe('bank ledger owner decisions', () => {
     respond(annualPath, 'GET', { ...manualTotal, items: [manual, bankMovement], contributions: '240.00' })
     await submit(view, 'Save classification')
 
-    expect(ownerPanel(view).text()).toContain('Owner contributions240.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Annual book contributions240.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(2)
     expect(bankPanel(view).text()).toContain('Current classificationOwner contribution')
     expect(bankPanel(view).findAll('ol > li')).toHaveLength(1)
@@ -816,7 +816,7 @@ describe('bank ledger owner decisions', () => {
     expect(requests(linkPath, 'POST')).toEqual([{
       expected_version: 0, manual_movement_id: manual.id, expected_movement_version: 1, reason,
     } satisfies Bank['BankOwnerHistoryLink']])
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
     expect(panel.text()).toContain('count as one owner movement')
   })
@@ -916,7 +916,7 @@ describe('bank ledger owner decisions', () => {
     ])
     expect(panel.text()).toContain(original.reason)
     expect(panel.text()).toContain(reason)
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
   })
 
@@ -952,7 +952,7 @@ describe('bank ledger owner decisions', () => {
     respond(ownerPath, 'GET', ownerList({ items: [revised], contributions: revised.amount }))
     await submit(view, 'Save owner movement')
 
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('ol > li')).toHaveLength(2)
     expect(view.get<HTMLTextAreaElement>('#bank-owner-reason').element.value).toBe(reason)
     expect(requests(classificationPath, 'GET')).toHaveLength(1)
@@ -1001,7 +1001,7 @@ describe('bank ledger owner decisions', () => {
       expected_version: 0, expected_movement_version: 1, manual_movement_id: manual.id,
       reason: 'Matched the original records',
     } satisfies Bank['BankOwnerHistoryLink']])
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
     expect(ownerPanel(view).get('tbody tr').text()).toContain('Manual with bank evidence')
     expect(bankPanel(view).text()).toContain('count as one owner movement')
@@ -1036,7 +1036,7 @@ describe('bank ledger owner decisions', () => {
     expect(bankPanel(view).text()).toContain('supporting-statement.pdf')
     expect(bankPanel(view).text()).not.toContain('Linked manual owner movement')
     expect(button(view, 'Link manual evidence').element.disabled).toBe(false)
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
     expect(view.get('[data-source-id="' + account.id + '"]').text()).toContain('EUR 1000.00')
   })
@@ -1101,13 +1101,13 @@ describe('bank ledger owner decisions', () => {
     expect(bankPanel(view).text()).toContain('Matching bank date evidenceTransaction date')
     expect(bankPanel(view).text()).toContain('Opening balance version 1')
     expect(bankPanel(view).text()).toContain(reason)
-    expect(ownerPanel(view).text()).toContain('Owner contributions120.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Annual book contributions120.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(1)
 
     await view.get('#bank-owner-year').setValue('2026')
     respond(`${ownerPath}?year=2026`, 'GET', ownerList({ year: 2026 }))
     await submit(view, 'Apply year')
-    expect(ownerPanel(view).text()).toContain('Owner contributions0.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Annual book contributions0.00 EUR')
     expect(ownerPanel(view).findAll('tbody tr')).toHaveLength(0)
   })
 
@@ -1225,7 +1225,7 @@ describe('bank ledger owner decisions', () => {
       { expected_version: 1, classification: 'PRIVATE_REIMBURSEMENT', reason: accepted.reason },
     ])
     expect(bankPanel(view).text()).toContain('Current classificationPrivate advance reimbursement')
-    expect(ownerPanel(view).text()).toContain('No owner movements for this period.')
+    expect(ownerPanel(view).text()).toContain('No bank or manual owner movements for this period.')
   })
 
   it('does not retarget a pending unlink that was concurrently relinked to a different owner movement', async () => {
@@ -1359,7 +1359,7 @@ describe('bank ledger owner decisions', () => {
     respond(ownerPath, 'GET', ownerList({ items: [revised], contributions: '125.00' }))
     await submit(view, 'Save owner movement')
     expect(requests(ownerDetailPath, 'PATCH').map(body => body.expected_version)).toEqual([1, 2])
-    expect(ownerPanel(view).text()).toContain('Owner contributions125.00 EUR')
+    expect(ownerPanel(view).text()).toContain('Bank and manual contributions125.00 EUR')
 
     await button(view, 'Void owner movement').trigger('click')
     expect(button(view, 'Confirm void').element.disabled).toBe(true)
@@ -1376,7 +1376,7 @@ describe('bank ledger owner decisions', () => {
     expect(requests(`${ownerDetailPath}/void`, 'POST')).toEqual([
       { expected_version: 3, reason: voided.reason } satisfies Bank['BankDecisionVersionRequest'],
     ])
-    expect(ownerPanel(view).text()).toContain('No owner movements for this period.')
+    expect(ownerPanel(view).text()).toContain('No bank or manual owner movements for this period.')
     expect(ownerPanel(view).text()).toContain('Voided · Version 4')
     expect(ownerPanel(view).text()).toContain(voided.reason)
 
@@ -1386,7 +1386,7 @@ describe('bank ledger owner decisions', () => {
     const reloaded = await setup()
     await flushPromises()
     expect(ownerPanel(reloaded).findAll('tbody tr')).toHaveLength(0)
-    expect(ownerPanel(reloaded).text()).toContain('Owner contributions0.00 EUR')
+    expect(ownerPanel(reloaded).text()).toContain('Bank and manual contributions0.00 EUR')
     const checkbox = ownerPanel(reloaded).get('[role="checkbox"]')
     expect(checkbox.text()).toBe('Show voided owner movements')
     expect(checkbox.attributes('aria-checked')).toBe('false')
@@ -1397,7 +1397,7 @@ describe('bank ledger owner decisions', () => {
     await checkbox.trigger('click')
     await flushPromises()
     expect(ownerPanel(reloaded).get('tbody tr').text()).toContain('Voided')
-    expect(ownerPanel(reloaded).text()).toContain('Owner contributions0.00 EUR')
+    expect(ownerPanel(reloaded).text()).toContain('Annual book contributions0.00 EUR')
     expect(ownerPanel(reloaded).text()).toContain('Owner drawings0.00 EUR')
     respond(ownerDetailPath, 'GET', {
       current: voided, history: [created, newer, revised, voided],

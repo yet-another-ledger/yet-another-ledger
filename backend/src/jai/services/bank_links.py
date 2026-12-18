@@ -240,6 +240,10 @@ async def record_confirmation(
     session: AsyncSession, entry: BankPostedEntry, actor_id: UUID,
     body: BankBusinessLinkCommand, link: BankBusinessLinkRead,
 ) -> BankBusinessLinkRevisionRead:
+    if any(part.target.kind == "PURCHASE" for part in link.targets):
+        from jai.services.reporting.private_funding import guard_frozen_coverage
+
+        await guard_frozen_coverage(session, bank_entry=entry.id)
     event = _append_revision(session, entry, actor_id, body, "CONFIRM", link)
     await session.flush()
     session.add_all([BankBusinessLinkTarget(
@@ -251,10 +255,14 @@ async def record_confirmation(
     return event
 
 
-def record_removal(
+async def record_removal(
     session: AsyncSession, entry: BankPostedEntry, actor_id: UUID,
     body: BankBusinessLinkCommand, link: BankBusinessLinkRead,
 ) -> BankBusinessLinkRevisionRead:
+    if any(part.target.kind == "PURCHASE" for part in link.targets):
+        from jai.services.reporting.private_funding import guard_frozen_coverage
+
+        await guard_frozen_coverage(session, bank_entry=entry.id)
     return _append_revision(session, entry, actor_id, body, "REMOVE", link)
 
 
@@ -288,7 +296,7 @@ async def remove_links(
     entry, history = await _begin_write(session, company_id, entry_id, body.expected_version)
     if not history or history[-1].action != "CONFIRM":
         raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_NOT_CONFIRMED", body.expected_version)
-    event = record_removal(session, entry, actor_id, body, history[-1].link)
+    event = await record_removal(session, entry, actor_id, body, history[-1].link)
     await session.flush()
     await _append_closed_trace(session, entry, event)
     result = await _detail(session, company_id, entry, [*history, event])

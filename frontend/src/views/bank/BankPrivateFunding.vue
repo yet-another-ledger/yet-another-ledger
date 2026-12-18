@@ -9,12 +9,15 @@ import {
 } from '../../api/privateFunding'
 import { ApiError } from '../../api/http'
 import RouteButton from '../../components/RouteButton.vue'
+import BookOwnerFundingTotals from '../../components/reports/BookOwnerFundingTotals.vue'
+import { annualWorksheetLink } from '../../components/reports/bookYearNavigation'
 import IncomeTaxAmount from '../../components/reports/IncomeTaxAmount.vue'
 import { formatDate, formatDateTime } from '../../utils/date'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { readClosedBookYearConflict } from '../../api/bookYears'
 
 const props = defineProps<{ year: number; refreshVersion: number; deepLink?: boolean }>()
+const emit = defineEmits<{ saved: [] }>()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -46,8 +49,20 @@ const visible = computed(() => preview.value?.items.filter(item =>
   !exceptionsOnly.value || item.net_amount === null ||
   item.overlaps.some(pair => pair.state !== 'resolved') || item.source.expense_id === draft.value?.expenseId
 ) ?? [])
+const focusedSource = computed(() => typeof route?.query.funding_source === 'string'
+  ? route.query.funding_source : null)
+watch(focusedSource, () => { exceptionsOnly.value = true })
+watch([focusedSource, loading, preview], async ([id, busy], previous) => {
+  if (!id || busy || (!previous[1] && previous[0] === id)) return
+  await nextTick()
+  if (focusedSource.value === id) {
+    (document.querySelector<HTMLElement>(`[data-funding-conflict="${CSS.escape(id)}"]`) ??
+      document.getElementById(`funding-expense-${id}`) ?? heading.value)?.focus()
+  }
+}, { flush: 'post' })
 const unresolved = computed(() => (preview.value?.purchases.unresolved_sources ?? 0)
-  + (preview.value?.mileage.unresolved_sources ?? 0))
+  + (preview.value?.mileage.unresolved_sources ?? 0)
+  + new Set(preview.value?.frozen_overlaps?.map(overlap => overlap.target.id)).size)
 const enteredAmount = computed(() => draft.value?.amount.trim() ?? '')
 const validAmount = computed(() => /^(?:\d{1,15}(?:\.\d{0,3})?|\.\d{1,3})$/.test(enteredAmount.value)
   && /[1-9]/.test(enteredAmount.value))
@@ -139,6 +154,7 @@ async function save() {
       end(focused === document.body || !!form?.contains(focused))
       preview.value = result
       success.value = true
+      emit('saved')
     }
   } catch (error) {
     if (request !== requestId) return
@@ -186,23 +202,35 @@ function purchaseLink(item: FundingItem) {
 const returnQuery = computed(() => ({
   return_funding_year: String(props.year), view: route?.query.view, page: route?.query.page,
   return_funding_scope: route?.query.year,
+  return_funding_source: focusedSource.value ?? undefined,
   return_close_year: route?.query.return_close_year, return_close_group: route?.query.return_close_group,
 }))
 
-function sourceLink(pair: FundingOverlap) {
-  const target = pair.target
+function contributionWorksheetLink(year: number) {
+  return annualWorksheetLink(year, 'book-row-owner_contributions-period', returnQuery.value)
+}
+
+function sourceLink(target: FundingOverlap['target']) {
   if (target.kind === 'SUPPLEMENT' && target.year !== null) {
-    return {
-      name: 'report-income-tax', hash: '#book-row-owner_contributions-period',
-      query: { ...returnQuery.value, year: String(target.year) },
-    }
+    return contributionWorksheetLink(target.year)
   }
-  const query = { ...route?.query, funding_year: String(props.year) }
+  return bankFundingSourceLink(target.bank_entry_id, target.kind === 'MANUAL' ? target.id : undefined)
+}
+
+function fundingHistoryLink(year: number) {
+  return {
+    name: 'report-book-year-versions', params: { year },
+    query: returnQuery.value,
+  }
+}
+
+function bankFundingSourceLink(entry: string | null, movement?: string) {
   const destination = {
     name: 'bank-ledger',
-    query: target.kind === 'MANUAL'
-      ? { ...query, movement: target.id, entry: undefined, account: undefined }
-      : { ...query, entry: target.bank_entry_id, movement: undefined },
+    query: {
+      ...route?.query, funding_year: String(props.year), movement,
+      entry: movement ? undefined : entry, account: movement ? undefined : route?.query.account,
+    },
   }
   // Re-run route guards and destination focus for repeated activations without adding a history entry.
   const repeat = router.resolve(destination).fullPath === route.fullPath
@@ -251,7 +279,6 @@ onBeforeUnmount(() => {
         <n-button :disabled="loading || saving" @click="load">{{ t('privateFunding.refresh') }}</n-button>
         <n-button :disabled="!!draft || saving" @click="show = false">{{ t('privateFunding.hide') }}</n-button>
       </n-space>
-      <n-alert type="info">{{ t('privateFunding.previewOnly') }}</n-alert>
       <p v-if="loading" role="status">{{ t('privateFunding.loading') }}</p>
       <n-alert v-if="loadFailed" type="error" role="alert">
         {{ t('privateFunding.loadFailed') }}
@@ -260,100 +287,137 @@ onBeforeUnmount(() => {
       <n-alert v-if="success" type="success" role="status">{{ t('privateFunding.saved') }}</n-alert>
       <template v-if="preview">
         <n-alert v-if="preview.closed" type="warning">{{ t('privateFunding.closed') }}</n-alert>
-        <p>{{ t('privateFunding.bankManual', { currency: preview.base_currency }) }}</p>
-        <dl class="funding-facts">
-          <dt>{{ t('privateFunding.kind.BANK') }}</dt><dd><IncomeTaxAmount :amount="preview.bank_contributions" /></dd>
-          <dt>{{ t('privateFunding.kind.MANUAL') }}</dt><dd><IncomeTaxAmount :amount="preview.manual_contributions" /></dd>
-        </dl>
-        <div class="funding-totals">
-          <div v-for="group in (['purchases', 'mileage'] as const)" :key="group">
-            <h4>{{ t(`privateFunding.${group}`) }}</h4>
-            <dl class="funding-facts">
-              <dt>{{ t('privateFunding.gross') }}</dt><dd><IncomeTaxAmount :amount="preview[group].gross" /></dd>
-              <dt>{{ t('privateFunding.covered') }}</dt><dd><IncomeTaxAmount :amount="preview[group].covered" /></dd>
-              <dt>{{ t('privateFunding.net') }}</dt><dd><IncomeTaxAmount :amount="preview[group].net" /></dd>
-            </dl>
-          </div>
-        </div>
-        <p role="status">{{ t('privateFunding.unresolvedCount', { count: unresolved }) }}</p>
-        <n-checkbox v-if="preview.items.length" v-model:checked="exceptionsOnly">{{ t('privateFunding.exceptionsOnly') }}</n-checkbox>
-        <n-empty v-if="!visible.length" :description="t(preview.items.length ? 'privateFunding.noExceptions' : 'privateFunding.empty')" />
-        <n-card v-for="item in visible" :key="item.source.expense_id" size="small" class="funding-card">
-          <div class="funding-stack">
-            <h4 :id="`funding-expense-${item.source.expense_id}`" tabindex="-1">
-              {{ t(item.source.trip_id ? 'privateFunding.mileage' : 'privateFunding.purchases') }}
-              · {{ formatDate(item.source.date) }}
-            </h4>
-            <p v-if="item.source.reference">{{ item.source.reference }}</p>
-            <n-space wrap>
-              <RouteButton :to="purchaseLink(item)" wrap>{{ t(item.source.trip_id ? 'privateFunding.openMileage' : 'privateFunding.openExpense') }}</RouteButton>
-              <n-tag v-if="item.source.asset_id">{{ t('privateFunding.asset') }}</n-tag>
-              <n-tag v-if="item.source.recurring_expense_id">{{ t('privateFunding.recurring') }}</n-tag>
-            </n-space>
-            <dl class="funding-facts">
-              <dt>{{ t('privateFunding.original') }} · {{ item.source.currency }}</dt>
-              <dd><IncomeTaxAmount :amount="item.source.original_gross" /></dd>
-              <dt>{{ t('privateFunding.rate') }}</dt><dd><IncomeTaxAmount :amount="item.source.exchange_rate" /></dd>
-              <dt>{{ t('privateFunding.locked') }}<template v-if="item.source.base_currency"> · {{ item.source.base_currency }}</template></dt>
-              <dd><IncomeTaxAmount :amount="item.source.locked_base_gross" /></dd>
-              <dt>{{ t('privateFunding.covered') }}</dt><dd><IncomeTaxAmount :amount="item.covered_amount" /></dd>
-              <dt>{{ t('privateFunding.net') }}</dt><dd><IncomeTaxAmount :amount="item.net_amount" /></dd>
-            </dl>
-            <n-alert v-if="item.net_amount === null" type="warning">{{ t('privateFunding.currencyMissing') }}</n-alert>
-            <div v-for="pair in item.overlaps" :key="`${pair.target.kind}:${pair.target.id}`" class="funding-overlap funding-stack">
+        <n-alert v-if="preview.legacy_snapshot" type="info">{{ t('privateFunding.legacySnapshot') }}</n-alert>
+        <RouteButton v-if="preview.closed"
+          :to="contributionWorksheetLink(year)" wrap>
+          {{ t('privateFunding.openWorksheet') }}
+        </RouteButton>
+        <n-alert v-if="preview.later_conflicts?.length" type="warning" role="status">
+          {{ t('privateFunding.laterConflicts') }}
+          <ul class="funding-stack">
+            <li v-for="conflict in preview.later_conflicts"
+              :key="`${conflict.expense_id}:${conflict.target?.kind}:${conflict.target?.id ?? conflict.bank_entry_id}`">
+              <span>{{ conflict.expense_reference ?? conflict.expense_id }} · {{ t(`privateFunding.code.${conflict.code}`) }}</span>
+              <span v-if="conflict.booking_on"> · {{ formatDate(conflict.booking_on) }}</span>
+              <p v-if="conflict.target">
+                {{ t(`privateFunding.kind.${conflict.target.kind}`) }} · {{ conflict.target.year }}
+                · <IncomeTaxAmount :amount="conflict.target.amount" />
+                <template v-if="conflict.target.reference"> · {{ conflict.target.reference }}</template>
+              </p>
+              <RouteButton v-if="conflict.target || conflict.bank_entry_id" size="small" wrap data-funding-source-link
+                :to="conflict.target ? sourceLink(conflict.target) : bankFundingSourceLink(conflict.bank_entry_id)"
+                @click="focusSourceLink">
+                {{ t(conflict.target ? 'privateFunding.reviewContribution' : 'bookYear.resolution.bank_entry') }}
+              </RouteButton>
+            </li>
+          </ul>
+        </n-alert>
+        <n-alert v-if="preview.frozen_overlaps?.length" type="warning" role="status">
+          {{ t('privateFunding.frozenOverlaps') }}
+          <ul class="funding-stack">
+            <li v-for="overlap in preview.frozen_overlaps"
+              :key="`${overlap.expense_id}:${overlap.target.kind}:${overlap.target.id}`"
+              :data-funding-conflict="overlap.target.id" tabindex="-1">
+              <p>
+                {{ t(`privateFunding.kind.${overlap.target.kind}`) }} · <IncomeTaxAmount :amount="overlap.target.amount" />
+                <template v-if="overlap.target.reference"> · {{ overlap.target.reference }}</template>
+              </p>
+              <p>{{ overlap.expense_reference ?? overlap.expense_id }} · {{ t(`privateFunding.code.${overlap.code}`) }}</p>
               <n-space wrap>
-                <n-tag :type="pair.state === 'resolved' ? 'success' : 'warning'">{{ t(`privateFunding.state.${pair.state}`) }}</n-tag>
-                <RouteButton :to="sourceLink(pair)" wrap
-                  :data-funding-source-link="pair.target.kind !== 'SUPPLEMENT' ? '' : undefined"
-                  @click="focusSourceLink">{{ t(`privateFunding.kind.${pair.target.kind}`) }}</RouteButton>
-                <span>{{ pair.target.date ? formatDate(pair.target.date) : pair.target.year }}</span>
-                <IncomeTaxAmount :amount="pair.target.amount" />
+                <RouteButton size="small" wrap data-funding-source-link :to="sourceLink(overlap.target)"
+                  @click="focusSourceLink">
+                  {{ t('privateFunding.reviewContribution') }}
+                </RouteButton>
+                <RouteButton size="small" wrap :to="fundingHistoryLink(overlap.source_year)">
+                  {{ t('privateFunding.reviewFrozenYear', { year: overlap.source_year }) }}
+                </RouteButton>
               </n-space>
-              <p v-if="pair.target.reference">{{ pair.target.reference }}</p>
-              <p>{{ t(`privateFunding.code.${pair.code}`) }}</p>
-              <p v-if="pair.maximum_coverage !== null">
-                {{ t('privateFunding.maximum') }} · <IncomeTaxAmount :amount="pair.maximum_coverage" />
-              </p>
-              <p v-if="pair.decision">
-                {{ t(`privateFunding.action.${pair.decision.action}`) }}
-                · {{ formatDateTime(pair.decision.changed_at) }} · {{ pair.decision.reason }}
-                <IncomeTaxAmount v-if="pair.decision.covered_amount" :amount="pair.decision.covered_amount" />
-              </p>
-              <n-space v-if="pair.allowed_actions.length" wrap>
-                <n-button v-for="action in pair.allowed_actions" :key="action"
-                  :disabled="!!draft || loading || loadFailed"
-                  @click="begin(item, pair, action)">{{ t(`privateFunding.action.${action}`) }}</n-button>
+            </li>
+          </ul>
+        </n-alert>
+        <template v-if="!preview.legacy_snapshot">
+          <BookOwnerFundingTotals :funding="preview" />
+          <p role="status">{{ t('privateFunding.unresolvedCount', { count: unresolved }) }}</p>
+          <n-checkbox v-if="preview.items.length" v-model:checked="exceptionsOnly">{{ t('privateFunding.exceptionsOnly') }}</n-checkbox>
+          <n-empty v-if="!visible.length && !preview.frozen_overlaps?.length"
+            :description="t(preview.items.length ? 'privateFunding.noExceptions' : 'privateFunding.empty')" />
+          <n-card v-for="item in visible" :key="item.source.expense_id" size="small" class="funding-card">
+            <div class="funding-stack">
+              <h4 :id="`funding-expense-${item.source.expense_id}`" tabindex="-1">
+                {{ t(item.source.trip_id ? 'privateFunding.mileage' : 'privateFunding.purchases') }}
+                · {{ formatDate(item.source.date) }}
+              </h4>
+              <p v-if="item.source.reference">{{ item.source.reference }}</p>
+              <n-space wrap>
+                <RouteButton :to="purchaseLink(item)" wrap>{{ t(item.source.trip_id ? 'privateFunding.openMileage' : 'privateFunding.openExpense') }}</RouteButton>
+                <n-tag v-if="item.source.asset_id">{{ t('privateFunding.asset') }}</n-tag>
+                <n-tag v-if="item.source.recurring_expense_id">{{ t('privateFunding.recurring') }}</n-tag>
               </n-space>
-              <n-form v-if="draft?.expenseId === item.source.expense_id &&
-                draft.target.kind === pair.target.kind && draft.target.id === pair.target.id"
-                :disabled="saving" @submit.prevent @keydown.esc.stop="end()">
-                <n-form-item v-if="draft.action === 'already_recorded'" :label="t('privateFunding.coverageAmount')"
-                  :label-props="{ for: 'private-funding-amount' }"
-                  :validation-status="amountFeedback ? 'error' : undefined" required>
-                  <n-input v-model:value="draft.amount" @update:value="amountErrorKey = null"
-                    :input-props="{ id: 'private-funding-amount', inputmode: 'decimal', required: true,
-                      'aria-invalid': !!amountFeedback,
-                      'aria-describedby': amountFeedback ? 'private-funding-amount-feedback' : undefined }" />
-                  <template #feedback>
-                    <span v-if="amountFeedback" id="private-funding-amount-feedback" role="status">
-                      {{ t(`privateFunding.${amountFeedback}`) }}
-                    </span>
-                  </template>
-                </n-form-item>
-                <n-form-item :label="t('privateFunding.reason')" :label-props="{ for: 'private-funding-reason' }">
-                  <n-input v-model:value="draft.reason" type="textarea" :maxlength="1000"
-                    :input-props="{ id: 'private-funding-reason' }" />
-                </n-form-item>
-                <n-alert v-if="requiresReview" type="warning">{{ t('privateFunding.stale') }}</n-alert>
+              <dl class="funding-facts">
+                <dt>{{ t('privateFunding.original') }} · {{ item.source.currency }}</dt>
+                <dd><IncomeTaxAmount :amount="item.source.original_gross" /></dd>
+                <dt>{{ t('privateFunding.rate') }}</dt><dd><IncomeTaxAmount :amount="item.source.exchange_rate" /></dd>
+                <dt>{{ t('privateFunding.locked') }}<template v-if="item.source.base_currency"> · {{ item.source.base_currency }}</template></dt>
+                <dd><IncomeTaxAmount :amount="item.source.locked_base_gross" /></dd>
+                <dt>{{ t('privateFunding.covered') }}</dt><dd><IncomeTaxAmount :amount="item.covered_amount" /></dd>
+                <dt>{{ t('privateFunding.net') }}</dt><dd><IncomeTaxAmount :amount="item.net_amount" /></dd>
+              </dl>
+              <n-alert v-if="item.net_amount === null" type="warning">{{ t('privateFunding.currencyMissing') }}</n-alert>
+              <div v-for="pair in item.overlaps" :key="`${pair.target.kind}:${pair.target.id}`" class="funding-overlap funding-stack">
                 <n-space wrap>
-                  <n-button v-if="requiresReview && pair.allowed_actions.includes(draft.action)" :disabled="loading" @click="useNewBasis">{{ t('privateFunding.useBasis') }}</n-button>
-                  <n-button type="primary" :disabled="!canSave" :loading="saving" @click="save">{{ t('privateFunding.save') }}</n-button>
-                  <n-button :disabled="saving" @click="end()">{{ t('common.cancel') }}</n-button>
+                  <n-tag :type="pair.state === 'resolved' ? 'success' : 'warning'">{{ t(`privateFunding.state.${pair.state}`) }}</n-tag>
+                  <RouteButton :to="sourceLink(pair.target)" wrap
+                    :data-funding-source-link="pair.target.kind !== 'SUPPLEMENT' ? '' : undefined"
+                    @click="focusSourceLink">{{ t(`privateFunding.kind.${pair.target.kind}`) }}</RouteButton>
+                  <span>{{ pair.target.date ? formatDate(pair.target.date) : pair.target.year }}</span>
+                  <IncomeTaxAmount :amount="pair.target.amount" />
                 </n-space>
-              </n-form>
+                <p v-if="pair.target.reference">{{ pair.target.reference }}</p>
+                <p>{{ t(`privateFunding.code.${pair.code}`) }}</p>
+                <p v-if="pair.maximum_coverage !== null">
+                  {{ t('privateFunding.maximum') }} · <IncomeTaxAmount :amount="pair.maximum_coverage" />
+                </p>
+                <p v-if="pair.decision">
+                  {{ t(`privateFunding.action.${pair.decision.action}`) }}
+                  · {{ formatDateTime(pair.decision.changed_at) }} · {{ pair.decision.reason }}
+                  <IncomeTaxAmount v-if="pair.decision.covered_amount" :amount="pair.decision.covered_amount" />
+                </p>
+                <n-space v-if="pair.allowed_actions.length" wrap>
+                  <n-button v-for="action in pair.allowed_actions" :key="action"
+                    :disabled="!!draft || loading || loadFailed"
+                    @click="begin(item, pair, action)">{{ t(`privateFunding.action.${action}`) }}</n-button>
+                </n-space>
+                <n-form v-if="draft?.expenseId === item.source.expense_id &&
+                  draft.target.kind === pair.target.kind && draft.target.id === pair.target.id"
+                  :disabled="saving" @submit.prevent @keydown.esc.stop="end()">
+                  <n-form-item v-if="draft.action === 'already_recorded'" :label="t('privateFunding.coverageAmount')"
+                    :label-props="{ for: 'private-funding-amount' }"
+                    :validation-status="amountFeedback ? 'error' : undefined" required>
+                    <n-input v-model:value="draft.amount" @update:value="amountErrorKey = null"
+                      :input-props="{ id: 'private-funding-amount', inputmode: 'decimal', required: true,
+                        'aria-invalid': !!amountFeedback,
+                        'aria-describedby': amountFeedback ? 'private-funding-amount-feedback' : undefined }" />
+                    <template #feedback>
+                      <span v-if="amountFeedback" id="private-funding-amount-feedback" role="status">
+                        {{ t(`privateFunding.${amountFeedback}`) }}
+                      </span>
+                    </template>
+                  </n-form-item>
+                  <n-form-item :label="t('privateFunding.reason')" :label-props="{ for: 'private-funding-reason' }">
+                    <n-input v-model:value="draft.reason" type="textarea" :maxlength="1000"
+                      :input-props="{ id: 'private-funding-reason' }" />
+                  </n-form-item>
+                  <n-alert v-if="requiresReview" type="warning">{{ t('privateFunding.stale') }}</n-alert>
+                  <n-space wrap>
+                    <n-button v-if="requiresReview && pair.allowed_actions.includes(draft.action)" :disabled="loading" @click="useNewBasis">{{ t('privateFunding.useBasis') }}</n-button>
+                    <n-button type="primary" :disabled="!canSave" :loading="saving" @click="save">{{ t('privateFunding.save') }}</n-button>
+                    <n-button :disabled="saving" @click="end()">{{ t('common.cancel') }}</n-button>
+                  </n-space>
+                </n-form>
+              </div>
             </div>
-          </div>
-        </n-card>
+          </n-card>
+        </template>
       </template>
       <BookYearClosedAlert v-if="closedConflict" :conflict="closedConflict" />
       <n-alert v-else-if="errorKey && !(errorKey === 'stale' && requiresReview && activeOverlap)" type="error" role="alert">
@@ -377,7 +441,6 @@ onBeforeUnmount(() => {
 .funding-card { overflow-wrap: anywhere; min-width: 0; margin-top: 12px; }
 .funding-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .funding-stack :is(p, h4) { margin: 0; }
-.funding-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 16px; }
 .funding-facts { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
 .funding-facts dd { margin: 0; text-align: end; }
 .funding-retained-draft { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }

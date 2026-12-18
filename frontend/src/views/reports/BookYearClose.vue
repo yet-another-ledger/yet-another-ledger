@@ -13,6 +13,7 @@ import { ApiError } from '../../api/http'
 import {
   annualWorksheetLink, bookAccrualSourceAnchorPrefix, bookBankAccountAnchorPrefix, bookBankEntryAnchorPrefix,
   bookComparisonLink, bookOwnerMovementAnchorPrefix, bookVersionLink, filingWorksheetLink,
+  privateFundingReturn,
 } from '../../components/reports/bookYearNavigation'
 import BookCloseComparison from '../../components/reports/BookCloseComparison.vue'
 import BookYearCoverage from '../../components/reports/BookYearCoverage.vue'
@@ -40,6 +41,7 @@ type Feedback = { kind: 'closed' | 'reopened'; version: number }
 
 const { t } = useI18n()
 const route = useRoute()
+const fundingReturn = computed(() => privateFundingReturn(route.query))
 const auth = useAuthStore()
 const state = ref<State>({ kind: 'loading' })
 const retry = ref(0)
@@ -243,6 +245,9 @@ async function confirmTransition() {
       <header class="book-year-header">
         <h1>{{ heading }}</h1>
         <nav :aria-label="t('bookYear.navigation')">
+          <RouteButton v-if="fundingReturn" wrap :to="fundingReturn">
+            {{ t('privateFunding.return') }}
+          </RouteButton>
           <RouteButton wrap :to="year ? annualWorksheetLink(year) : { name: 'report-income-tax' }">
             {{ t('bookYear.backToWorksheet') }}
           </RouteButton>

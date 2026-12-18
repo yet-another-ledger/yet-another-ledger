@@ -20,28 +20,36 @@ from test_bank_owner_integration import (
     _owner_history,
     _post_statement,
 )
-from test_bank_posting_integration import ALPHA, FEB, Movement, Statement, _get, _source
+from test_bank_posting_integration import ALPHA, BRAVO, FEB, Movement, Statement, _get, _source
 from test_bank_posting_integration import statement_storage as statement_storage
-from test_book_balance_integration import _book, _command, _edit
+from test_book_balance_integration import _book, _cells, _command, _edit, _not_applicable
 from test_book_close_integration import _complete_flat_bank_year, _document_flat_bank_year
 from test_book_close_integration import clock as clock
+from test_book_year_transitions_integration import _close_year, _reopen_command
 from test_expense_bookkeeping_integration import (
     _create_category,
     _create_expense,
     _create_recurring,
     _setup_company,
 )
+from test_m12_credit_integration import _create_customer
+from test_m12_refund_integration import _pay
+from test_m12_reporting_integration import _vat
 from test_mileage_crud_integration import _create_trip
 
 from jai.db import set_rls_company
 from jai.models.expense import Expense
 from jai.models.private_funding import FundingResolutionRecord
 from jai.services import fixed_asset, fixed_asset_preview
-from jai.services.reporting import book_close
+from jai.services.reporting import book_balance, book_close
+from jai.services.reporting.book_close_snapshot import FrozenBooks
 
 pytestmark = pytest.mark.integration
 ANNUAL = "/api/v1/reports/income-tax"
 EXPENSES = "/api/v1/expenses"
+SUPPLEMENTS = f"{ANNUAL}/2026/book-supplements"
+BOOK_YEAR = "/api/v1/book-years/2026"
+VERSIONS = f"{BOOK_YEAR}/versions"
 
 
 def funding(year=2026):
@@ -97,7 +105,11 @@ async def test_live_sources_keep_payments_and_books_intact(
     await _create_expense(db_client, **fields, paid_by="PRIVATE", include_in_pl=False)
     trip = await _create_trip(db_client)
     await _manual(db_client, movement_date=private["expense_date"], amount="121")
-    before = [await _get(db_client, path) for path in (PROFIT_LOSS, YEAR_TOTALS)]
+    profit_before = await _get(db_client, PROFIT_LOSS)
+    owner_before = await _get(db_client, YEAR_TOTALS)
+    assert owner_before["contributions"] is None
+    sheet_before = await _book(db_client)
+    assert sheet_before["equity_check"]["owner_contributions"] is None
     preview = await _get(db_client, funding())
     assert len(preview["items"]) == 2
     assert Decimal(preview["purchases"]["gross"]) == 121
@@ -120,7 +132,12 @@ async def test_live_sources_keep_payments_and_books_intact(
     saved = check_status(await db_client.put(f"{funding()}/decisions", json=command), 200)
     assert Decimal(saved["purchases"]["covered"]) == 121
     assert Decimal(saved["purchases"]["net"]) == 0
-    assert [await _get(db_client, path) for path in (PROFIT_LOSS, YEAR_TOTALS)] == before
+    assert (await _get(db_client, PROFIT_LOSS)) == profit_before
+    owner_after = await _get(db_client, YEAR_TOTALS)
+    assert owner_after["items"] == owner_before["items"]
+    expected = Decimal(121) + Decimal(trip["amount"])
+    assert Decimal(owner_after["contributions"]) == expected
+    assert Decimal((await _book(db_client))["equity_check"]["owner_contributions"]) == expected
     stale = check_status(await db_client.put(f"{funding()}/decisions", json=command), 409)
     assert stale["detail"]["code"] == "FUNDING_STALE"
 
@@ -305,6 +322,7 @@ async def test_asset_and_recurring_projection_are_single_gross_sources(
     (original,) = projection["items"]
     assert original["source"]["asset_id"] == asset["id"]
     assert Decimal(projection["purchases"]["gross"]) == 1210
+    assert Decimal((await _book(db_client))["equity_check"]["owner_contributions"]) == 1210
     endpoint = f"/api/v1/recurring-expenses/{template['id']}/run-now"
     check_status(await db_client.post(endpoint), 200)
     assert len((await _get(db_client, funding()))["items"]) == 1
@@ -328,6 +346,9 @@ async def test_asset_and_recurring_projection_are_single_gross_sources(
     )
     later = await _get(db_client, funding())
     assert Decimal(later["purchases"]["gross"]) == Decimal("1270.50")
+    assert Decimal((await _book(db_client))["equity_check"]["owner_contributions"]) == Decimal(
+        "1270.50"
+    )
     assert any(item["source"]["recurring_expense_id"] == template["id"] for item in later["items"])
 
 
@@ -743,3 +764,576 @@ async def test_legacy_exchange_basis_remains_unresolved(
     assert Decimal(item["source"]["locked_base_gross"]) == 121
     assert item["net_amount"] is None
     assert review["purchases"]["unresolved_sources"] == 1
+
+
+async def test_live_annual_rechecks_payer_year_deletion_and_missing_basis(
+    db_client: AsyncClient, admin_session_maker, clock,
+):
+    clock[0] = datetime(2028, 2, 1, tzinfo=UTC)
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    bill = await _create_expense(
+        db_client, **fields, paid_by="PRIVATE", expense_date="2026-10-12",
+    )
+    path = f"{EXPENSES}/{bill['id']}"
+    payload = {**fields, "expense_date": "2026-10-12", "net_amount": "100", "vat_amount": "21"}
+    def get_year(year):
+        return f"/api/v1/book-years/{year}/preview"
+
+    before = await _get(db_client, get_year(2026))
+    before_equity = before["worksheet"]["balance_sheet"]["equity_check"]
+    assert Decimal(before_equity["owner_contributions"]) == 121
+    check_status(await db_client.put(path, json={**payload, "paid_by": "BUSINESS"}), 200)
+    changed = await _get(db_client, get_year(2026))
+    changed_equity = changed["worksheet"]["balance_sheet"]["equity_check"]
+    assert Decimal(changed_equity["owner_contributions"]) == 0
+    assert changed["basis_version"] != before["basis_version"]
+    assert Decimal(changed["worksheet"]["balance_sheet"]["equity_check"]["native_profit"]) == -100
+
+    check_status(await db_client.put(path, json={
+        **payload, "paid_by": "PRIVATE", "expense_date": "2027-01-03",
+    }), 200)
+    assert Decimal((await _book(db_client))["equity_check"]["owner_contributions"]) == 0
+    moved = await _get(db_client, get_year(2027))
+    assert moved["worksheet"]["availability"] == "unavailable_year"
+    moved_equity = moved["worksheet"]["balance_sheet"]["equity_check"]
+    assert Decimal(moved_equity["owner_contributions"]) == 121
+
+    async with admin_session_maker() as session:
+        # Legacy foreign expense without the stored comparable currency basis.
+        await session.execute(update(Expense).where(Expense.id == UUID(bill["id"])).values(
+            currency="USD", exchange_rate=Decimal("1.2"),
+        ))
+        await session.commit()
+    missing = await _get(db_client, get_year(2027))
+    assert missing["worksheet"]["balance_sheet"]["equity_check"]["owner_contributions"] is None
+    issue = next(row for row in missing["issues"] if row["code"] == "private_funding_basis_missing")
+    assert issue["resolution"]["resource_id"] == bill["id"]
+    assert issue["severity"] == "blocker"
+    assert (await db_client.delete(path)).status_code == 204
+    assert Decimal((await _book(db_client, 2027))["equity_check"]["owner_contributions"]) == 0
+
+
+async def test_active_close_guards_a_future_covered_manual_target(
+    db_client: AsyncClient, statement_storage, clock,
+):
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    await _source(db_client, ALPHA, 10)
+    await _complete_flat_bank_year(db_client, 2026)
+    purchase = await _create_expense(
+        db_client, **fields, paid_by="PRIVATE", reference="MAPLE-001",
+    )
+    target = await _manual(
+        db_client, movement_date="2027-01-02", amount="121", evidence="MAPLE-001",
+    )
+    sheet = await _book(db_client)
+    edits = [
+        _edit("capital", "closing", "-90", "Synthetic closing equity"),
+        _edit("vat_receivable", "closing", "21", "Synthetic VAT claim"),
+        _edit("trade_creditors", "closing", "121", "Synthetic pending settlement"),
+    ]
+    check_status(await db_client.put(
+        f"{ANNUAL}/2026/book-supplements", json=_command(sheet, edits),
+    ), 200)
+    endpoint = "/api/v1/book-years/2026"
+    preview = await _get(db_client, f"{endpoint}/preview")
+    blocked = next(row for row in preview["issues"] if row["code"] == "private_funding_overlap")
+    assert blocked["resolution"]["resource_id"] == purchase["id"]
+    resolve = decision(await _get(db_client, funding()), purchase, "MANUAL")
+    check_status(await db_client.put(f"{funding()}/decisions", json=resolve), 200)
+    ready = await _get(db_client, f"{endpoint}/preview")
+    assert ready["ready"], ready["issues"]
+
+    async def close(basis):
+        return await db_client.post(f"{endpoint}/close", json={
+            "command_id": str(uuid4()), "expected_version": 0, "expected_basis": basis,
+        })
+
+    stale = check_status(await close(preview["basis_version"]), 409)
+    assert stale["detail"]["code"] == "basis_conflict"
+    check_status(await close(ready["basis_version"]), 200)
+    version_path = f"{endpoint}/versions/1"
+    frozen = await _get(db_client, version_path)
+    funding_at_close = await _get(db_client, funding())
+    assert Decimal(funding_at_close["purchases"]["covered"]) == 121
+    assert funding_at_close["later_conflicts"] == []
+    assert (await _get(db_client, funding(2027)))["frozen_overlaps"] == []
+
+    later_payment = Movement(
+        "later", "2027-01-03", "2027-01-03", "2027-01-03", -121, 10, "Later reimbursement",
+    )
+    await _post_statement(db_client, Statement(
+        "January Alpha", ALPHA, ("2027-01-01", "2027-01-31"), 10, (later_payment,),
+    ))
+    entry, = (await _get(db_client, ENTRIES))["entries"]
+    check_status(await _classify(db_client, entry["id"], "PRIVATE_REIMBURSEMENT"), 200)
+    check_status(await db_client.post(f"{ENTRIES}/{entry['id']}/links", json={
+        "expected_version": 0, "reason": "Later synthetic bank evidence",
+        "targets": [{"kind": "PURCHASE", "id": purchase["id"]}],
+    }), 200)
+    closed_review = await _get(db_client, funding())
+    conflict, = closed_review["later_conflicts"]
+    assert conflict["expense_id"] == purchase["id"] and conflict["bank_entry_id"] == entry["id"]
+    assert conflict["code"] == "REIMBURSEMENT_LINK"
+    assert Decimal(closed_review["purchases"]["covered"]) == 121
+    assert (await _get(db_client, version_path))["worksheet"] == frozen["worksheet"]
+
+    target_path = f"{MOVEMENTS}/{target['id']}"
+    update_target = {
+        "expected_version": target["version"], "movement_date": target["movement_date"],
+        "amount": target["amount"], "direction": target["direction"], "reason": "Synthetic update",
+        "explanation": "Clearer synthetic reference", "evidence": "MAPLE-001 verified",
+    }
+    rejected = check_status(
+        await db_client.patch(target_path, json={**update_target, "amount": "73"}), 409,
+    )
+    assert rejected["detail"]["code"] == "BOOK_YEAR_CLOSED"
+    clarified = check_status(await db_client.patch(target_path, json=update_target), 200)
+    assert clarified["current"]["version"] == target["version"] + 1
+    assert (await _get(db_client, version_path))["worksheet"] == frozen["worksheet"]
+    assert Decimal((await _get(db_client, YEAR_TOTALS))["contributions"]) == 0
+
+    check_status(await db_client.post(f"{endpoint}/reopen", json={
+        "command_id": str(uuid4()), "expected_version": 1, "reason": "Correct the funding proof",
+    }), 200)
+    reopened_funding = await _get(db_client, funding())
+    manual_pair = next(
+        pair for pair in reopened_funding["items"][0]["overlaps"]
+        if pair["target"]["kind"] == "MANUAL"
+    )
+    assert manual_pair["state"] == "stale"
+    check_status(await db_client.patch(target_path, json={
+        **update_target, "expected_version": clarified["current"]["version"], "amount": "73",
+    }), 200)
+    assert (await _get(db_client, version_path))["worksheet"] == frozen["worksheet"]
+
+
+@pytest.mark.parametrize("amount", ["0", "121"])
+@pytest.mark.parametrize("supplement_first", [False, True])
+async def test_documented_owner_balance_conflicts_with_private_purchase(
+    db_client: AsyncClient, amount, supplement_first,
+):
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    full_balance = _edit("owner_contributions", "period", amount, "Annual owner evidence")
+    if supplement_first:
+        sheet = await _book(db_client)
+        check_status(
+            await db_client.put(SUPPLEMENTS, json=_command(sheet, [full_balance])), 200,
+        )
+
+    purchase = await _create_expense(db_client, **fields, paid_by="PRIVATE", reference="MAPLE-001")
+    sheet = await _book(db_client)
+    cell = _cells(sheet, "period")["owner_contributions"]
+    if supplement_first:
+        assert cell["supplement_status"] == "needs_review"
+        assert cell["supplement"]["source_reference"] == "Annual owner evidence"
+        assert Decimal(cell["supplement"]["amount"]) == Decimal(amount)
+        assert cell["supplemental_amount"] is None and cell["amount"] is None
+        assert sheet["equity_check"]["owner_contributions"] is None
+        assert (await _get(db_client, YEAR_TOTALS))["contributions"] is None
+        issues = (await _get(db_client, f"{BOOK_YEAR}/preview"))["issues"]
+        assert any(
+            row["code"] == "book_input_needs_review" and row["severity"] == "blocker"
+            and row["source"]["row_id"] == "owner_contributions"
+            for row in issues
+        )
+    else:
+        body = _command(sheet, [full_balance])
+        for response in (
+            await db_client.post(f"{SUPPLEMENTS}/preview", json=body),
+            await db_client.put(SUPPLEMENTS, json=body),
+        ):
+            detail = check_status(response, 400)["detail"]
+            assert detail["issues"] == [{
+                "code": "native_evidence_conflict",
+                "row_id": "owner_contributions",
+                "position": "period",
+            }]
+        assert await _book(db_client) == sheet
+
+    additional = _edit("owner_contributions", "period", "121", "MAPLE-001", mode="additional")
+    body = _command(sheet, [additional])
+    preview = check_status(await db_client.post(f"{SUPPLEMENTS}/preview", json=body), 200)
+    assert _cells(preview, "period")["owner_contributions"]["supplement_status"] == "applied"
+    check_status(await db_client.put(SUPPLEMENTS, json=body), 200)
+    command = decision(await _get(db_client, funding()), purchase, "SUPPLEMENT")
+    covered = check_status(await db_client.put(f"{funding()}/decisions", json=command), 200)
+    assert Decimal(covered["purchases"]["covered"]) == 121
+    assert Decimal(covered["purchases"]["net"]) == 0
+    cell = _cells(await _book(db_client), "period")["owner_contributions"]
+    assert cell["supplement_status"] == "applied" and Decimal(cell["amount"]) == 121
+
+
+@pytest.mark.parametrize("kind", ["MANUAL", "BANK", "SUPPLEMENT"])
+async def test_later_contribution_blocks_target_year_and_preserves_frozen_source(
+    db_client: AsyncClient, statement_storage, clock, kind,
+):
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    await _source(db_client, ALPHA, 10)
+    await _complete_flat_bank_year(db_client, 2026)
+    purchase = await _create_expense(db_client, **fields, paid_by="PRIVATE", reference="MAPLE-001")
+    edits = [
+        _edit("capital", "closing", "31", "Closing owner equity"),
+        _edit("vat_receivable", "closing", "21", "VAT receivable"),
+    ]
+    sheet = await _book(db_client)
+    check_status(await db_client.put(SUPPLEMENTS, json=_command(sheet, edits)), 200)
+    assert (await _close_year(db_client, 2026))["version"] == 1
+    version_path = f"{VERSIONS}/1"
+    original = await _get(db_client, version_path)
+    target_book = "/api/v1/book-years/2027"
+    target_supplements = f"{ANNUAL}/2027/book-supplements"
+    clock[0] = datetime(2028, 1, 2, 10, tzinfo=UTC)
+
+    async def set_supplement(reference):
+        sheet = await _book(db_client, 2027)
+        edit = _edit("owner_contributions", "period", "121", reference, mode="additional")
+        check_status(await db_client.put(target_supplements, json=_command(sheet, [edit])), 200)
+
+    before = await _get(db_client, f"{target_book}/preview")
+    if kind == "MANUAL":
+        target = await _manual(
+            db_client, movement_date="2027-01-02", amount="121", evidence="MAPLE-001",
+        )
+    elif kind == "BANK":
+        row = Movement("Deposit", "2027-01-02", "2027-01-02", "2027-01-02", 121, 10, "MAPLE-001")
+        await _post_statement(db_client, Statement(
+            "January Alpha", ALPHA, ("2027-01-01", "2027-01-31"), 10, (row,),
+        ))
+        entry, = (await _get(db_client, ENTRIES))["entries"]
+        check_status(await _classify(db_client, entry["id"], "OWNER_CONTRIBUTION"), 200)
+    else:
+        await set_supplement("Unrelated annual references")
+        assert (await _get(db_client, funding(2027)))["frozen_overlaps"] == []
+        await set_supplement("MAPLE-001")
+
+    (overlap,) = (await _get(db_client, funding(2027)))["frozen_overlaps"]
+    assert overlap["source_year"] == 2026 and overlap["expense_id"] == purchase["id"]
+    assert overlap["target"]["kind"] == kind and overlap["target"]["year"] == 2027
+    assert Decimal(overlap["target"]["amount"]) == 121
+    if kind == "MANUAL":
+        assert overlap["target"]["id"] == target["id"]
+    if kind == "BANK":
+        assert overlap["target"]["bank_entry_id"] == entry["id"]
+    frozen = await _get(db_client, funding())
+    assert Decimal(frozen["purchases"]["net"]) == 121
+    (later,) = frozen["later_conflicts"]
+    assert later["target"] == overlap["target"]
+    assert (await _get(db_client, version_path))["worksheet"] == original["worksheet"]
+
+    blocked = await _get(db_client, f"{target_book}/preview")
+    assert blocked["basis_version"] != before["basis_version"]
+    (issue,) = [row for row in blocked["issues"] if row["code"] == "private_funding_overlap"]
+    assert issue["severity"] == "blocker"
+    assert issue["resolution"]["resource_id"] == overlap["target"]["id"]
+    rejection = check_status(await db_client.post(f"{target_book}/close", json={
+        "command_id": str(uuid4()), "expected_version": 0,
+        "expected_basis": blocked["basis_version"],
+    }), 409)
+    assert rejection["detail"]["code"] == "book_close_not_ready"
+
+    if kind == "MANUAL":
+        check_status(await db_client.post(
+            f"{BOOK_YEAR}/reopen", json=_reopen_command(1, "Review the later contribution"),
+        ), 200)
+        command = decision(await _get(db_client, funding()), purchase, "MANUAL")
+        command["action"] = "separate_events"
+        del command["covered_amount"]
+        check_status(await db_client.put(f"{funding()}/decisions", json=command), 200)
+        assert (await _close_year(db_client, 2026))["version"] == 2
+        assert (await _get(db_client, funding()))["later_conflicts"] == []
+        target_url = f"{MOVEMENTS}/{target['id']}"
+        amend = {
+            "expected_version": target["version"], "movement_date": target["movement_date"],
+            "amount": target["amount"], "direction": target["direction"],
+            "reason": "Correct evidence",
+            "explanation": "Clarified synthetic evidence", "evidence": "MAPLE-001 verified",
+        }
+        revised = check_status(await db_client.patch(target_url, json=amend), 200)
+        assert (await _get(db_client, funding()))["later_conflicts"] == []
+        amend.update(expected_version=revised["current"]["version"], amount="122")
+        revised = check_status(await db_client.patch(target_url, json=amend), 200)
+        assert len((await _get(db_client, funding(2027)))["frozen_overlaps"]) == 1
+        check_status(await db_client.post(f"{target_url}/void", json={
+            "expected_version": revised["current"]["version"],
+            "reason": "Withdraw the contribution",
+        }), 200)
+    elif kind == "BANK":
+        check_status(
+            await _classify(db_client, entry["id"], "UNCLASSIFIED", expected_version=1), 200,
+        )
+    else:
+        await set_supplement("Corrected annual references")
+    assert (await _get(db_client, funding()))["later_conflicts"] == []
+    assert (await _get(db_client, funding(2027)))["frozen_overlaps"] == []
+    assert not any(row["code"] == "private_funding_overlap"
+                   for row in (await _get(db_client, f"{target_book}/preview"))["issues"])
+
+
+async def test_frozen_funding_comparison_uses_accounting_facts(
+    db_client: AsyncClient, statement_storage, clock,
+):
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    await _source(db_client, ALPHA, 10)
+    await _complete_flat_bank_year(db_client, 2026)
+    purchase = await _create_expense(db_client, **fields, paid_by="PRIVATE", reference="MAPLE-001")
+    sheet = await _book(db_client)
+    edits = [
+        _edit("capital", "closing", "31", "Closing owner equity"),
+        _edit("vat_receivable", "closing", "21", "VAT receivable"),
+    ]
+    check_status(await db_client.put(SUPPLEMENTS, json=_command(sheet, edits)), 200)
+
+    assert (await _close_year(db_client, 2026))["version"] == 1
+    original = await _get(db_client, f"{VERSIONS}/1")
+    check_status(await db_client.post(
+        f"{BOOK_YEAR}/reopen", json=_reopen_command(1, "Review the same evidence"),
+    ), 200)
+    assert (await _close_year(db_client, 2026))["version"] == 2
+    unchanged = await _get(db_client, f"{VERSIONS}/2/compare/1")
+    assert unchanged["previous"]["basis_version"] != unchanged["current"]["basis_version"]
+    assert unchanged["funding_sources_changed"] is False
+    assert unchanged["previous_owner_funding"] == unchanged["current_owner_funding"]
+
+    check_status(await db_client.post(
+        f"{BOOK_YEAR}/reopen", json=_reopen_command(2, "Correct the purchase source"),
+    ), 200)
+    assert (await db_client.delete(f"{EXPENSES}/{purchase['id']}")).status_code == 204
+    replacement = await _create_expense(
+        db_client, **fields, paid_by="PRIVATE", reference=purchase["reference"],
+    )
+    assert replacement["id"] != purchase["id"]
+    assert (await _close_year(db_client, 2026))["version"] == 3
+    changed = await _get(db_client, f"{VERSIONS}/3/compare/2")
+    assert changed["funding_sources_changed"] is True
+    assert changed["previous_owner_funding"] == changed["current_owner_funding"]
+    assert changed["changes"] == []
+    assert (await _get(db_client, f"{VERSIONS}/1"))["worksheet"] == original["worksheet"]
+
+
+async def test_legacy_funding_close_reads_reopens_and_compares(
+    db_client: AsyncClient, statement_storage, clock, monkeypatch, runtime_session_maker,
+):
+    company_id, _ = await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    await _source(db_client, ALPHA, 10)
+    await _complete_flat_bank_year(db_client, 2026)
+    day = "2026-10-12"
+    manual = await _manual(db_client, movement_date=day, amount="121")
+    purchase = await _create_expense(
+        db_client, **fields, paid_by="PRIVATE", expense_date=day, reference="MAPLE-001",
+    )
+    sheet = await _book(db_client)
+    edits = [
+        _edit("capital", "closing", "31", "Closing owner equity"),
+        _edit("vat_receivable", "closing", "21", "VAT receivable"),
+    ]
+    check_status(await db_client.put(SUPPLEMENTS, json=_command(sheet, edits)), 200)
+    load = book_balance._load
+    dump = FrozenBooks.model_dump
+
+    async def load_legacy(*args, **kwargs):
+        return await load(*args, **{**kwargs, "include_private_funding": False})
+
+    def dump_legacy(snapshot, **kwargs):
+        payload = dump(snapshot, **kwargs)
+        balance = payload["worksheet"]["balance_sheet"]
+        for field in ("private_funding", "legacy_funding_close", "legacy_owner_contributions"):
+            del balance[field]
+        return payload
+
+    # Generate the old accounting projection and JSON shape before immutable storage.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(book_balance, "_load", load_legacy)
+        legacy.setattr(FrozenBooks, "model_dump", dump_legacy)
+        assert (await _close_year(db_client, 2026))["version"] == 1
+
+    async with runtime_session_maker() as session:
+        await set_rls_company(session, company_id)
+        identity = book_balance.identify_book_year(company_id, 2026)
+        record = await book_close.read_version_record(session, identity, 1)
+        assert "private_funding" not in record.payload["worksheet"]["balance_sheet"]
+    first = await _get(db_client, f"{VERSIONS}/1")
+    first_sheet = first["worksheet"]["balance_sheet"]
+    assert first_sheet["private_funding"] is None
+    assert Decimal(first_sheet["equity_check"]["owner_contributions"]) == 121
+    legacy_view = await _get(db_client, funding())
+    assert legacy_view["legacy_snapshot"] and legacy_view["closed"] and not legacy_view["items"]
+    assert Decimal((await _get(db_client, YEAR_TOTALS))["contributions"]) == 121
+
+    check_status(await db_client.post(
+        f"{BOOK_YEAR}/reopen", json=_reopen_command(1, "Check the legacy private purchase"),
+    ), 200)
+    reopened = await _get(db_client, f"{BOOK_YEAR}/preview")
+    assert reopened["ready"] is False
+    reopened_sheet = reopened["worksheet"]["balance_sheet"]
+    assert reopened_sheet["legacy_funding_close"] == 1
+    assert Decimal(reopened_sheet["legacy_owner_contributions"]) == 121
+    assert reopened_sheet["equity_check"]["owner_contributions"] is None
+    assert any(issue["code"] == "private_funding_overlap" for issue in reopened["issues"])
+    review = await _get(db_client, funding())
+    command = decision(review, purchase, "MANUAL")
+    assert command["target_id"] == manual["id"]
+    check_status(await db_client.put(f"{funding()}/decisions", json=command), 200)
+    assert (await _close_year(db_client, 2026))["version"] == 2
+    result = await _get(db_client, f"{VERSIONS}/2/compare/1")
+    assert result["previous_owner_funding"] is None and result["funding_sources_changed"]
+    assert Decimal(result["current_owner_funding"]["purchases"]["covered"]) == 121
+    assert Decimal((await _book(db_client))["equity_check"]["owner_contributions"]) == 121
+    retained = await _get(db_client, f"{VERSIONS}/1")
+    for field in ("worksheet", "at_close_evidence"):
+        assert retained[field] == first[field]
+
+
+@pytest.mark.parametrize("purchase_payer", ["PRIVATE", "BUSINESS"])
+async def test_shared_year_private_purchase_and_company_payment_have_same_totals(
+    db_client: AsyncClient, statement_storage, clock, purchase_payer,
+):
+    await _authenticate(db_client)
+    fields = await purchase_fields(db_client)
+    company_pays = purchase_payer == "BUSINESS"
+    invoice_date = "2026-10-05"
+    draft = check_status(await db_client.post("/api/v1/invoices", json={
+        "customer_id": await _create_customer(db_client),
+        "invoice_date": invoice_date,
+        "tax_mode": "LINE",
+        "amounts_include_vat": False,
+        "lines": [{
+            "name": "Synthetic services", "quantity": "1", "unit_price": "1000",
+            "vat_rate_id": fields["vat_rate_id"],
+        }],
+    }), 201)
+    invoice = check_status(await db_client.post(
+        f"/api/v1/invoices/{draft['id']}/status", json={"status": "SENT"},
+    ), 200)
+    payment, = (await _pay(
+        db_client, invoice["id"], "1210", payment_date=invoice_date,
+    ))["items"]
+    supplier = await _create_expense(
+        db_client, **fields, paid_by="BUSINESS", expense_date="2026-10-06",
+        reference="JUNIPER-001", net_amount="200", vat_amount="42",
+    )
+    reimbursed = await _create_expense(
+        db_client, **fields, paid_by="BUSINESS", expense_date="2026-10-07", reference="PINE-001",
+    )
+    purchase = await _create_expense(
+        db_client, **fields, paid_by=purchase_payer, expense_date="2026-10-12",
+        reference="MAPLE-001",
+    )
+    trip = await _create_trip(
+        db_client, trip_date="2026-10-14", one_way_distance_km="50", round_trip=True,
+    )
+
+    def movement(reference, day, amount, before, description):
+        return Movement(reference, day, day, day, amount, before, description)
+
+    account_a = await _source(db_client, ALPHA, 1000)
+    account_b = await _source(db_client, BRAVO, 0)
+    receipt_label = f"Paid {invoice['invoice_number']}"
+    alpha = [
+        movement("a-transfer", "2026-10-03", -300, 1000, "Internal out"),
+        movement("payment", invoice_date, 1210, 700, receipt_label),
+        movement("reimbursement", "2026-10-08", -130, 1910, "Reimbursement"),
+        movement("excess", "2026-10-09", 9, 1780, "Return of excess"),
+    ]
+    bravo = [
+        movement("b-transfer", "2026-10-03", 300, 0, "Internal in"),
+        movement("supplier", "2026-10-06", -242, 300, "Paid JUNIPER-001"),
+    ]
+    if company_pays:
+        alpha.extend([
+            movement("owner", "2026-10-11", 121, 1789, "Capital contribution"),
+            movement("maple", "2026-10-12", -121, 1910, "Paid MAPLE-001"),
+        ])
+    period = ("2026-01-01", "2026-12-31")
+    posted = await _post_statement(
+        db_client, Statement("Synthetic A", ALPHA, period, 1000, tuple(alpha)),
+        Statement("Synthetic B", BRAVO, period, 0, tuple(bravo)),
+    )
+    assert posted["new_entries"] == len(alpha) + len(bravo)
+    ledger = await _get(db_client, ENTRIES)
+    assert {row["source_id"]: Decimal(row["balance"]) for row in ledger["balances"]} == {
+        account_a: 1789, account_b: 58,
+    }
+    entries = {row["description"]: row["id"] for row in ledger["entries"]}
+
+    async def classify(label, classification, **kwargs):
+        return check_status(
+            await _classify(db_client, entries[label], classification, **kwargs), 200,
+        )
+
+    async def link(label, kind, target):
+        check_status(await db_client.post(f"{ENTRIES}/{entries[label]}/links", json={
+            "expected_version": 0, "reason": "Trace the synthetic settlement",
+            "targets": [{"kind": kind, "id": target["id"]}],
+        }), 200)
+
+    await classify(
+        "Internal out", "INTERNAL_TRANSFER", counterpart_entry_id=entries["Internal in"],
+        expected_counterpart_version=0,
+    )
+    await classify(receipt_label, "BUSINESS_PAYMENT")
+    await link(receipt_label, "PAYMENT", payment)
+    await classify("Paid JUNIPER-001", "BUSINESS_PAYMENT")
+    await link("Paid JUNIPER-001", "PURCHASE", supplier)
+    await classify("Reimbursement", "PRIVATE_REIMBURSEMENT")
+    await link("Reimbursement", "PURCHASE", reimbursed)
+    await classify("Return of excess", "REIMBURSEMENT_RETURN", reimbursement={
+        "entry_id": entries["Reimbursement"], "version": 1,
+    })
+    if company_pays:
+        await classify("Capital contribution", "OWNER_CONTRIBUTION")
+        await classify("Paid MAPLE-001", "BUSINESS_PAYMENT")
+        await link("Paid MAPLE-001", "PURCHASE", purchase)
+
+    for quarter in (1, 2, 3, 4):
+        vat = await _vat(db_client, quarter)
+        assert (
+            Decimal(vat["totals"]["output_vat_total"]["vat"]),
+            Decimal(vat["boxes"]["box_5b"]["vat"]),
+            Decimal(vat["totals"]["net_payable_or_refundable"]["vat"]),
+        ) == ((210, 84, 126) if quarter == 4 else (0, 0, 0))
+
+    sheet = await _book(db_client)
+    edits = [
+        _edit("capital", "opening", "1000", "Opening owner equity"),
+        _edit("capital", "closing", "1721", "Closing owner equity"),
+        _edit("vat_payable", "closing", "126", "VAT payable"),
+    ]
+    for position in ("opening", "closing"):
+        edits.extend(
+            _not_applicable(row, position)
+            for row, amount in _cells(sheet, position).items()
+            if amount["status"] == "unknown"
+            and not any(edit["row_id"] == row and edit["position"] == position for edit in edits)
+        )
+    check_status(await db_client.put(SUPPLEMENTS, json=_command(sheet, edits)), 200)
+    assert (await _close_year(db_client, 2026))["version"] == 1
+    frozen = (await _get(db_client, f"{VERSIONS}/1"))["worksheet"]["balance_sheet"]
+    assert Decimal(_cells(frozen, "closing")["bank"]["amount"]) == 1847
+    equity = frozen["equity_check"]
+    assert Decimal(equity["book_profit"]) == 575 and Decimal(equity["owner_contributions"]) == 146
+    assert Decimal(frozen["closing_totals"]["liabilities"]) == 126
+    assert Decimal(frozen["closing_totals"]["equity"]) == 1721
+    for check in (equity, frozen["opening_totals"], frozen["closing_totals"]):
+        assert Decimal(check["difference"]) == 0
+
+    sources = frozen["private_funding"]
+    assert Decimal(sources["bank_contributions"]) == (121 if company_pays else 0)
+    assert Decimal(sources["purchases"]["net"]) == (0 if company_pays else 121)
+    assert Decimal(sources["mileage"]["net"]) == 25
+    assert [row["source"]["trip_id"] for row in sources["items"] if row["source"]["trip_id"]] == [
+        trip["id"],
+    ]
+    assert [
+        row["source"]["expense_id"] for row in sources["items"] if not row["source"]["trip_id"]
+    ] == ([] if company_pays else [purchase["id"]])
+    owner = await _get(db_client, YEAR_TOTALS)
+    assert Decimal(owner["contributions"]) == 146
+    assert [row["bank_entry_id"] for row in owner["items"]] == (
+        [entries["Capital contribution"]] if company_pays else []
+    )

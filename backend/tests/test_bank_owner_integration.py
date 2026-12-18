@@ -295,7 +295,10 @@ async def test_historical_link_unlink_relink_preserves_one_owner_fact_and_bank_b
 ) -> None:
     _, actor = await _authenticate(db_client)
     source_id = await _source(db_client, ALPHA, 120, date="2026-03-01")
-    empty = {"year": 2026, "items": [], "contributions": "0.00", "drawings": "0.00"}
+    empty = {
+        "year": 2026, "items": [], "contributions": "0.00",
+        "contribution_currency": "EUR", "drawings": "0.00",
+    }
     assert await _get(db_client, YEAR_TOTALS) == empty
     manual = await _manual(db_client)
     manual_id = manual["id"]

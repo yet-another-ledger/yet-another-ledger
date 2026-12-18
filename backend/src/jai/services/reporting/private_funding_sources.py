@@ -27,7 +27,7 @@ from jai.services.bank_link_candidates import _invoice_number_spans
 from jai.services.bank_owner_history import _current_classification, entry_facts
 from jai.services.bank_posting_evidence import meaningful_reference
 from jai.services.bank_review_evidence import raw_evidence_fields
-from jai.services.reporting import book_balance, book_close
+from jai.services.reporting import book_balance
 from jai.services.reporting.book_balance_sources import ZERO, reference_key
 from jai.services.reporting.book_close_snapshot import read_frozen_worksheet_on_snapshot
 from jai.services.reporting.pl import _persisted_basis_currency
@@ -96,6 +96,7 @@ def shared_reference(source: FundingSource, target: Evidence) -> bool:
 
 async def private_expenses(
     session: AsyncSession, years: dict[int, BookYear], company_currency: str,
+    *, currency_overrides: dict[int, str],
 ) -> list[FundingSource]:
     rows = (await session.execute(
         select(Expense, FixedAsset, MileageTrip)
@@ -126,7 +127,9 @@ async def private_expenses(
         posted = Decimal(str(trip.calculated_amount)) if trip is not None else gross
         currency = _persisted_basis_currency(expense.currency, expense.exchange_rate)
         book = years.get(day.year)
-        book_currency = book.currency if book and book.currency else company_currency
+        book_currency = currency_overrides.get(
+            day.year, (book.currency if book else None) or company_currency,
+        )
         sources.append(FundingSource(
             expense_id=expense.id, date=day, trip_id=trip.id if trip else None,
             asset_id=asset.id if asset else None, recurring_expense_id=expense.recurring_expense_id,
@@ -210,7 +213,8 @@ async def bank_evidence(
                 date=day, bank_entry_id=entry.id, amount=abs(entry.amount),
                 reference=display_text(fact.entry.description),
                 version=digest(
-                    day, entry.amount, sorted(fact.booking_days), links.get(entry.id, 0),
+                    day, entry.amount, sorted(fact.booking_days),
+                    links.get(entry.id, 0) if purchases.get(entry.id) else 0,
                     versions.get(entry.id, 0),
                     sorted((year, _reopen_count(years.get(year))) for year in touched_years),
                 ),
@@ -285,9 +289,11 @@ async def read_m21_owner_cell(
     session: AsyncSession, company_id: UUID, year: int,
 ) -> tuple[str, BookAmount]:
     """Resolve whether the original M21 ledger actually recognizes the supplement."""
+    from jai.services.reporting.book_close import read_prior_close_basis
+
     worksheet = await book_balance.project_annual_worksheet_on_snapshot(
         session, book_balance.identify_book_year(company_id, year),
-        book_close.read_prior_close_basis,
+        read_prior_close_basis, include_private_funding=False,
     )
     cell = next(item.period for item in worksheet.balance_sheet.rows
                 if item.id == "owner_contributions")
@@ -310,9 +316,10 @@ async def _read_frozen_owner_cell(session: AsyncSession, book: BookYear) -> tupl
 async def supplement_evidence(
     session: AsyncSession, sources: list[FundingSource],
     company_id: UUID, read_owner_cell: OwnerSupplementCellReader,
+    override: tuple[BookYear, BookSupplementDecisionRecord | None] | None = None,
 ) -> list[Evidence]:
     decision = BookSupplementDecisionRecord
-    rows = (await session.execute(
+    rows = list((await session.execute(
         select(BookYear, decision)
         .join(decision, and_(
             decision.company_id == BookYear.company_id, decision.book_year_id == BookYear.id,
@@ -320,7 +327,12 @@ async def supplement_evidence(
         .where(decision.row_id == "owner_contributions", decision.position == "period")
         .distinct(BookYear.year)
         .order_by(BookYear.year, decision.version.desc())
-    )).tuples()
+    )).tuples())
+    if override is not None:
+        book, row = override
+        rows = [pair for pair in rows if pair[0].year != book.year]
+        if row is not None:
+            rows.append((book, row))
     result = []
     for book, row in rows:
         if row.kind != "amount" or row.amount is None or row.amount <= ZERO:

@@ -68,6 +68,7 @@ from jai.schemas.income_tax import (
     BookYearIdentity,
     IncomeTaxSourceKind,
 )
+from jai.schemas.private_funding import BookOwnerFundingTotals
 from jai.services import book_guard
 from jai.services.reporting import book_balance, filing, income_tax
 from jai.services.reporting.book_balance_sources import ZERO
@@ -95,6 +96,7 @@ from jai.services.reporting.book_close_snapshot import (
 from jai.services.reporting.book_close_snapshot import (
     read_frozen_worksheet_on_snapshot as read_frozen_worksheet_on_snapshot,
 )
+from jai.services.reporting.private_funding import book_funding_basis, book_funding_facts
 from jai.services.storage import Storage
 
 CLOSE_TIMEZONE = ZoneInfo("Europe/Amsterdam")
@@ -476,7 +478,21 @@ async def compare_versions(
                     if amount is not None and previous_amount is not None else None
                 ),
             ))
+    before_funding = previous_books.worksheet.balance_sheet.private_funding
+    after_funding = current_books.worksheet.balance_sheet.private_funding
     return BookCloseVersionComparison(
+        previous_owner_funding=(
+            BookOwnerFundingTotals.model_validate(before_funding.model_dump())
+            if before_funding else None
+        ),
+        current_owner_funding=(
+            BookOwnerFundingTotals.model_validate(after_funding.model_dump())
+            if after_funding else None
+        ),
+        funding_sources_changed=(
+            (book_funding_facts(before_funding) if before_funding else None)
+            != (book_funding_facts(after_funding) if after_funding else None)
+        ),
         book_year=identity,
         previous=previous_summary.model_copy(
             update={"reopened": audits.get(previous_version)},
@@ -628,11 +644,40 @@ def _balance_issues(worksheet: AnnualIncomeTaxWorksheet) -> Iterator[BookCloseIs
     for check_code, position, amount in checks:
         if amount is not None and amount != ZERO:
             yield _issue(identity, check_code, position=position, amount=amount)
+    unresolved_funding = False
+    if sheet.private_funding is not None:
+        seen_frozen_targets = set()
+        for overlap in sheet.private_funding.frozen_overlaps:
+            target = overlap.target
+            if target.id in seen_frozen_targets:
+                continue
+            seen_frozen_targets.add(target.id)
+            unresolved_funding = True
+            yield _issue(
+                identity, "private_funding_overlap", kind="private_funding",
+                target="private_funding", resource_id=target.id, reference=target.reference,
+                row_id="owner_contributions", position="period", amount=target.amount,
+            )
+        for item in sheet.private_funding.items:
+            if item.net_amount is None:
+                funding_code: BookCloseIssueCode = "private_funding_basis_missing"
+            elif any(pair.state != "resolved" for pair in item.overlaps):
+                funding_code = "private_funding_overlap"
+            else:
+                continue
+            unresolved_funding = True
+            yield _issue(
+                identity, funding_code, kind="private_funding", target="private_funding",
+                resource_id=item.source.expense_id, reference=item.source.reference,
+                row_id="owner_contributions", position="period", amount=item.source.amount,
+            )
     for row_id, position, cell in _cells(worksheet):
         code: BookCloseIssueCode | None = None
         if cell.supplement_status == "needs_review":
             code = "book_input_needs_review"
-        elif cell.status == "unknown":
+        elif cell.status == "unknown" and not (
+            row_id == "owner_contributions" and unresolved_funding
+        ):
             code = "book_amount_unknown"
         if code is not None:
             yield _issue(
@@ -800,6 +845,7 @@ def _basis(
         [source.model_dump(mode="json", include={"id", "allocation_mode", "splits"})
          for source in worksheet.sources],
         accounting_issues,
+        book_funding_basis(sheet.private_funding) if sheet.private_funding else None,
     ])
 
 
@@ -872,7 +918,16 @@ def _freeze(worksheet: AnnualIncomeTaxWorksheet) -> AnnualIncomeTaxWorksheet:
         cell.can_edit = False
         cell.can_mark_not_applicable = False
     frozen.balance_sheet.opening_basis.provisional = False
-    frozen.balance_sheet.equity_check.provisional = False
+    sheet = frozen.balance_sheet
+    sheet.legacy_funding_close = None
+    sheet.legacy_owner_contributions = None
+    if sheet.private_funding is not None:
+        sheet.private_funding.closed = True
+        for item in sheet.private_funding.items:
+            for pair in item.overlaps:
+                pair.allowed_actions = []
+                pair.maximum_coverage = None
+    sheet.equity_check.provisional = False
     return frozen
 
 

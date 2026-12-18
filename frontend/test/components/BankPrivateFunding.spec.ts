@@ -10,9 +10,11 @@ import zh from '../../src/locales/zh.json'
 import BankPrivateFunding from '../../src/views/bank/BankPrivateFunding.vue'
 import BankOwnerMovements from '../../src/views/bank/BankOwnerMovements.vue'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
+import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
 import { bankReviewScope } from '../../src/router/bankReviewNavigation'
 import { useAuthStore } from '../../src/stores/auth'
 import { worklistSnapshot } from '../fixtures/bankWorklist'
+import { savedVersion } from '../fixtures/bookYearClose'
 import type { PrivateFundingPreview } from '../../src/api/privateFunding'
 import type { components } from '../../src/api/schema'
 
@@ -51,23 +53,28 @@ function json(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), { status })
 }
 
-async function setup(withMovements = false) {
+async function setup(withMovements = false, focusSource?: string) {
   vi.stubGlobal('fetch', fetchMock)
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/bank-ledger', name: 'bank-ledger', component: { template: '<div />' } },
     { path: '/expenses/:id/edit', name: 'expense-edit', component: { template: '<div />' } },
+    { path: '/reports/income-tax', name: 'report-income-tax', component: { template: '<div />' } },
+    { path: '/reports/income-tax/:year/book-versions', name: 'report-book-year-versions', component: { template: '<div />' } },
   ] })
-  await router.push({ name: 'bank-ledger', query: { year: '2026', view: 'deferred', page: '2' } })
+  await router.push({ name: 'bank-ledger', query: { year: '2026', view: 'deferred', page: '2', funding_source: focusSource } })
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   const refreshVersion = ref(0)
   wrapper = mount({
     render: () => h(NConfigProvider, { locale: enUS, dateLocale: dateEnUS, theme: darkTheme }, {
       default: () => withMovements
-        ? h(BankOwnerMovements, { ledgerYear: 2026, refreshVersion: 0, reviewingEntryId: null })
+        ? h(BankOwnerMovements, {
+            ledgerYear: 2026, refreshVersion: 0, reviewingEntryId: null,
+            fundingYear: focusSource ? 2026 : undefined,
+          })
         : h(BankPrivateFunding, { year: 2026, refreshVersion: refreshVersion.value }),
     }),
   }, { attachTo: document.body, global: { plugins: [router, i18n] } })
-  return { wrapper, i18n, refreshVersion }
+  return { wrapper, i18n, refreshVersion, router }
 }
 
 function button(view: VueWrapper, label: string) {
@@ -383,6 +390,310 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     expect(view.text()).toContain('Keep this funding draft')
     expect(view.text()).toContain('100.00')
     expect(fetchMock.mock.calls.filter(([url]) => url === path)).toHaveLength(4)
+  })
+
+  it.each([1440, 320])('identifies movement and book totals as the year filter changes at %i px', async width => {
+    vi.stubGlobal('innerWidth', width)
+    const movementsPath = '/api/v1/bank/owner-movements'
+    const funding = structuredClone(preview)
+    funding.manual_contributions = '0.00'
+    funding.items[0].overlaps = []
+    funding.purchases.unresolved_sources = 0
+    funding.mileage = { ...baseSubtotal, gross: '25.00', net: '25.00' }
+    fetchMock.mockImplementation(async url => {
+      if (url === path) return json(funding)
+      const request = new URL(String(url), window.location.origin)
+      const fundingYear = request.pathname.match(/^\/api\/v1\/reports\/income-tax\/(\d+)\/private-funding$/)
+      if (fundingYear) return json({
+        ...funding, year: Number(fundingYear[1]), items: [], purchases: baseSubtotal, mileage: baseSubtotal,
+      })
+      if (request.pathname !== movementsPath) throw new Error(String(url))
+      const selected = request.searchParams.get('year')
+      return json({
+        items: [], year: selected === null ? null : Number(selected),
+        contributions: selected === '2026' ? '146.00' : '0.00',
+        contribution_currency: 'EUR', drawings: '0.00',
+      })
+    })
+    const { wrapper: view, i18n } = await setup(true, width === 320 ? purchase : undefined)
+    await flushPromises()
+    if (width === 320) {
+      expect(document.activeElement?.id).toBe('private-funding-heading')
+      expect(view.get('.funding-totals').text()).toContain('25.00')
+    }
+
+    const expectTotals = (messages: typeof en.bankDecision, annual: boolean, amount: string) => {
+      const totals = view.get('.bank-owner-totals')
+      expect(totals.get('dt').text()).toBe(annual ? messages.annualBookContributions : messages.movementContributions)
+      expect(totals.get('dd').text()).toBe(`${amount} EUR`)
+      expect(view.get('.n-empty').text()).toBe(messages.noMovements)
+      if (annual) {
+        expect(view.get('#bank-owner-contribution-scope').text()).toBe(messages.annualBookContributionScope)
+      } else {
+        expect(view.find('#bank-owner-contribution-scope').exists()).toBe(false)
+      }
+    }
+    expect(view.get('#bank-owner-summary-period').text()).toBe(en.bankDecision.allYears)
+    expectTotals(en.bankDecision, false, '0.00')
+    const year = view.get<HTMLInputElement>('#bank-owner-year')
+    const apply = async (label: string) => {
+      button(view, label).get<HTMLButtonElement>('button').element.click()
+      await flushPromises()
+    }
+
+    for (const [selected, annual] of [['1999', false], ['2000', true], ['2100', true], ['2101', false]] as const) {
+      await year.setValue(selected)
+      await apply(en.bankDecision.applyYear)
+      expectTotals(en.bankDecision, annual, '0.00')
+    }
+    await year.setValue('2026')
+    await apply(en.bankDecision.applyYear)
+    expectTotals(en.bankDecision, true, '146.00')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expectTotals(zh.bankDecision, true, '146.00')
+
+    year.element.focus()
+    await flushPromises()
+    await view.get('.bank-decision-year [data-clear]').trigger('click')
+    expect(year.element.value).toBe('')
+    await apply(zh.bankDecision.applyYear)
+    expect(view.get('#bank-owner-summary-period').text()).toBe(zh.bankDecision.allYears)
+    expectTotals(zh.bankDecision, false, '0.00')
+    expect(fetchMock.mock.calls.map(([url]) => url).filter(url => String(url).startsWith(movementsPath))).toEqual([
+      movementsPath, ...['1999', '2000', '2100', '2101', '2026'].map(year => `${movementsPath}?year=${year}`),
+      movementsPath,
+    ])
+  })
+
+  it('focuses a close blocker and refreshes the selected annual total after reviewing it', async () => {
+    const resolved = structuredClone(preview)
+    resolved.purchases = { ...baseSubtotal, gross: '121.00', covered: '121.00' }
+    resolved.mileage = { ...baseSubtotal, gross: '25.00', net: '25.00' }
+    resolved.items = []
+    let confirmed = false
+    fetchMock.mockImplementation(async (resource, options) => {
+      const url = String(resource)
+      if (url === path) return json(preview)
+      if (url === path + '/decisions' && options?.method === 'PUT') {
+        confirmed = true
+        return json(resolved)
+      }
+      if (url.startsWith('/api/v1/bank/owner-movements')) {
+        return json({
+          items: [], year: url.includes('year=2026') ? 2026 : null,
+          contributions: confirmed ? '146.00' : null, contribution_currency: 'EUR', drawings: '0.00',
+        })
+      }
+      throw new Error(url)
+    })
+    const { wrapper: view, i18n } = await setup(true, purchase)
+    await flushPromises()
+    expect(document.activeElement?.id).toBe(`funding-expense-${purchase}`)
+    await view.get('#bank-owner-year').setValue('2026')
+    await view.get('#bank-owner-year').element.closest('form')?.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true }),
+    )
+    await flushPromises()
+    expect(view.get('.bank-owner-totals dd').text()).toContain('—')
+    const action = button(view, en.privateFunding.action.already_recorded)
+    expect(action.element.classList.contains('n-button')).toBe(true)
+    await action.trigger('click')
+    await view.get('#private-funding-reason').setValue('Synthetic overlap verified')
+    await button(view, en.privateFunding.save).trigger('click')
+    await flushPromises()
+    expect(view.get('.bank-owner-totals dd').text()).toContain('146.00')
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('year=2026')).length)
+      .toBeGreaterThanOrEqual(2)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(view.get('.funding-totals').text()).toContain(zh.privateFunding.covered)
+    expect(view.get('.funding-totals').text()).toContain('121.00')
+  })
+
+  it.each([true, false])('keeps the ledger scope and focus through a closed worksheet round trip (legacy: %s)', async legacy => {
+    const funding = { ...preview, closed: true, legacy_snapshot: legacy, items: [] }
+    const worksheet = {
+      ...savedVersion.worksheet,
+      balance_sheet: {
+        ...savedVersion.worksheet.balance_sheet,
+        ...(legacy ? {} : { private_funding: funding }),
+      },
+    }
+    const worksheetApi = '/api/v1/reports/income-tax/2026'
+    const reviewPath = '/api/v1/bank/review'
+    const scope = {
+      year: '2025', view: 'deferred', page: '2', funding_year: '2026',
+      return_close_year: '2027', return_close_group: 'blocker',
+    }
+    const source = {
+      id: purchase, label: 'Synthetic account', iban: 'NL69TEST0000000001', currency: 'EUR',
+      replaces_source_id: null, opening: null,
+    }
+    fetchMock.mockImplementation(async url => {
+      const request = String(url)
+      if (request === path) return json(funding)
+      if (request === worksheetApi) return json(worksheet)
+      if (request === '/api/v1/bank/entries?include_entries=false') {
+        return json({ entries: [], sources: [source], balances: [] })
+      }
+      if (request === '/api/v1/bank/owner-movements') {
+        return json({ items: [], year: null, contributions: '0.00', drawings: '0.00' })
+      }
+      if (request.startsWith(reviewPath + '?')) {
+        return json({ ...worklistSnapshot([]), page: 2, total: 26, ledger_count: 26 })
+      }
+      throw new Error(`Unexpected request ${request}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const pinia = createPinia()
+    useAuthStore(pinia).user = { id: purchase, email: 'synthetic@example.test', role: 'owner' }
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/bank-ledger', name: 'bank-ledger', component: BankLedger, props: ({ query }) => ({
+        fundingYear: Number(query.funding_year), ...bankReviewScope(query),
+      }) },
+      { path: '/bank-ledger/imports', name: 'bank-imports', component: { template: '<div />' } },
+      { path: '/reports/income-tax', name: 'report-income-tax', component: IncomeTaxWorksheet },
+      { path: '/reports/income-tax/:year/filing', name: 'report-income-tax-filing', component: { template: '<div />' } },
+      { path: '/reports/income-tax/:year/pre-close', name: 'report-book-year-preview', component: { template: '<div />' } },
+      { path: '/expenses/:id/edit', name: 'expense-edit', component: { template: '<div />' } },
+      { path: '/invoices/:id/edit', name: 'invoice-edit', component: { template: '<div />' } },
+      { path: '/fixed-assets', name: 'fixed-asset-register', component: { template: '<div />' } },
+      { path: '/bank-ledger/imports/:id', name: 'bank-import-preview', component: { template: '<div />' } },
+    ] })
+    await router.push({ name: 'bank-ledger', query: { ...scope, reason: 'Synthetic private memo' } })
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
+    wrapper = mount({
+      render: () => h(NConfigProvider, { locale: enUS, dateLocale: dateEnUS, theme: darkTheme }, () => h(RouterView)),
+    }, { attachTo: document.body, global: { plugins: [pinia, router, i18n], stubs: { transition: false } } })
+    const view = wrapper
+    await flushPromises()
+    const link = (label: string) => {
+      const control = view.findAll<HTMLAnchorElement>('a.n-button').find(anchor => anchor.text() === label)
+      if (!control) throw new Error(`Missing route button ${label}`)
+      return control
+    }
+    expect(view.text().includes(en.privateFunding.legacySnapshot)).toBe(legacy)
+    const toWorksheet = link(en.privateFunding.openWorksheet)
+    toWorksheet.element.focus()
+    expect(document.activeElement).toBe(toWorksheet.element)
+    await toWorksheet.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({
+      year: '2026', return_funding_year: '2026', return_funding_scope: '2025',
+      view: 'deferred', page: '2', return_close_year: '2027', return_close_group: 'blocker',
+    })
+    const row = 'book-row-owner_contributions-period'
+    expect(router.currentRoute.value.hash).toBe(`#${row}`)
+    expect(document.activeElement?.id).toBe(row)
+
+    const returnToLedger = link(en.privateFunding.return)
+    returnToLedger.element.focus()
+    expect(document.activeElement).toBe(returnToLedger.element)
+    await returnToLedger.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('bank-ledger')
+    expect(router.currentRoute.value.query).toEqual(scope)
+    expect(document.activeElement?.id).toBe('private-funding-heading')
+    expect(link(en.privateFunding.openWorksheet).exists()).toBe(true)
+    const reviewRequests = fetchMock.mock.calls.map(([url]) => String(url)).filter(url => url.startsWith(reviewPath + '?'))
+    expect(reviewRequests.length).toBeGreaterThanOrEqual(2)
+    for (const url of reviewRequests) {
+      const { searchParams } = new URL(url, window.location.origin)
+      expect([searchParams.get('year'), searchParams.get('view'), searchParams.get('page')])
+        .toEqual(['2025', 'deferred', '2'])
+    }
+    const returnToPreclose = link(en.bankReview.returnToClose)
+    expect(returnToPreclose.attributes('href')).toBe('/reports/income-tax/2027/pre-close#close-blocker-heading')
+    await returnToPreclose.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('report-book-year-preview')
+    expect(router.currentRoute.value.params.year).toBe('2027')
+    expect(router.currentRoute.value.hash).toBe('#close-blocker-heading')
+  })
+
+  it('shows later bank evidence with frozen contributions and a keyboard-reachable source', async () => {
+    fetchMock.mockResolvedValueOnce(json({
+      ...preview, closed: true, items: [],
+      purchases: { ...baseSubtotal, gross: '121.00', covered: '121.00' },
+      later_conflicts: [{
+        expense_id: purchase, bank_entry_id: movement, booking_on: '2027-01-03',
+        expense_reference: 'Synthetic late reimbursement', code: 'REIMBURSEMENT_LINK',
+      }],
+    }))
+    const { wrapper: view, router } = await setup()
+    const visits = vi.fn()
+    router.afterEach((to, _from, failure) => {
+      if (!failure && to.query.entry === movement) visits()
+    })
+    await button(view, en.privateFunding.open).trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain(en.privateFunding.laterConflicts)
+    expect(view.get('.funding-totals').text()).toContain('121.00')
+    expect(view.findAllComponents(NButton).map(item => item.text()))
+      .not.toContain(en.privateFunding.action.already_recorded)
+    const source = view.get<HTMLAnchorElement>('a[data-funding-source-link]')
+    source.element.focus()
+    expect(document.activeElement).toBe(source.element)
+    expect(source.attributes('href')).toContain(`entry=${movement}`)
+    expect(source.text()).toBe(en.bookYear.resolution.bank_entry)
+    await source.trigger('click')
+    await flushPromises()
+    await source.trigger('click')
+    await flushPromises()
+    expect(visits).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['MANUAL', 'BANK', 'SUPPLEMENT'] as const)('opens the %s overlap target from either year', async kind => {
+    const target = {
+      ...preview.items[0].overlaps[0].target, kind, bank_entry_id: kind === 'BANK' ? movement : null,
+      reference: 'LONG-SYNTHETIC-EVIDENCE-'.repeat(18),
+    }
+    const overlap = {
+      target, expense_id: purchase, expense_reference: 'MAPLE-001',
+      source_year: 2025, code: 'SHARED_EVIDENCE',
+    } as const
+    fetchMock.mockResolvedValueOnce(json({
+      ...preview, items: [], purchases: baseSubtotal, frozen_overlaps: [overlap],
+    }))
+    const { wrapper: view, i18n, router } = await setup(false, movement)
+    await router.replace({ query: { ...router.currentRoute.value.query, return_close_year: '2026', return_close_group: 'blocker' } })
+    await button(view, en.privateFunding.open).trigger('click')
+    await flushPromises()
+    const conflict = view.get(`[data-funding-conflict="${movement}"]`)
+    expect(document.activeElement).toBe(conflict.element)
+    expect(view.text()).toContain('Sources needing review: 1')
+    expect(view.text()).not.toContain(en.privateFunding.empty)
+    const source = conflict.get<HTMLAnchorElement>('[data-funding-source-link]')
+    source.element.focus()
+    expect(document.activeElement).toBe(source.element)
+    expect(source.text()).toBe(en.privateFunding.reviewContribution)
+    const targetPart = kind === 'MANUAL' ? `movement=${movement}`
+      : kind === 'BANK' ? `entry=${movement}` : '#book-row-owner_contributions-period'
+    expect(source.attributes('href')).toContain(targetPart)
+    expect(source.attributes('href')).toContain('return_close_year=2026')
+    const history = conflict.get('a[href*="book-versions"]')
+    expect(history.attributes('href')).toContain('/2025/book-versions')
+    expect(history.attributes('href')).toContain('return_funding_year=2026')
+    expect(history.attributes('href')).toContain('view=deferred&page=2')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(source.text()).toBe(zh.privateFunding.reviewContribution)
+    await history.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.params.year).toBe('2025')
+    expect(router.currentRoute.value.query.return_funding_source).toBe(movement)
+
+    fetchMock.mockResolvedValueOnce(json({
+      ...preview, closed: true, items: [], purchases: baseSubtotal,
+      later_conflicts: [{ ...overlap, bank_entry_id: target.bank_entry_id, booking_on: target.date }],
+    }))
+    await router.back()
+    await flushPromises()
+    await button(view, zh.privateFunding.refresh).trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain(zh.privateFunding.laterConflicts)
+    expect(view.get('[data-funding-source-link]').attributes('href')).toContain(targetPart)
   })
 
   it('keeps entered evidence on stale response and requires a newly confirmed basis', async () => {

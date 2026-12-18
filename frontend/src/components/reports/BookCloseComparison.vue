@@ -7,6 +7,7 @@ import {
   bookAccrualSourceAnchor, bookBankAccountAnchor, bookBankEntryAnchor, bookOwnerMovementAnchor, bookVersionLink,
 } from './bookYearNavigation'
 import BookYearTime from './BookYearTime.vue'
+import BookOwnerFundingTotals from './BookOwnerFundingTotals.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 
 const props = defineProps<{ comparison: BookCloseVersionComparison }>()
@@ -73,6 +74,18 @@ function rowLabel(change: BookCloseVersionComparison['changes'][number]) {
         </dl>
       </div>
     </div>
+    <section v-if="comparison.previous_owner_funding || comparison.current_owner_funding"
+      aria-labelledby="book-comparison-funding">
+      <h2 id="book-comparison-funding">{{ t('privateFunding.summaryTitle') }}</h2>
+      <p v-if="comparison.funding_sources_changed">{{ t('privateFunding.sourcesChanged') }}</p>
+      <template v-for="side in sides" :key="side">
+        <h3>{{ t('bookYear.version', { version: comparison[side].version }) }}</h3>
+        <BookOwnerFundingTotals v-if="comparison[`${side}_owner_funding`]"
+          :funding="comparison[`${side}_owner_funding`]!" />
+        <p v-else>{{ t('privateFunding.legacySnapshot') }}</p>
+      </template>
+    </section>
+
     <section data-comparison-section="amounts" aria-labelledby="book-comparison-amounts">
       <h2 id="book-comparison-amounts">{{ t('bookYear.comparison.amountChanges') }}</h2>
       <p v-if="!comparison.filing_rows_comparable">{{ t('bookYear.comparison.filingRowsSkipped') }}</p>

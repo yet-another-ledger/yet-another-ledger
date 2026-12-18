@@ -4,6 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import type { BookBalanceRow, BookBalanceSheet, BookPosition, IncomeTaxRow } from '../../api/incomeTax'
+import RouteButton from '../RouteButton.vue'
+import BookOwnerFundingTotals from './BookOwnerFundingTotals.vue'
+import { bookVersionLink } from './bookYearNavigation'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import IncomeTaxBookAmount from './IncomeTaxBookAmount.vue'
 
@@ -95,6 +98,22 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
       </dl>
     </details>
     <NAlert v-if="missingInputs" type="warning" role="status">{{ t('incomeTax.balance.missingInputs') }}</NAlert>
+
+    <section v-if="sheet.private_funding" class="funding-summary" aria-labelledby="book-funding-heading">
+      <h3 id="book-funding-heading">{{ t('privateFunding.summaryTitle') }}</h3>
+      <NAlert v-if="sheet.legacy_funding_close" type="info">
+        {{ t('privateFunding.legacyReopened') }}
+        <IncomeTaxAmount :amount="sheet.legacy_owner_contributions ?? null" />
+        <RouteButton :to="bookVersionLink(sheet.book_year.year, sheet.legacy_funding_close)" wrap>
+          {{ t('bookYear.version', { version: sheet.legacy_funding_close }) }}
+        </RouteButton>
+      </NAlert>
+      <BookOwnerFundingTotals :funding="sheet.private_funding" />
+      <RouteButton v-if="!readOnly && !sheet.private_funding.closed"
+        :to="{ name: 'bank-ledger', query: { funding_year: String(sheet.book_year.year) } }" wrap>
+        {{ t('privateFunding.open') }}
+      </RouteButton>
+    </section>
 
     <div class="book-table-wrapper" role="region" :aria-label="t('incomeTax.balance.positions')" tabindex="0">
       <table class="book-table" role="table" :aria-label="t('incomeTax.balance.positions')">
@@ -274,4 +293,6 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
   .book-mobile-label { display: block; font-size: 0.8rem; font-weight: 600; }
   .book-group { padding-block: 0; }
 }
+.funding-summary { display: grid; gap: .7rem; margin-block: 1rem; }
+.funding-summary > a { justify-self: start; }
 </style>

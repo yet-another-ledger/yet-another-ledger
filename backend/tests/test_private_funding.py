@@ -5,7 +5,9 @@ from decimal import Decimal
 from uuid import UUID
 
 from jai.models.private_funding import FundingResolutionRecord
-from jai.schemas.private_funding import FundingSource, FundingTarget
+from jai.schemas.income_tax import BookAmount
+from jai.schemas.private_funding import FundingSource, FundingTarget, PrivateFundingPreview
+from jai.services.reporting.book_balance_sources import project_owner_contributions
 from jai.services.reporting.private_funding import PairKey, _items, _subtotal
 from jai.services.reporting.private_funding_sources import Evidence
 
@@ -79,3 +81,29 @@ def test_read_rechecks_overallocated_coverage_and_prefers_newer_fact() -> None:
     assert second_item.covered_amount == Decimal("75")
     assert second_item.net_amount == Decimal("5")
     assert _subtotal([first_item, second_item]).unresolved_sources == 1
+
+def test_owner_contributions_add_only_uncovered_amounts_to_existing_book_total() -> None:
+    purchase = _source(1, "121")
+    trip = _source(2, "25").model_copy(update={"trip_id": UUID(int=4)})
+    recorded = _target(3, "121", purchase)
+    before = BookAmount(
+        native_amount=Decimal("121"), supplemental_amount=None, amount=Decimal("121"),
+        status="calculated", explanation_key="incomeTax.balance.status.calculated",
+        evidence=[], supplement=None, can_edit=True, can_mark_not_applicable=False,
+    )
+
+    def project(confirmed: bool, sources: list[FundingSource]) -> BookAmount:
+        coverage = dict([_decision(purchase, recorded, "121", 1)]) if confirmed else {}
+        first, second = _items(sources, [recorded], coverage, set())
+        preview = PrivateFundingPreview(
+            year=2026, closed=False, basis=VERSION, base_currency="EUR",
+            bank_contributions=Decimal("0"), manual_contributions=Decimal("121"),
+            purchases=_subtotal([first]), mileage=_subtotal([second]), items=[first, second],
+        )
+        return project_owner_contributions(before, preview)
+
+    assert project(False, [purchase, trip]).amount is None
+    assert project(True, [purchase, trip]).amount == Decimal("146")
+    assert project(True, [purchase, trip]).evidence[1].source_id == str(trip.trip_id)
+    missing = trip.model_copy(update={"amount": None})
+    assert project(True, [purchase, missing]).amount is None

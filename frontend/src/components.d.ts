@@ -17,6 +17,7 @@ declare module 'vue' {
     AppLayout: typeof import('./components/AppLayout.vue')['default']
     BatteryAuditSnapshot: typeof import('./components/battery/BatteryAuditSnapshot.vue')['default']
     BookCloseComparison: typeof import('./components/reports/BookCloseComparison.vue')['default']
+    BookOwnerFundingTotals: typeof import('./components/reports/BookOwnerFundingTotals.vue')['default']
     BookYearBankEntryEvidence: typeof import('./components/reports/BookYearBankEntryEvidence.vue')['default']
     BookYearClosedAlert: typeof import('./components/reports/BookYearClosedAlert.vue')['default']
     BookYearCoverage: typeof import('./components/reports/BookYearCoverage.vue')['default']

@@ -58,6 +58,7 @@ from jai.services.bank_owner_history import (
 )
 from jai.services.bank_review_history import resolve_classified_deferral
 from jai.services.money import quantize_to_minor_unit
+from jai.services.reporting.private_funding import guard_frozen_coverage
 
 _OWNER_CLASSIFICATIONS = {"OWNER_CONTRIBUTION", "OWNER_DRAWING"}
 
@@ -190,6 +191,7 @@ class _DecisionWrite:
             if current.recognized_date is not None:
                 years.add(current.recognized_date.year)
             await book_guard.guard_years(self.session, *years)
+            await guard_frozen_coverage(self.session, bank_entry=facts.entry.id)
         if classification == "PRIVATE_REIMBURSEMENT" and facts.entry.amount >= 0:
             raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
         if classification == "REIMBURSEMENT_RETURN" and facts.entry.amount <= 0:
@@ -281,7 +283,25 @@ async def list_movements(
     include_voided: bool = False,
 ) -> BankOwnerMovementList:
     await _begin_read(session, company_id)
-    return await movement_list(session, year, include_voided=include_voided)
+    movements = await movement_list(session, year, include_voided=include_voided)
+    if year is None or not 2000 <= year <= 2100:
+        return movements
+    from jai.services.reporting.book_balance import (
+        identify_book_year,
+        project_annual_worksheet_on_snapshot,
+    )
+    from jai.services.reporting.book_close import read_prior_close_basis
+    from jai.services.reporting.book_close_snapshot import read_active_closes
+
+    close = (await read_active_closes(session, [year])).get(year)
+    worksheet = close.snapshot.worksheet if close else await project_annual_worksheet_on_snapshot(
+        session, identify_book_year(company_id, year), read_prior_close_basis,
+    )
+    sheet = worksheet.balance_sheet
+    return movements.model_copy(update={
+        "contributions": sheet.equity_check.owner_contributions,
+        "contribution_currency": sheet.currency,
+    })
 
 
 async def create_movement(
@@ -353,19 +373,19 @@ async def _change_manual(
         raise _conflict(
             "BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version, movement_version=current.version,
         )
-    if revision is None:
-        await book_guard.guard_years(session, current.movement_date.year)
-    elif (
+    if revision is None or (
         revision.movement_date != current.movement_date
         or revision.direction != current.direction
         or revision.amount != current.amount
     ):
+        new_year = revision.movement_date.year if revision else current.movement_date.year
         await book_guard.guard_years(
-            session, current.movement_date.year, revision.movement_date.year,
-            new_history_year=revision.movement_date.year
-            if revision.movement_date.year < current.movement_date.year else None,
+            session, current.movement_date.year, new_year,
+            new_history_year=new_year if new_year < current.movement_date.year else None,
         )
-        await _check_bank_candidates(session, revision, current.version)
+        await guard_frozen_coverage(session, ("MANUAL", movement_id))
+        if revision is not None:
+            await _check_bank_candidates(session, revision, current.version)
     row = write.record_movement(
         movement_id, current.version, revision or current,
         "REVISE" if revision is not None else "VOID", body.reason,
@@ -442,6 +462,8 @@ async def _change_transfer(
     await book_guard.guard_years(
         session, *(facts[row.id].effective_years() | facts[counterpart.id].effective_years()),
     )
+    await guard_frozen_coverage(session, bank_entry=row.id)
+    await guard_frozen_coverage(session, bank_entry=counterpart.id)
     await write.record_classification(
         facts[row.id], current.version, body.classification, body.reason,
         counterpart_id=counterpart_id if starting else None,
@@ -545,6 +567,7 @@ async def link_manual(
     await lock_sources(session, row)
     facts = (await entry_facts(session, [row]))[entry_id]
     await book_guard.guard_years(session, manual.movement_date.year, *facts.effective_years())
+    await guard_frozen_coverage(session, ("MANUAL", manual.movement_id), bank_entry=entry_id)
     dates = manual_link_dates(facts)
     if not dates:
         raise _conflict("BANK_BOOKING_DATE_REQUIRED", current.version)
@@ -585,6 +608,7 @@ async def unlink_manual(
     await lock_sources(session, row)
     facts = (await entry_facts(session, [row]))[entry_id]
     await book_guard.guard_years(session, manual.movement_date.year, *facts.effective_years())
+    await guard_frozen_coverage(session, ("MANUAL", manual.movement_id), bank_entry=entry_id)
     write.record_movement(manual.movement_id, manual.version, manual, "UNLINK", body.reason)
     await write.record_classification(
         facts, current.version, "UNCLASSIFIED", body.reason, action="UNLINK_MANUAL",

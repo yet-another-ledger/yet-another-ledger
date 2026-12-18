@@ -32,6 +32,7 @@ from jai.schemas.income_tax import (
     IncomeTaxReferenceText,
     IncomeTaxSourceKind,
 )
+from jai.schemas.private_funding import BookOwnerFundingTotals
 
 type BookYearState = Literal["open", "closed"]
 BookYearTransitionConflictCode = Literal[
@@ -47,14 +48,15 @@ type BookCloseIssueCode = Literal[
     "accounting_basis_unavailable", "profit_loss_input_needs_review", "classification_unresolved",
     "import_conflicts_with_books", "import_needed_for_books", "pending_import",
     "optional_business_link_missing", "filing_edition_unavailable", "filing_inputs_pending",
+    "private_funding_basis_missing", "private_funding_overlap",
 ]
 type BookCloseSourceKind = Literal[
     "book_year", "book_row", "bank_source", "bank_import", "bank_entry", "fixed_asset",
-    "income_tax_row", "filing",
+    "income_tax_row", "filing", "private_funding",
 ]
 type BookCloseResolutionKind = Literal[
     "book_year", "worksheet", "book_amount", "bank_source", "bank_import",
-    "bank_entry", "fixed_asset", "income_tax_row", "filing",
+    "bank_entry", "fixed_asset", "income_tax_row", "filing", "private_funding",
 ]
 type BookBankCoverageStatus = Literal[
     "verified", "documented", "not_yet_open", "closed", "unresolved"
@@ -300,6 +302,9 @@ class BookCloseVersionComparison(BaseModel):
     bank_changes: list[BookCloseBankEntryChange] = Field(default_factory=list)
     account_changes: list[BookCloseBankAccountChange] = Field(default_factory=list)
     owner_movement_changes: list[BookCloseOwnerMovementChange] = Field(default_factory=list)
+    previous_owner_funding: BookOwnerFundingTotals | None = None
+    current_owner_funding: BookOwnerFundingTotals | None = None
+    funding_sources_changed: bool = False
 
 
 class BookCloseBankEntryEvidence(BaseModel):

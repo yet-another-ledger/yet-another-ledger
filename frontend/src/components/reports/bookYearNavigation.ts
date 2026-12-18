@@ -1,9 +1,9 @@
-import type { LocationQuery, RouteLocationRaw } from 'vue-router'
+import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from 'vue-router'
 import type { BookCloseIssue } from '../../api/bookYears'
 import { bankAccountLink } from './useBookBankAccountDisplay'
 
-export function annualWorksheetLink(year: number, anchor?: string): RouteLocationRaw {
-  return { name: 'report-income-tax', query: { year: String(year) }, hash: anchor ? `#${anchor}` : '' }
+export function annualWorksheetLink(year: number, anchor?: string, query?: LocationQueryRaw): RouteLocationRaw {
+  return { name: 'report-income-tax', query: { ...query, year: String(year) }, hash: anchor ? `#${anchor}` : '' }
 }
 
 export function filingWorksheetLink(year: number): RouteLocationRaw {
@@ -78,6 +78,14 @@ export function bookCloseIssueLink(issue: BookCloseIssue, returnYear = issue.yea
       return { name: 'fixed-asset-register', query: { asset: resource, year: String(year) } }
     case 'book_amount':
       return annualWorksheetLink(year, row && position ? `book-row-${row}-${position}` : 'book-balance-heading')
+    case 'private_funding':
+      return {
+        name: 'bank-ledger',
+        query: {
+          funding_year: year.toString(), funding_source: resource,
+          return_close_year: returnYear.toString(), return_close_group: issue.severity,
+        },
+      }
     case 'income_tax_row':
       return annualWorksheetLink(year, row ? `income-tax-row-${row}` : 'unmapped-title')
     case 'filing':
@@ -108,6 +116,7 @@ export function privateFundingReturn(query: LocationQuery): RouteLocationRaw | u
     query: {
       funding_year: year, year: query.return_funding_scope, view: query.view, page: query.page,
       return_close_year: query.return_close_year, return_close_group: query.return_close_group,
+      funding_source: query.return_funding_source,
     },
   }
 }
