@@ -244,6 +244,8 @@ class BankReviewRiskGroup(BaseModel):
 
 class BankReviewRow(BankEntryRead):
     match: BankBusinessMatch | None = None
+    batch_classifiable: bool = False
+    batch_version: str | None = None
     direction: BankReviewDirection
     classification: BankClassification
     classification_version: int
@@ -334,6 +336,8 @@ class BankReviewList(BaseModel):
     )
 
     items: list[BankReviewRow]
+    batch_scope_version: str | None = None
+    batch_eligible_count: int = 0
     counts: BankReviewCounts
     total: int
     signed_total: Decimal

@@ -160,6 +160,25 @@ class _DecisionWrite:
                 self.session, self.company_id, self.actor_id, facts, version + 1, reason,
             )
 
+    async def validate_unpaired_classification(
+        self,
+        facts: EntryFacts,
+        current: BankClassificationRevisionRead,
+        classification: BankClassification,
+    ) -> None:
+        if current.manual_movement_id is not None:
+            raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
+        if classification == "INTERNAL_TRANSFER" or current.counterpart_entry_id is not None:
+            raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
+        recognized = facts.entry.booking_date if classification in _OWNER_CLASSIFICATIONS else None
+        if classification != current.classification or recognized != current.recognized_date:
+            years = facts.effective_years()
+            if current.recognized_date is not None:
+                years.add(current.recognized_date.year)
+            await book_guard.guard_years(self.session, *years)
+        if classification == "PRIVATE_REIMBURSEMENT" and facts.entry.amount >= 0:
+            raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
+
     async def finish_classification(self, entry_id: UUID) -> BankEntryClassificationRead:
         await self.session.flush()
         result = await classification_detail(self.session, entry_id)
@@ -167,14 +186,14 @@ class _DecisionWrite:
         return result
 
 
-async def _begin_write(
+async def begin_classification_write(
     session: AsyncSession, company_id: UUID, actor_id: UUID,
 ) -> _DecisionWrite:
     await book_guard.begin_write(session, company_id)
     return _DecisionWrite(session, company_id, actor_id, datetime.now(UTC))
 
 
-async def _lock_sources(session: AsyncSession, *entries: BankPostedEntry) -> None:
+async def lock_sources(session: AsyncSession, *entries: BankPostedEntry) -> None:
     # The same locks and order as posting and opening corrections. No writes
     # to the immutable bank entries are needed to establish this context.
     await session.execute(
@@ -194,7 +213,7 @@ async def _check_bank_candidates(
         posted = [entry for _, entry, _ in entries]
         # A new import can attach original evidence for additional date meanings.
         # Read the evidence under the same source locks as the forward check.
-        await _lock_sources(session, *posted)
+        await lock_sources(session, *posted)
         facts = await entry_facts(session, posted)
         for decision, entry, movement_date in entries:
             matches = [
@@ -252,7 +271,7 @@ async def list_movements(
 async def create_movement(
     session: AsyncSession, company_id: UUID, actor_id: UUID, body: BankOwnerMovementCreate,
 ) -> BankOwnerMovementDetail:
-    write = await _begin_write(session, company_id, actor_id)
+    write = await begin_classification_write(session, company_id, actor_id)
     if body.client_submission_id is not None:
         movement_id = await session.scalar(
             select(BankOwnerMovement.id).where(
@@ -310,7 +329,7 @@ async def _change_manual(
     body: BankDecisionVersionRequest,
     revision: BankOwnerMovementInput | None,
 ) -> BankOwnerMovementDetail:
-    write = await _begin_write(session, company_id, actor_id)
+    write = await begin_classification_write(session, company_id, actor_id)
     history = await manual_history(session, movement_id)
     current = history[-1]
     _check_manual_version(current, body.expected_version, current.version)
@@ -402,7 +421,7 @@ async def _change_transfer(
             "BANK_TRANSFER_MISMATCH", current.version, counterpart_version=other.version,
         )
 
-    await _lock_sources(session, row, counterpart)
+    await lock_sources(session, row, counterpart)
     facts = await entry_facts(session, [row, counterpart])
     await book_guard.guard_years(
         session, *(facts[row.id].effective_years() | facts[counterpart.id].effective_years()),
@@ -426,7 +445,7 @@ async def classify(
     session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
     body: BankEntryClassify,
 ) -> BankEntryClassificationRead:
-    write = await _begin_write(session, company_id, actor_id)
+    write = await begin_classification_write(session, company_id, actor_id)
     row, current = await _checked_entry(session, entry_id, body.expected_version)
     if current.manual_movement_id is not None:
         raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
@@ -435,16 +454,9 @@ async def classify(
     else:
         if body.counterpart_entry_id is not None or body.expected_counterpart_version is not None:
             raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
-        await _lock_sources(session, row)
+        await lock_sources(session, row)
         facts = (await entry_facts(session, [row]))[entry_id]
-        recognized = (
-            facts.entry.booking_date if body.classification in _OWNER_CLASSIFICATIONS else None
-        )
-        if body.classification != current.classification or recognized != current.recognized_date:
-            years = facts.effective_years()
-            if current.recognized_date is not None:
-                years.add(current.recognized_date.year)
-            await book_guard.guard_years(session, *years)
+        await write.validate_unpaired_classification(facts, current, body.classification)
         if body.classification in _OWNER_CLASSIFICATIONS:
             _check_booking_date(facts, current.version)
             direction = owner_direction(row.amount)
@@ -455,8 +467,6 @@ async def classify(
             candidates = await manual_candidates(session, facts.entry, manual_link_dates(facts))
             if body.distinct_manual_versions != {item.id: item.version for item in candidates}:
                 raise _conflict("BANK_MANUAL_CANDIDATES_CONFLICT", current.version)
-        if body.classification == "PRIVATE_REIMBURSEMENT" and row.amount >= 0:
-            raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
         await write.record_classification(facts, current.version, body.classification, body.reason)
     return await write.finish_classification(entry_id)
 
@@ -465,7 +475,7 @@ async def link_manual(
     session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
     body: BankOwnerHistoryLink,
 ) -> BankEntryClassificationRead:
-    write = await _begin_write(session, company_id, actor_id)
+    write = await begin_classification_write(session, company_id, actor_id)
     row, current = await _checked_entry(session, entry_id, body.expected_version)
     manual = (await manual_history(session, body.manual_movement_id))[-1]
     _check_manual_version(manual, body.expected_movement_version, current.version)
@@ -478,7 +488,7 @@ async def link_manual(
             "BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version, movement_version=manual.version,
         )
 
-    await _lock_sources(session, row)
+    await lock_sources(session, row)
     facts = (await entry_facts(session, [row]))[entry_id]
     await book_guard.guard_years(session, manual.movement_date.year, *facts.effective_years())
     dates = manual_link_dates(facts)
@@ -511,14 +521,14 @@ async def unlink_manual(
     session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
     body: BankOwnerHistoryUnlink,
 ) -> BankEntryClassificationRead:
-    write = await _begin_write(session, company_id, actor_id)
+    write = await begin_classification_write(session, company_id, actor_id)
     row, current = await _checked_entry(session, entry_id, body.expected_version)
     if current.manual_movement_id is None:
         raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
     manual = (await manual_history(session, current.manual_movement_id))[-1]
     _check_manual_version(manual, body.expected_movement_version, current.version)
     assert manual.bank_entry_id == entry_id  # Both associations were committed atomically.
-    await _lock_sources(session, row)
+    await lock_sources(session, row)
     facts = (await entry_facts(session, [row]))[entry_id]
     await book_guard.guard_years(session, manual.movement_date.year, *facts.effective_years())
     write.record_movement(manual.movement_id, manual.version, manual, "UNLINK", body.reason)

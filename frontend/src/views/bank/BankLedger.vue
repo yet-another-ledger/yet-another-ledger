@@ -95,11 +95,19 @@ const ownerRefreshVersion = ref(0)
 const entryRefreshVersion = ref(0)
 
 const reviewNavigationBlocked = computed(() => reviewBlocked.value || advancingReview.value)
+function allowNavigation() {
+  if (!auth.user) {
+    worklistComponent.value?.allowBatchNavigation(true)
+    return true
+  }
+  return !reviewNavigationBlocked.value && (worklistComponent.value?.allowBatchNavigation() ?? true)
+}
+
 if (inject(matchedRouteKey, undefined)) {
-  onBeforeRouteLeave(() => !auth.user || !reviewNavigationBlocked.value)
-  onBeforeRouteUpdate((to, from) => !auth.user || !reviewNavigationBlocked.value ||
-    (['entry', 'account', 'movement', 'year', 'view', 'return_close_year', 'return_close_group']
-      .every(key => to.query[key] === from.query[key])))
+  onBeforeRouteLeave(allowNavigation)
+  onBeforeRouteUpdate((to, from) =>
+    ['entry', 'account', 'movement', 'year', 'view', 'return_close_year', 'return_close_group']
+      .every(key => to.query[key] === from.query[key]) || allowNavigation())
 }
 
 const sources = computed(() => ledger.value?.sources ?? [])

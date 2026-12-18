@@ -2320,6 +2320,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank/review/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Select Bank Batch */
+        post: operations["select_bank_batch_api_v1_bank_review_selection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/batches/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Bank Batch */
+        post: operations["preview_bank_batch_api_v1_bank_batches_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Commit Bank Batch */
+        post: operations["commit_bank_batch_api_v1_bank_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Bank Batch */
+        get: operations["get_bank_batch_api_v1_bank_batches__batch_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bank/review/{entry_id}": {
         parameters: {
             query?: never;
@@ -5187,6 +5255,262 @@ export interface components {
             source_reference: components["schemas"]["NonBlankText"];
         };
         BankAmountInput: number | string;
+        /** BankBatchChange */
+        BankBatchChange: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Reasons */
+            reasons: components["schemas"]["BatchExclusion"][];
+        };
+        /** BankBatchClosedYearConflictDetail */
+        BankBatchClosedYearConflictDetail: {
+            /**
+             * Code
+             * @constant
+             */
+            code: "BOOK_YEAR_CLOSED";
+            /** Affected Years */
+            affected_years: number[];
+            resolution: components["schemas"]["BookYearReopenResolution"];
+            /** Changes */
+            changes: components["schemas"]["BankBatchChange"][];
+        };
+        /** BankBatchClosedYearConflictResponse */
+        BankBatchClosedYearConflictResponse: {
+            detail: components["schemas"]["BankBatchClosedYearConflictDetail"];
+        };
+        /** BankBatchCommit */
+        BankBatchCommit: {
+            /**
+             * Command Id
+             * Format: uuid
+             */
+            command_id: string;
+            plan: components["schemas"]["BankBatchPlan"];
+            digest: components["schemas"]["BatchDigest"];
+        };
+        /** BankBatchConflictDetail */
+        BankBatchConflictDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "BANK_BATCH_SELECTION_STALE" | "BANK_BATCH_SELECTION_INVALID" | "BANK_BATCH_TOO_LARGE" | "BANK_BATCH_PREVIEW_STALE" | "BANK_BATCH_COMMAND_REUSED";
+            /** Changes */
+            changes?: components["schemas"]["BankBatchChange"][];
+            /**
+             * Resolution
+             * @enum {string}
+             */
+            resolution: "refresh_selection" | "refresh_preview" | "use_new_command";
+        };
+        /**
+         * BankBatchConflictResponse
+         * @example {
+         *       "detail": {
+         *         "changes": [],
+         *         "code": "BANK_BATCH_PREVIEW_STALE",
+         *         "resolution": "refresh_preview"
+         *       }
+         *     }
+         */
+        BankBatchConflictResponse: {
+            detail: components["schemas"]["BankBatchConflictDetail"];
+        };
+        /** BankBatchEntrySelection */
+        BankBatchEntrySelection: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            version: components["schemas"]["BatchDigest"];
+        };
+        /** BankBatchExplicitSelection */
+        BankBatchExplicitSelection: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "explicit";
+            /** Entries */
+            entries: components["schemas"]["BankBatchEntrySelection"][];
+        };
+        /** BankBatchItem */
+        BankBatchItem: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Booking Date */
+            booking_date: string | null;
+            /** Description */
+            description: string | null;
+            /** Amount */
+            amount: string;
+            before: components["schemas"]["BankClassification"];
+            after: components["schemas"]["BankClassification"];
+            /** Before Classification Version */
+            before_classification_version: number;
+            /** After Classification Version */
+            after_classification_version: number;
+            /** Link Version */
+            link_version: number;
+            /** Review Version */
+            review_version: number;
+            preserved_link: components["schemas"]["BankBusinessLinkRead"] | null;
+            /** Reasons */
+            reasons?: components["schemas"]["BatchExclusion"][];
+        };
+        /** BankBatchNotFoundResponse */
+        BankBatchNotFoundResponse: {
+            /**
+             * Detail
+             * @enum {string}
+             */
+            detail: "BANK_ENTRY_NOT_FOUND" | "BANK_SOURCE_NOT_FOUND" | "BANK_BATCH_NOT_FOUND";
+        };
+        /**
+         * BankBatchPlan
+         * @example {
+         *       "action": "classify_only",
+         *       "classification": "BUSINESS_PAYMENT",
+         *       "exclusions": [],
+         *       "purpose_verified": true,
+         *       "reason": "Verified ordinary business payments",
+         *       "selection_token": "<token from selection>"
+         *     }
+         */
+        BankBatchPlan: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "classify_only";
+            /** Selection Token */
+            selection_token: string;
+            exclusions?: components["schemas"]["BatchEntryIds"];
+            classification: components["schemas"]["BatchCategory"];
+            /**
+             * Purpose Verified
+             * @constant
+             */
+            purpose_verified: true;
+            reason: components["schemas"]["NonBlankText"];
+        };
+        /**
+         * BankBatchPreview
+         * @example {
+         *       "included": 0,
+         *       "items": [],
+         *       "skipped": 0,
+         *       "totals": []
+         *     }
+         */
+        BankBatchPreview: {
+            /** Items */
+            items: components["schemas"]["BankBatchItem"][];
+            /** Totals */
+            totals: components["schemas"]["BankBatchTotals"][];
+            /** Included */
+            included: number;
+            /** Skipped */
+            skipped: number;
+            digest: components["schemas"]["BatchDigest"] | null;
+        };
+        /** BankBatchReceipt */
+        BankBatchReceipt: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Action
+             * @constant
+             */
+            action: "classify_only";
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+            /** Items */
+            items: components["schemas"]["BankBatchItem"][];
+            /** Remaining Unclassified */
+            remaining_unclassified: number;
+        };
+        /** BankBatchScopeSelection */
+        BankBatchScopeSelection: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "scope";
+            filters: components["schemas"]["BankReviewSearch"];
+            scope_version: components["schemas"]["BatchDigest"];
+            exclusions?: components["schemas"]["BatchEntryIds"];
+        };
+        /** BankBatchSelection */
+        BankBatchSelection: {
+            /** Token */
+            token: string;
+            /** Entry Ids */
+            entry_ids: string[];
+            /** Matching Count */
+            matching_count: number;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
+        /**
+         * BankBatchSelectionRequest
+         * @example {
+         *       "selection": {
+         *         "entries": [
+         *           {
+         *             "entry_id": "00000000-0000-4000-8000-000000000001",
+         *             "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+         *           }
+         *         ],
+         *         "kind": "explicit"
+         *       }
+         *     }
+         */
+        BankBatchSelectionRequest: {
+            /** Selection */
+            selection: components["schemas"]["BankBatchExplicitSelection"] | components["schemas"]["BankBatchScopeSelection"];
+        };
+        /** BankBatchTotals */
+        BankBatchTotals: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Incoming */
+            incoming: string;
+            /** Outgoing */
+            outgoing: string;
+        };
         /** BankBusinessLinkAllocation */
         BankBusinessLinkAllocation: {
             target: components["schemas"]["BankBusinessLinkTarget"];
@@ -7132,6 +7456,13 @@ export interface components {
              */
             evidence_count?: number;
             match?: components["schemas"]["BankBusinessMatch"] | null;
+            /**
+             * Batch Classifiable
+             * @default false
+             */
+            batch_classifiable?: boolean;
+            /** Batch Version */
+            batch_version?: string | null;
             direction: components["schemas"]["BankReviewDirection"];
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
@@ -7277,6 +7608,13 @@ export interface components {
         BankReviewList: {
             /** Items */
             items: components["schemas"]["BankReviewRow"][];
+            /** Batch Scope Version */
+            batch_scope_version?: string | null;
+            /**
+             * Batch Eligible Count
+             * @default 0
+             */
+            batch_eligible_count?: number;
             counts: components["schemas"]["BankReviewCounts"];
             /** Total */
             total: number;
@@ -7461,6 +7799,13 @@ export interface components {
              */
             evidence_count?: number;
             match?: components["schemas"]["BankBusinessMatch"] | null;
+            /**
+             * Batch Classifiable
+             * @default false
+             */
+            batch_classifiable?: boolean;
+            /** Batch Version */
+            batch_version?: string | null;
             direction: components["schemas"]["BankReviewDirection"];
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
@@ -7660,6 +8005,11 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** @enum {string} */
+        BatchCategory: "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT";
+        BatchDigest: string;
+        BatchEntryIds: string[];
+        BatchExclusion: ("already_classified" | "zero_amount" | "closed_year" | "link_conflict" | "individual_match_review" | "decision_changed" | "scope_changed" | "selection_expired") | components["schemas"]["BankReviewReason"] | components["schemas"]["BankBusinessMatchReason"];
         /** BatteryAnnualCalculateRequest */
         BatteryAnnualCalculateRequest: {
             /** Expected Version */
@@ -23934,6 +24284,199 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BankReviewSourceNotFound"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    select_bank_batch_api_v1_bank_review_selection_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankBatchSelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchSelection"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_bank_batch_api_v1_bank_batches_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankBatchPlan"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchPreview"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_bank_batch_api_v1_bank_batches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankBatchCommit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchConflictResponse"] | components["schemas"]["BankBatchClosedYearConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_bank_batch_api_v1_bank_batches__batch_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
                 };
             };
             /** @description Validation Error */

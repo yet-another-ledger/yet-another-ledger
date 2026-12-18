@@ -406,3 +406,28 @@ export function readBankConflict(error: unknown): BankConflict | null {
       return null
   }
 }
+
+export type BankBatchSelectionRequest = BankSchemas['BankBatchSelectionRequest']
+export type BankBatchSelection = BankSchemas['BankBatchSelection']
+export type BankBatchPlan = BankSchemas['BankBatchPlan']
+export type BankBatchPreview = BankSchemas['BankBatchPreview']
+export type BankBatchCommit = BankSchemas['BankBatchCommit']
+export type BankBatchReceipt = BankSchemas['BankBatchReceipt']
+export type BankBatchConflict = BankSchemas['BankBatchConflictDetail'] | BankSchemas['BankBatchClosedYearConflictDetail']
+
+export function selectBankBatch(selection: BankBatchSelectionRequest['selection']): Promise<BankBatchSelection> {
+  return post('/api/v1/bank/review/selection', { selection })
+}
+
+export function previewBankBatch(plan: BankBatchPlan): Promise<BankBatchPreview> {
+  return post('/api/v1/bank/batches/preview', plan)
+}
+
+export function commitBankBatch(command: BankBatchCommit): Promise<BankBatchReceipt> {
+  return post('/api/v1/bank/batches', command)
+}
+
+export function readBankBatchConflict(error: unknown): Partial<BankBatchConflict> | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  return responseDetail(error.detail) as Partial<BankBatchConflict> | null
+}

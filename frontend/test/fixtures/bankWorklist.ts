@@ -5,10 +5,12 @@ export function worklistSnapshot(entries: BankEntry[]): BankReviewList {
     items: entries.map(entry => ({
       ...entry, classification: 'UNCLASSIFIED', classification_version: 0,
       link_status: 'unlinked', link_version: 0, reasons: [],
+      batch_classifiable: true, batch_version: 'a'.repeat(64),
       direction: entry.amount.startsWith('-') ? 'outflow' : 'inflow',
     })),
     counts: { all: entries.length, unclassified: entries.length, high_confidence: 0,
       needs_review: 0, deferred: 0, classified: 0 },
+    batch_scope_version: 'b'.repeat(64), batch_eligible_count: entries.length,
     total: entries.length, signed_total: '0.00', ledger_count: entries.length,
     unknown_booking_dates_excluded: 0, page: 1, page_size: 25,
   }

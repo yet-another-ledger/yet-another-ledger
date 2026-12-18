@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import NoReturn
+from typing import Any, NoReturn
 from uuid import UUID
 
 from fastapi import (
@@ -33,6 +33,17 @@ from jai.schemas.bank import (
     BankSourceCreate,
     BankSourceListRead,
     BankSourceRead,
+)
+from jai.schemas.bank_batches import (
+    BankBatchClosedYearConflictResponse,
+    BankBatchCommit,
+    BankBatchConflictResponse,
+    BankBatchNotFoundResponse,
+    BankBatchPlan,
+    BankBatchPreview,
+    BankBatchReceipt,
+    BankBatchSelection,
+    BankBatchSelectionRequest,
 )
 from jai.schemas.bank_import import (
     BankCsvConfirmationRead,
@@ -97,6 +108,7 @@ from jai.schemas.bank_review import (
 from jai.schemas.book_guard import ClosedBookYearConflictResponse
 from jai.services import (
     bank,
+    bank_batches,
     bank_import,
     bank_links,
     bank_owner,
@@ -275,6 +287,79 @@ async def search_bank_review(
 ) -> BankReviewList:
     response.headers["Cache-Control"] = "private, no-store"
     return await _bank_review(session, user, filters)
+
+
+_BATCH_ERRORS: dict[int | str, dict[str, Any]] = {
+    404: {"model": BankBatchNotFoundResponse},
+    409: {"model": BankBatchConflictResponse},
+}
+
+
+@router.post("/review/selection", responses=_BATCH_ERRORS)
+async def select_bank_batch(
+    body: BankBatchSelectionRequest,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBatchSelection:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.select_entries(
+            session, _company(user), user.id, body.selection, get_storage(),
+        )
+    except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
+        _raise_batch_error(exc)
+
+
+@router.post("/batches/preview", responses=_BATCH_ERRORS)
+async def preview_bank_batch(
+    body: BankBatchPlan,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBatchPreview:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.preview(session, _company(user), user.id, body, get_storage())
+    except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
+        _raise_batch_error(exc)
+
+
+@router.post("/batches", responses={
+    **_BATCH_ERRORS,
+    409: {"model": BankBatchConflictResponse | BankBatchClosedYearConflictResponse},
+})
+async def commit_bank_batch(
+    body: BankBatchCommit,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankBatchReceipt:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.commit(session, _company(user), user.id, body, get_storage())
+    except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
+        _raise_batch_error(exc)
+
+
+@router.get("/batches/{batch_id}", responses={404: {"model": BankBatchNotFoundResponse}})
+async def get_bank_batch(
+    batch_id: UUID,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBatchReceipt:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.read_receipt(session, _company(user), batch_id)
+    except bank_batches.BatchNotFound as exc:
+        _raise_batch_error(exc)
+
+
+def _raise_batch_error(exc: bank_batches.BatchConflict | bank_batches.BatchNotFound) -> NoReturn:
+    if isinstance(exc, bank_batches.BatchConflict):
+        raise HTTPException(status_code=409, detail=exc.detail.model_dump(mode="json")) from exc
+    raise HTTPException(status_code=404, detail=exc.code) from exc
 
 
 @router.get("/review/{entry_id}", responses={404: {"model": BankReviewEntryNotFound}})

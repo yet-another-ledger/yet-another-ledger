@@ -37,7 +37,7 @@ from jai.schemas.bank_review import (
     BankReviewUserAction,
     BankReviewView,
 )
-from jai.services import book_guard
+from jai.services import bank_batch_rules, book_guard
 from jai.services.bank import read_sources
 from jai.services.bank_business_matching import BusinessMatchIndex, EntryMatch, EntryMatchFacts
 from jai.services.bank_evidence_text import display_text
@@ -251,14 +251,22 @@ async def load_match_scope(
                        index.assess(list(facts.values())), index, facts)
 
 
-async def read_worklist(
+@dataclass
+class WorklistProjection:
+    rows: list[BankReviewRow]
+    counts: BankReviewCounts
+    assessments: dict[UUID, bank_batch_rules.BatchAssessment]
+    risk_scope: _RiskScope
+    match_scope: _MatchScope
+    unknown_excluded: int
+
+
+async def project_worklist(
     session: AsyncSession,
     company_id: UUID,
     filters: BankReviewSearch,
     storage: Storage,
-) -> BankReviewList:
-    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-    await set_rls_company(session, company_id)
+) -> WorklistProjection:
     sources = await read_sources(session, filters.source_id)
     scope = await load_risk_scope(session, storage)
     accounts = {source.id: scope.accounts[source.id] for source in sources}
@@ -271,9 +279,11 @@ async def read_worklist(
     has_range = filters.booking_from is not None or filters.booking_to is not None
     rows = []
     unknown_excluded = 0
+    assessments = {}
+    closed = await book_guard.closed_years(session)
 
     for account in accounts.values():
-        days = booking_spans(account.periods) if annual is not None else {}
+        days = booking_spans(account.periods)
         for entry_id, evidence in account.entries.items():
             definite = True
             if annual is not None:
@@ -332,6 +342,14 @@ async def read_worklist(
                     filters.booking_from is not None and entry.booking_date < filters.booking_from
                 ) or (filters.booking_to is not None and entry.booking_date > filters.booking_to):
                     continue
+            assessment = bank_batch_rules.assess(
+                EntryFacts(entry, scope.openings[entry.source_id], evidence, days[entry_id]),
+                row, decision, link, matching_scope.matches[entry_id],
+                matching_scope.facts[entry_id], matching_scope.index.allocations, closed,
+            )
+            row.batch_classifiable = not assessment.reasons
+            row.batch_version = assessment.version
+            assessments[entry_id] = assessment
             rows.append(row)
 
     annual_view = annual is not None
@@ -346,9 +364,24 @@ async def read_worklist(
     )
     matching = [row for row in rows if _in_view(row, filters.view, annual_view)]
     matching.sort(key=_worklist_order)
+    return WorklistProjection(
+        matching, counts, assessments, scope, matching_scope, unknown_excluded,
+    )
+
+
+async def read_worklist(
+    session: AsyncSession,
+    company_id: UUID,
+    filters: BankReviewSearch,
+    storage: Storage,
+) -> BankReviewList:
+    await begin_consistent_read(session, company_id)
+    projection = await project_worklist(session, company_id, filters, storage)
+    matching = projection.rows
     page = min(filters.page, max(1, (len(matching) + filters.page_size - 1) // filters.page_size))
     anchor_result_id = None
-    anchor = scope.entries.get(filters.anchor_entry_id) if filters.anchor_entry_id else None
+    anchor = (projection.risk_scope.entries.get(filters.anchor_entry_id)
+              if filters.anchor_entry_id else None)
     if anchor is not None:
         index = bisect_left(matching, _worklist_order(anchor), key=_worklist_order)
         if index < len(matching):
@@ -358,11 +391,13 @@ async def read_worklist(
     ledger_count = (await session.scalar(select(func.count()).select_from(BankPostedEntry))) or 0
     return BankReviewList(
         items=matching[start : start + filters.page_size],
-        counts=counts,
+        counts=projection.counts,
+        batch_scope_version=bank_batch_rules.scope_version(filters, matching),
+        batch_eligible_count=sum(row.batch_classifiable for row in matching),
         total=len(matching),
         signed_total=sum((row.amount for row in matching), ZERO),
         ledger_count=ledger_count,
-        unknown_booking_dates_excluded=unknown_excluded,
+        unknown_booking_dates_excluded=projection.unknown_excluded,
         page=page,
         page_size=filters.page_size,
         anchor_result_id=anchor_result_id,
@@ -431,6 +466,11 @@ def _review_row(
         deferred=review.deferred if review is not None else False,
         document_follow_up=review.document_follow_up if review is not None else False,
     )
+
+
+async def begin_consistent_read(session: AsyncSession, company_id: UUID) -> None:
+    await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    await set_rls_company(session, company_id)
 
 
 async def read_detail(

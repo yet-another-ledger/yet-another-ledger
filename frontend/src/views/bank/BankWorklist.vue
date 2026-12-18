@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   NAlert, NButton, NCard, NCheckbox, NConfigProvider, NDataTable, NDatePicker, NEmpty, NForm, NFormItem, NInput,
   NPagination, NSelect, NSpace, NTabPane, NTabs, NTag, dateEnUS, dateZhCN, enUS, zhCN,
   type DataTableColumns, type PaginationRenderLabel,
 } from 'naive-ui'
-import type {
-  BankClassification, BankReviewDirection, BankReviewLinkStatus, BankReviewRow, BankReviewView, BankSource,
+import {
+  readBankBatchConflict, selectBankBatch, type BankBatchReceipt, type BankBatchSelection, type BankClassification,
+  type BankReviewDirection, type BankReviewLinkStatus, type BankReviewRow, type BankReviewSearch,
+  type BankReviewView, type BankSource,
 } from '../../api/bank'
+import { ApiError } from '../../api/http'
 import { ChevronBackOutline, ChevronDownOutline, ChevronForwardOutline } from '@vicons/ionicons5'
 import { useBreakpoint } from '../../composables/useBreakpoint'
 import { useBankWorklistStore } from '../../stores/bankWorklist'
 import { formatDate, localDateStr } from '../../utils/date'
+import BankBatchClassification from './BankBatchClassification.vue'
 import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
 
 const props = defineProps<{
@@ -67,17 +71,122 @@ const options = <T extends string>(values: readonly T[], key: string) =>
   values.map(value => ({ value, label: t(`${key}.${value}`) }))
 const entries = computed(() => store.result?.items ?? [])
 const selectedIds = computed(() => new Set(store.selected))
-const pageEntryIds = computed(() => entries.value.map(row => row.id))
-const selectedOnPage = computed(() => pageEntryIds.value.filter(id => selectedIds.value.has(id)).length)
+const selectedVersions = new Map<string, string>()
+const allMatching = shallowRef<BankBatchSelection | null>(null)
+const matchingIds = computed(() => new Set(allMatching.value?.entry_ids))
+function isSelectable(row: BankReviewRow) {
+  return selectedIds.value.has(row.id) || Boolean(row.batch_classifiable &&
+    (!allMatching.value || matchingIds.value.has(row.id)))
+}
+const pageEligible = computed(() => entries.value.filter(isSelectable))
+const selectedOnPage = computed(() => pageEligible.value.filter(row => selectedIds.value.has(row.id)).length)
+const selecting = ref(false)
+const selectionError = ref('')
+const receipt = shallowRef<BankBatchReceipt | null>(null)
+const batchLimit = 500
+const selectionGeneration = ref(0)
+const batchForm = ref<InstanceType<typeof BankBatchClassification> | null>(null)
 
-function updateSelection(ids: string[], checked: boolean) {
-  if (store.loading) return
+function allowBatchNavigation(force = false) {
+  return batchForm.value?.allowNavigation(force) ?? true
+}
+
+function resetSelection() {
+  selectionGeneration.value++
+  allMatching.value = null
+  selectedVersions.clear()
+  selecting.value = false
+  selectionError.value = ''
+  store.selected = []
+}
+
+function updateSelection(rows: BankReviewRow[], checked: boolean) {
+  if (store.loading || selecting.value) return
   const updated = new Set(selectedIds.value)
-  for (const id of ids) {
-    if (checked) updated.add(id)
-    else updated.delete(id)
+  if (checked) {
+    const additions = rows.filter(row => !updated.has(row.id) && row.batch_classifiable &&
+      row.batch_version && (!allMatching.value || matchingIds.value.has(row.id)))
+    if (updated.size + additions.length > batchLimit) {
+      selectionError.value = 'manualLimit'
+      return
+    }
+    for (const row of additions) {
+      updated.add(row.id)
+      selectedVersions.set(row.id, row.batch_version!)
+    }
+  } else {
+    for (const row of rows) {
+      updated.delete(row.id)
+      selectedVersions.delete(row.id)
+    }
   }
+  if (selectionError.value === 'manualLimit') selectionError.value = ''
+  selectionGeneration.value++
   store.selected = [...updated]
+}
+
+const scopeLabel = computed(() => ({
+  account: account.value ? accountLabels.value.get(account.value) : t('bankBatch.allAccounts'),
+  year: year.value ?? t('bankBatch.allYears'),
+  count: store.result?.total ?? 0,
+}))
+
+async function selectMatching() {
+  if (store.loading || selecting.value || !store.result?.batch_scope_version) return
+  const generation = selectionGeneration.value
+  selecting.value = true
+  selectionError.value = ''
+  try {
+    const snapshot = await selectBankBatch({
+      kind: 'scope', filters: reviewFilters(),
+      scope_version: store.result.batch_scope_version,
+    })
+    if (generation !== selectionGeneration.value) return
+    allMatching.value = snapshot
+    selectionGeneration.value++
+    selecting.value = false
+    selectedVersions.clear()
+    store.selected = snapshot.entry_ids
+  } catch (failure) {
+    if (generation !== selectionGeneration.value) return
+    const code = readBankBatchConflict(failure)?.code
+    selectionError.value = code === 'BANK_BATCH_TOO_LARGE' ? 'tooLarge'
+      : failure instanceof ApiError && failure.status === 409 ? 'stale' : 'selectionFailed'
+  } finally {
+    if (generation === selectionGeneration.value) selecting.value = false
+  }
+}
+
+async function takeSelection() {
+  if (allMatching.value) {
+    return {
+      snapshot: allMatching.value,
+      exclusions: allMatching.value.entry_ids.filter(id => !selectedIds.value.has(id)),
+    }
+  }
+  const snapshot = await selectBankBatch({
+    kind: 'explicit',
+    entries: [...selectedVersions].map(([entry_id, version]) => ({ entry_id, version })),
+  })
+  return { snapshot, exclusions: [] }
+}
+
+function refreshSelection() {
+  resetSelection()
+  void load()
+}
+
+async function batchSaved(result: BankBatchReceipt) {
+  receipt.value = result
+  resetSelection()
+  const origin = result.items[0]?.entry_id
+  const list = origin ? await locateReview(origin) : await load()
+  await nextTick()
+  if (!list || store.result !== list) return
+  const nextId = list.anchor_result_id ?? list.items[0]?.id
+  const target = nextId ? document.getElementById(`bank-review-${nextId}`) : null
+  const destination = target ?? document.getElementById('bank-entries')
+  destination?.focus()
 }
 
 function showPage(next: number) {
@@ -85,15 +194,19 @@ function showPage(next: number) {
   emit('scope', year.value, view.value, next)
 }
 
-async function load(requestedPage = page.value, syncScope = true, anchorEntryId?: string) {
-  if (syncScope) showPage(page.value)
-  const response = await store.load({
+function reviewFilters(requestedPage = page.value, anchorEntryId?: string): BankReviewSearch {
+  return {
     source_id: account.value, year: year.value, view: view.value,
     direction: direction.value, classification: classification.value, link_status: linkStatus.value,
     page: requestedPage, booking_from: range.value?.[0], booking_to: range.value?.[1],
     amount_min: appliedAmounts.value.min || null, amount_max: appliedAmounts.value.max || null,
     text: appliedSearch.value || null, anchor_entry_id: anchorEntryId,
-  })
+  }
+}
+
+async function load(requestedPage = page.value, syncScope = true, anchorEntryId?: string) {
+  if (syncScope) showPage(page.value)
+  const response = await store.load(reviewFilters(requestedPage, anchorEntryId))
   if (syncScope && response && page.value !== response.page) showPage(response.page)
   return response
 }
@@ -134,16 +247,17 @@ async function nextReview(origin: ReviewPosition) {
   }
 }
 
-defineExpose({ locateReview, nextReview })
+defineExpose({ locateReview, nextReview, allowBatchNavigation })
 
 function apply() {
   page.value = 1
-  store.selected = []
+  resetSelection()
   void load()
 }
 
 function updateSearch(value: string) {
   search.value = value
+  resetSelection()
   clearTimeout(timer)
   store.invalidate()
   if (!value.trim()) applySearch()
@@ -266,24 +380,28 @@ function expandButton({ expanded }: { expanded: boolean }) {
 
 // Naive UI's built-in selection column doesn't expose checkbox labels.
 function selectionCheckbox(
-  label: string, checked: boolean, update: (checked: boolean) => void, indeterminate = false,
+  label: string, checked: boolean, update: (checked: boolean) => void,
+  indeterminate = false, disabled = false,
 ) {
   return h(NCheckbox, {
-    checked, indeterminate, disabled: store.loading, 'aria-disabled': store.loading,
+    checked, indeterminate, disabled: disabled || store.loading || selecting.value,
+    'aria-disabled': disabled || store.loading || selecting.value,
     'onUpdate:checked': update,
   }, () => h('span', { class: 'bank-worklist-checkbox-label' }, label))
 }
 
 const columns = computed<DataTableColumns<BankReviewRow>>(() => {
-  const pageChecked = selectedOnPage.value === pageEntryIds.value.length
+  const pageChecked = pageEligible.value.length > 0 && selectedOnPage.value === pageEligible.value.length
   const controls: DataTableColumns<BankReviewRow> = [
     {
       key: 'selection', width: 36, className: 'bank-worklist-selection',
       title: () => selectionCheckbox(t('bankWorklist.selectPage'), pageChecked,
-        checked => updateSelection(pageEntryIds.value, checked), selectedOnPage.value > 0 && !pageChecked),
+        checked => updateSelection(pageEligible.value, checked),
+        selectedOnPage.value > 0 && !pageChecked, !pageEligible.value.length),
       render: (row, index) => selectionCheckbox(t('bankWorklist.selectEntry', {
         row: index + 1, date: bookingText(row), account: accountText(row),
-      }), selectedIds.value.has(row.id), checked => updateSelection([row.id], checked)),
+      }), selectedIds.value.has(row.id), checked => updateSelection([row], checked), false,
+      !isSelectable(row)),
     },
     { type: 'expand', width: 30, renderExpand: inlineDetails },
   ]
@@ -314,15 +432,16 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
 watch(() => props.refreshVersion, () => load())
 watch([() => props.initialYear, () => props.initialView, () => props.initialPage], ([nextYear, nextView, nextPage]) => {
   if ((nextYear ?? null) === year.value && (nextView ?? 'all') === view.value && (nextPage ?? 1) === page.value) return
+  if ((nextYear ?? null) !== year.value || (nextView ?? 'all') !== view.value) resetSelection()
   year.value = nextYear ?? null
   view.value = nextView ?? 'all'
   page.value = nextPage ?? 1
-  store.selected = []
   void load()
 })
 onMounted(load)
 onBeforeUnmount(() => {
   clearTimeout(timer)
+  resetSelection()
   store.reset()
 })
 </script>
@@ -396,11 +515,36 @@ onBeforeUnmount(() => {
         </n-alert>
         <n-space role="status" aria-live="polite" wrap>
           <span>{{ t('bankWorklist.entries', { count: store.result.total }) }}</span>
-          <span>{{ t('bankWorklist.selection', { count: store.selected.length }) }}</span>
           <span>{{ t('bankWorklist.total', { total: store.result.signed_total }) }}</span>
         </n-space>
         <n-empty v-if="!entries.length" :description="t(store.result.ledger_count ? 'bankWorklist.noHits' : 'bankLedger.noEntries')" />
       </template>
+      <n-alert v-if="receipt" type="success" role="status" class="bank-batch-receipt">
+        {{ t('bankBatch.receipt', { count: receipt.items.length, remaining: receipt.remaining_unclassified }) }}
+        <div>{{ t('bankBatch.receiptId', { id: receipt.id }) }}</div>
+      </n-alert>
+      <n-alert v-if="selectionError" type="error" role="alert">
+        {{ t(`bankBatch.${selectionError}`) }}
+        <n-button v-if="selectionError === 'stale'" text @click="refreshSelection">{{ t('bankBatch.refresh') }}</n-button>
+        <n-button v-else-if="selectionError === 'selectionFailed'" text @click="selectMatching">{{ t('common.retry') }}</n-button>
+      </n-alert>
+      <n-space v-if="store.result" wrap align="center" class="bank-batch-actions">
+        <span role="status" aria-live="polite">{{ t('bankWorklist.selection', { count: store.selected.length }) }}</span>
+        <span v-if="allMatching && allMatching.matching_count > allMatching.entry_ids.length" role="status">
+          {{ t('bankBatch.scopeExceptions', { count: allMatching.matching_count - allMatching.entry_ids.length }) }}
+        </span>
+        <n-button v-if="!allMatching && (store.result.batch_eligible_count ?? 0) > 0"
+          class="bank-batch-scope-button" :disabled="store.loading || Boolean(reviewId)" :loading="selecting" @click="selectMatching">
+          {{ t('bankBatch.selectMatching', scopeLabel) }}
+        </n-button>
+        <n-button v-if="store.selected.length || allMatching" :disabled="store.loading || selecting" @click="resetSelection">
+          {{ t('bankBatch.clearSelection') }}
+        </n-button>
+        <bank-batch-classification ref="batchForm" :count="store.selected.length" :account-labels="accountLabels"
+          :selection-version="selectionGeneration"
+          :disabled="store.loading || selecting || Boolean(reviewId || store.error)" :take-selection="takeSelection"
+          @saved="batchSaved" @refresh="refreshSelection" />
+      </n-space>
       <div v-if="entries.length && !store.error" class="bank-worklist-table" :class="{ 'bank-worklist-desktop': isDesktop }" role="region" aria-labelledby="bank-entries" tabindex="0">
         <n-data-table :columns="columns" :data="entries" :row-key="row => row.id"
           :loading="store.loading" :bordered="false" striped :render-expand-icon="expandButton"
@@ -491,7 +635,28 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   row-gap: 4px;
 }
+.bank-batch-receipt {
+  overflow-wrap: anywhere;
+}
+.bank-batch-actions {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bank-batch-actions > :deep(*) {
+  min-width: 0;
+  max-width: 100%;
+}
+.bank-batch-scope-button {
+  height: auto;
+  min-height: var(--n-height);
+  max-width: 100%;
+}
+.bank-batch-scope-button :deep(.n-button__content) {
+  white-space: normal;
+  text-align: start;
+}
 @media (max-width: 640px) {
+  .bank-batch-actions,
   .bank-worklist-filters {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr);
