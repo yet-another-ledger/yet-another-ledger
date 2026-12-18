@@ -35,7 +35,7 @@ const ui = vi.hoisted(() => ({
 }))
 
 vi.mock('../../src/stores/reports', () => ({ useReportsStore: () => store }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
 vi.mock('naive-ui', () => ({
   NAlert: ui.alert,
   NButton: { template: '<button><slot /></button>' },
@@ -63,7 +63,7 @@ const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
 
 describe('VatReturn notices', () => {
   it('renders receipt-only warning and informational notices together', () => {
-    const wrapper = mount(VatReturn, { global: { plugins: [i18n] } })
+    const wrapper = mount(VatReturn, { global: { plugins: [i18n], stubs: { VatBalancePanel: true } } })
 
     expect(wrapper.findAll('[data-alert="warning"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-alert="info"]')).toHaveLength(2)

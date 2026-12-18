@@ -109,5 +109,10 @@ declare module 'vue' {
     SettingsPanel: typeof import('./components/settings/SettingsPanel.vue')['default']
     SmtpSettingsForm: typeof import('./components/settings/SmtpSettingsForm.vue')['default']
     ThemeSettings: typeof import('./components/settings/ThemeSettings.vue')['default']
+    VatBalanceAdditionalInputs: typeof import('./components/reports/VatBalanceAdditionalInputs.vue')['default']
+    VatBalanceEvidenceFields: typeof import('./components/reports/VatBalanceEvidenceFields.vue')['default']
+    VatBalanceField: typeof import('./components/reports/VatBalanceField.vue')['default']
+    VatBalancePanel: typeof import('./components/reports/VatBalancePanel.vue')['default']
+    VatBalanceQuarterEditor: typeof import('./components/reports/VatBalanceQuarterEditor.vue')['default']
   }
 }

@@ -10,7 +10,8 @@
  * - Totals (output VAT total, net payable/refundable)
  * - Disclaimer (D-DISCLAIMER)
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   NAlert,
@@ -28,6 +29,7 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { useReportsStore } from '../../stores/reports'
+import VatBalancePanel from '../../components/reports/VatBalancePanel.vue'
 import ReportSourcePanel from '../../components/reports/ReportSourcePanel.vue'
 
 const { t } = useI18n()
@@ -36,13 +38,43 @@ const store = useReportsStore()
 // ─── Selectors ───────────────────────────────────────────────────────────────
 
 const currentYear = new Date().getFullYear()
-const selectedYear = ref<number>(currentYear)
-const selectedQuarter = ref<number>(Math.ceil((new Date().getMonth() + 1) / 3))
+const route = useRoute()
+const router = useRouter()
+function routeNumber(value: unknown, min: number, max: number, defaultValue: number) {
+  const num = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : defaultValue
+  return num >= min && num <= max ? num : defaultValue
+}
+const defaultQuarter = Math.ceil((new Date().getMonth() + 1) / 3)
+const selectedYear = computed(() => routeNumber(route.query.year, 2000, 2100, currentYear))
+const selectedQuarter = computed(() => routeNumber(route.query.quarter, 1, 4, defaultQuarter))
+
+let pendingPeriod: { from: string; year: number; quarter: number } | undefined
+
+async function selectPeriod(change: { year: number } | { quarter: number }) {
+  const from = route.fullPath
+  // Keep the other selector's pending value if the router is still running guards.
+  const previous = pendingPeriod?.from === from
+    ? pendingPeriod
+    : { year: selectedYear.value, quarter: selectedQuarter.value }
+  const period = { ...previous, ...change, from }
+  pendingPeriod = period
+  try {
+    await router.replace({
+      query: { ...route.query, year: String(period.year), quarter: String(period.quarter) },
+      hash: route.hash,
+    })
+  } finally {
+    if (pendingPeriod === period) pendingPeriod = undefined
+  }
+}
 
 const yearOptions = computed(() => {
   const years = []
   for (let y = currentYear; y >= currentYear - 5; y--) {
     years.push({ label: String(y), value: y })
+  }
+  if (!years.some(option => option.value === selectedYear.value)) {
+    years.push({ label: String(selectedYear.value), value: selectedYear.value })
   }
   return years
 })
@@ -61,6 +93,7 @@ async function load() {
 }
 
 onMounted(load)
+watch([selectedYear, selectedQuarter], load)
 
 // ─── Data helpers ─────────────────────────────────────────────────────────────
 
@@ -243,30 +276,36 @@ const externalSaleSources = computed(() => {
 
       <!-- Selectors -->
       <n-card style="margin-bottom: 16px">
-        <n-grid :cols="4" :x-gap="12" :y-gap="12">
+        <n-grid cols="1 s:4" responsive="screen" item-responsive :x-gap="12" :y-gap="12">
           <n-grid-item>
             <div class="field-label">{{ t('reports.vat.year') }}</div>
             <n-select
-              v-model:value="selectedYear"
+              :value="selectedYear"
+              @update:value="selectPeriod({ year: $event })"
               :options="yearOptions"
-              style="width: 120px"
+              :aria-label="t('reports.vat.year')"
+              style="width: 120px; max-width: 100%"
             />
           </n-grid-item>
           <n-grid-item>
             <div class="field-label">{{ t('reports.vat.quarter') }}</div>
             <n-select
-              v-model:value="selectedQuarter"
+              :value="selectedQuarter"
+              @update:value="selectPeriod({ quarter: $event })"
               :options="quarterOptions"
-              style="width: 180px"
+              :aria-label="t('reports.vat.quarter')"
+              style="width: 180px; max-width: 100%"
             />
           </n-grid-item>
-          <n-grid-item :span="2" style="display: flex; align-items: flex-end">
+          <n-grid-item span="1 s:2" style="display: flex; align-items: flex-end">
             <n-button type="primary" :loading="store.vatLoading" @click="load">
               {{ t('reports.vat.refresh') }}
             </n-button>
           </n-grid-item>
         </n-grid>
       </n-card>
+
+      <VatBalancePanel :year="selectedYear" />
 
       <!-- Loading / Error -->
       <div v-if="store.vatLoading" style="text-align: center; padding: 48px">

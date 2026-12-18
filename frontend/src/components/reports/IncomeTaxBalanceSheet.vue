@@ -9,6 +9,7 @@ import BookOwnerFundingTotals from './BookOwnerFundingTotals.vue'
 import { bookVersionLink } from './bookYearNavigation'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import IncomeTaxBookAmount from './IncomeTaxBookAmount.vue'
+import VatBalancePanel from './VatBalancePanel.vue'
 
 const props = defineProps<{
   sheet: BookBalanceSheet
@@ -41,6 +42,11 @@ const missingInputs = computed(() =>
 
 function rowLabel(row: BookBalanceRow) {
   return props.filingRows.get(row.id)?.label ?? t(row.explanation_key)
+}
+
+function editVatBook(id: 'vat_payable' | 'vat_receivable') {
+  const row = props.sheet.rows.find(item => item.id === id)
+  if (row) emit('edit', row, 'closing')
 }
 
 function editLabel(row: BookBalanceRow, position: BookPosition) {
@@ -97,6 +103,8 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
         </div>
       </dl>
     </details>
+    <VatBalancePanel v-if="!readOnly" in-worksheet :year="sheet.book_year.year" :disabled="disabled"
+      :book-version="sheet.basis_version" @edit-book="editVatBook" />
     <NAlert v-if="missingInputs" type="warning" role="status">{{ t('incomeTax.balance.missingInputs') }}</NAlert>
 
     <section v-if="sheet.private_funding" class="funding-summary" aria-labelledby="book-funding-heading">

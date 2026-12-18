@@ -146,6 +146,29 @@ def _m17_quote_appendix_validation_request(
     return False
 
 
+_VAT_PREVIEW_FIELDS = frozenset({
+    "body", "path", "year", "expected_book_basis", "expected_vat_basis",
+    "quarters", "quarter", "kind", "filed", "estimate", "not_applicable",
+    "amount", "filed_amount", "filed_on", "payment_reference", "difference_evidence",
+    "opening_items", "period", "tax_year", "consumed_bank_ids", "consumed_adjustment_references",
+    "adjustments", "effective_on", "offset_period", "manual_balance", "payable", "receivable",
+    "current_payable", "current_receivable", "current_evidence", "evidence", "reference",
+    "explanation", "confirm_replacement",
+})
+
+
+def _vat_preview_validation_errors(exc: RequestValidationError) -> list[dict[str, object]]:
+    errors = []
+    for error in exc.errors():
+        location = []
+        for part in error["loc"]:
+            if not isinstance(part, int) and part not in _VAT_PREVIEW_FIELDS:
+                break
+            location.append(part)
+        errors.append({"loc": location, "type": error["type"], "msg": "Invalid VAT preview field."})
+    return errors
+
+
 # ---------------------------------------------------------------------------
 # APScheduler jobs
 # ---------------------------------------------------------------------------
@@ -280,6 +303,15 @@ def create_app() -> FastAPI:
         if request.url.path.rstrip("/") == AGENT_RECEIPT_UPLOAD_PATH:
             return JSONResponse(
                 status_code=422, content={"detail": {"code": "MCP_VALIDATION_FAILED"}}
+            )
+        parts = request.url.path.strip("/").split("/")
+        if (
+            request.method == "POST" and len(parts) == 7
+            and parts[:4] == ["api", "v1", "reports", "income-tax"]
+            and parts[5:] == ["vat-balance", "preview"]
+        ):
+            return JSONResponse(
+                status_code=422, content={"detail": _vat_preview_validation_errors(exc)},
             )
         code = _m12_refund_validation_code(request)
         if code is not None:

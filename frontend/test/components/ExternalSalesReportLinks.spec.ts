@@ -37,7 +37,8 @@ const store = vi.hoisted(() => ({
   },
 }))
 vi.mock('../../src/stores/reports', () => ({ useReportsStore: () => store }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }), useRoute: () => ({ query: {} }) }))
+vi.mock('../../src/components/reports/VatBalancePanel.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('naive-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof import('naive-ui')>()
   const slot = { template: '<div><slot /></div>' }

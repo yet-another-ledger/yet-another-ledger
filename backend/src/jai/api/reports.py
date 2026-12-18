@@ -62,8 +62,16 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
+from jai.schemas.vat_balance import VatBalanceConflict, VatBalancePreview, VatBalancePreviewCommand
 from jai.services.book_guard import BookYearWriteConflict
-from jai.services.reporting import book_balance, book_close, filing, income_tax, private_funding
+from jai.services.reporting import (
+    book_balance,
+    book_close,
+    filing,
+    income_tax,
+    private_funding,
+    vat_balance,
+)
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -658,3 +666,28 @@ async def decide_private_funding(
         raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc
     except private_funding.FundingMissing as exc:
         raise HTTPException(404, detail="FUNDING_SOURCE_NOT_FOUND") from exc
+
+
+@router.get("/reports/income-tax/{year}/vat-balance")
+async def get_vat_balance(
+    year: IncomeTaxYear,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> VatBalancePreview:
+    return await vat_balance.read(session, actor[0], year)
+
+
+@router.post(
+    "/reports/income-tax/{year}/vat-balance/preview",
+    responses={409: {"model": VatBalanceConflict}},
+)
+async def preview_vat_balance(
+    year: IncomeTaxYear,
+    command: VatBalancePreviewCommand,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> VatBalancePreview:
+    try:
+        return await vat_balance.read(session, actor[0], year, command)
+    except vat_balance.StaleVatBalance as exc:
+        raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc

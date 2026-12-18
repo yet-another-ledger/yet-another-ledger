@@ -47,6 +47,7 @@ export const useReportsStore = defineStore('reports', () => {
   const vatReport = ref<VatReturnReport | null>(null)
   const vatLoading = ref(false)
   const vatError = ref<string | null>(null)
+  let vatRequest = 0
 
   // ICP report state
   const icpReport = ref<IcpReport | null>(null)
@@ -96,17 +97,20 @@ export const useReportsStore = defineStore('reports', () => {
    * @param quarter  Quarter number 1–4.
    */
   async function fetchVatReturn(year: number, quarter: number): Promise<void> {
+    const request = ++vatRequest
     vatLoading.value = true
+    vatReport.value = null
     vatError.value = null
     try {
       const params = new URLSearchParams({ year: String(year), quarter: String(quarter) })
-      vatReport.value = await get<VatReturnReport>(
+      const report = await get<VatReturnReport>(
         `/api/v1/reports/vat-return?${params.toString()}`,
       )
+      if (request === vatRequest) vatReport.value = report
     } catch (e: unknown) {
-      vatError.value = e instanceof ApiError ? e.message : String(e)
+      if (request === vatRequest) vatError.value = e instanceof ApiError ? e.message : String(e)
     } finally {
-      vatLoading.value = false
+      if (request === vatRequest) vatLoading.value = false
     }
   }
 

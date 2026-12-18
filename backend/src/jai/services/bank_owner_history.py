@@ -20,6 +20,7 @@ from jai.models.bank_owner import (
 from jai.models.bank_posting import BankPostedEntry
 from jai.schemas.bank import BankEntryRead, BankOpeningRead
 from jai.schemas.bank_owner import (
+    VAT_CLASSIFICATIONS,
     BankClassification,
     BankClassificationObservation,
     BankClassificationRevisionRead,
@@ -601,3 +602,24 @@ async def movement_list(
         contributions=totals["CONTRIBUTION"],
         drawings=totals["DRAWING"],
     )
+
+
+async def read_vat_classified_entries(
+    session: AsyncSession,
+) -> list[tuple[BankClassificationRevision, BankPostedEntry, BankClassificationVat | None]]:
+    """Read VAT categories from the same latest-revision projection as the ledger."""
+    latest = _current_classification()
+    return list((await session.execute(
+        select(latest, BankPostedEntry, BankClassificationVat)
+        .join(BankPostedEntry, and_(
+            BankPostedEntry.company_id == latest.company_id,
+            BankPostedEntry.id == latest.entry_id,
+        ))
+        .outerjoin(BankClassificationVat, and_(
+            BankClassificationVat.company_id == latest.company_id,
+            BankClassificationVat.entry_id == latest.entry_id,
+            BankClassificationVat.version == latest.version,
+        ))
+        .where(latest.classification.in_(VAT_CLASSIFICATIONS))
+        .order_by(BankPostedEntry.id)
+    )).tuples())

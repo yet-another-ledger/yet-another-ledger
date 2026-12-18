@@ -4581,6 +4581,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/income-tax/{year}/vat-balance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Vat Balance */
+        get: operations["get_vat_balance_api_v1_reports_income_tax__year__vat_balance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/vat-balance/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Vat Balance */
+        post: operations["preview_vat_balance_api_v1_reports_income_tax__year__vat_balance_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/book-years/{year}/preview": {
         parameters: {
             query?: never;
@@ -15876,6 +15910,8 @@ export interface components {
              */
             lines: components["schemas"]["InvoiceLineInput"][];
         };
+        /** @enum {string} */
+        IssueCode: "unsupported_basis" | "legacy_close" | "unknown_opening" | "opening_mismatch" | "before_opening_cutoff" | "invalid_carry" | "consumed_mismatch" | "unknown_quarter" | "duplicate_quarter" | "calculation_difference" | "filing_difference" | "calculator_warning" | "incomplete_1d" | "missing_period" | "missing_booking" | "currency_mismatch" | "unmatched_period" | "direction_conflict" | "overpayment" | "duplicate_adjustment" | "invalid_adjustment" | "closed_difference" | "manual_review" | "duplicate_evidence";
         /** LaterFundingConflict */
         LaterFundingConflict: {
             /**
@@ -17288,6 +17324,8 @@ export interface components {
             /** Remaining Base Gross Amount */
             remaining_base_gross_amount: string;
         };
+        /** @enum {integer} */
+        Quarter: 1 | 2 | 3 | 4;
         /** QuoteAppendixRead */
         QuoteAppendixRead: {
             /**
@@ -18795,6 +18833,240 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** VatAdjustment */
+        "VatAdjustment-Input": {
+            period: components["schemas"]["VatPeriod"];
+            /**
+             * Effective On
+             * Format: date
+             */
+            effective_on: string;
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            evidence: components["schemas"]["VatEvidence"];
+            offset_period?: components["schemas"]["VatPeriod"] | null;
+        };
+        /** VatAdjustment */
+        "VatAdjustment-Output": {
+            period: components["schemas"]["VatPeriod"];
+            /**
+             * Effective On
+             * Format: date
+             */
+            effective_on: string;
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            evidence: components["schemas"]["VatEvidence"];
+            offset_period?: components["schemas"]["VatPeriod"] | null;
+        };
+        /** VatBalanceCell */
+        VatBalanceCell: {
+            row: components["schemas"]["VatCell"];
+            opening: components["schemas"]["BookAmount"];
+            existing: components["schemas"]["BookAmount"];
+            /** Proposed */
+            proposed: string | null;
+            /** Difference */
+            difference: string | null;
+            /** Detail Reference */
+            detail_reference: string;
+            /** Periods */
+            periods: components["schemas"]["VatPeriod"][];
+        };
+        /** VatBalanceConflict */
+        VatBalanceConflict: {
+            detail: components["schemas"]["VatBalanceConflictDetail"];
+        };
+        /** VatBalanceConflictDetail */
+        VatBalanceConflictDetail: {
+            /**
+             * Code
+             * @default vat_balance_stale
+             * @constant
+             */
+            code?: "vat_balance_stale";
+            /** Book Basis */
+            book_basis: string;
+            /** Vat Basis */
+            vat_basis: string;
+            /** Rows */
+            rows: components["schemas"]["VatCell"][];
+        };
+        /** VatBalanceIssue */
+        VatBalanceIssue: {
+            code: components["schemas"]["IssueCode"];
+            /** Blocking */
+            blocking: boolean;
+            period?: components["schemas"]["VatPeriod"] | null;
+            /** Entry Id */
+            entry_id?: string | null;
+            /** Adjustment Reference */
+            adjustment_reference?: string | null;
+            cell?: components["schemas"]["VatCell"] | null;
+            /** Views */
+            views: ("cutoff" | "current")[];
+        };
+        /** VatBalanceItem */
+        VatBalanceItem: {
+            period: components["schemas"]["VatPeriod"];
+            /** Amount */
+            amount: string;
+            /** Residual */
+            residual: string | null;
+            opening_item?: components["schemas"]["VatOpeningItem-Output"] | null;
+            /** Previous Cutoff */
+            previous_cutoff?: string | null;
+            /** Source Close Id */
+            source_close_id?: string | null;
+            /** Applied Bank Ids */
+            applied_bank_ids: string[];
+            /** Applied Adjustment References */
+            applied_adjustment_references: string[];
+        };
+        /** VatBalancePreview */
+        VatBalancePreview: {
+            /** Year */
+            year: number;
+            /** Currency */
+            currency: string;
+            /** Book Basis */
+            book_basis: string;
+            /** Vat Basis */
+            vat_basis: string;
+            /** Active Close Version */
+            active_close_version: number | null;
+            opening_basis: components["schemas"]["BookOpeningBasis"];
+            /** Quarters */
+            quarters: components["schemas"]["VatBalanceQuarter"][];
+            /** Settlements */
+            settlements: components["schemas"]["VatBalanceSettlement"][];
+            /** Adjustments */
+            adjustments: components["schemas"]["VatAdjustment-Output"][];
+            manual_balance: components["schemas"]["VatManualBalance-Output"] | null;
+            cutoff: components["schemas"]["VatBalanceView"];
+            current: components["schemas"]["VatBalanceView"];
+            /** Cells */
+            cells: components["schemas"]["VatBalanceCell"][];
+            /** Issues */
+            issues: components["schemas"]["VatBalanceIssue"][];
+            /** Book Difference */
+            book_difference: string | null;
+            /** Proposed Book Difference */
+            proposed_book_difference: string | null;
+            /** Replacement Required */
+            replacement_required: boolean;
+            /** Replacement Confirmed */
+            replacement_confirmed: boolean;
+        };
+        /**
+         * VatBalancePreviewCommand
+         * @example {
+         *       "expected_book_basis": "book-basis-from-get",
+         *       "expected_vat_basis": "vat-basis-from-get",
+         *       "quarters": [
+         *         {
+         *           "amount": "126.00",
+         *           "evidence": {
+         *             "explanation": "Approved year-end VAT working paper",
+         *             "reference": "SYNTH-Q4"
+         *           },
+         *           "kind": "estimate",
+         *           "quarter": 4
+         *         }
+         *       ]
+         *     }
+         * @example {
+         *       "expected_book_basis": "book-basis-from-get",
+         *       "expected_vat_basis": "vat-basis-from-get"
+         *     }
+         */
+        VatBalancePreviewCommand: {
+            /** Expected Book Basis */
+            expected_book_basis: string;
+            /** Expected Vat Basis */
+            expected_vat_basis: string;
+            /** Quarters */
+            quarters?: components["schemas"]["VatQuarterInput-Input"][];
+            /** Opening Items */
+            opening_items?: components["schemas"]["VatOpeningItem-Input"][];
+            /** Adjustments */
+            adjustments?: components["schemas"]["VatAdjustment-Input"][];
+            manual_balance?: components["schemas"]["VatManualBalance-Input"] | null;
+            /**
+             * Confirm Replacement
+             * @default false
+             */
+            confirm_replacement?: boolean;
+        };
+        /** VatBalanceQuarter */
+        VatBalanceQuarter: {
+            quarter: components["schemas"]["Quarter"];
+            /** Calculated */
+            calculated: string;
+            /** Private Use */
+            private_use: string;
+            /** Private Use Complete */
+            private_use_complete: boolean;
+            /** Private Use Missing Inputs */
+            private_use_missing_inputs: components["schemas"]["BatteryAnnualMissingInput"][];
+            /** Calculation Basis */
+            calculation_basis: string;
+            /** Calculation Difference */
+            calculation_difference: string | null;
+            /** Filing Difference */
+            filing_difference: string | null;
+            decision: components["schemas"]["VatQuarterInput-Output"] | null;
+            /** Warnings */
+            warnings: string[];
+        };
+        /** VatBalanceSettlement */
+        VatBalanceSettlement: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /**
+             * Classification
+             * @enum {string}
+             */
+            classification: "VAT_PAYMENT" | "VAT_REFUND";
+            /** Revision */
+            revision: number;
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Source Currency */
+            source_currency: string;
+            /** Booking On */
+            booking_on: string | null;
+            period: components["schemas"]["VatPeriod"] | null;
+            /** Amount */
+            amount: string;
+            /** Reference */
+            reference: string | null;
+        };
+        /** VatBalanceView */
+        VatBalanceView: {
+            /**
+             * Through
+             * Format: date
+             */
+            through: string;
+            /** Basis */
+            basis: string;
+            /** Payable */
+            payable: string | null;
+            /** Receivable */
+            receivable: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "reconciled" | "incomplete" | "manual" | "frozen";
+            /** Items */
+            items: components["schemas"]["VatBalanceItem"][];
+        };
         /**
          * VatBoxBaseOnly
          * @description A VAT return box that holds only a taxable base (no VAT column).
@@ -18871,6 +19143,102 @@ export interface components {
              * @description VAT / BTW amount (EUR).
              */
             vat: string;
+        };
+        /** @enum {string} */
+        VatCell: "vat_payable" | "vat_receivable";
+        /** VatEvidence */
+        VatEvidence: {
+            reference: components["schemas"]["IncomeTaxReferenceText"];
+            explanation: components["schemas"]["IncomeTaxReferenceText"];
+        };
+        /** VatManualBalance */
+        "VatManualBalance-Input": {
+            payable: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            receivable: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            evidence: components["schemas"]["VatEvidence"];
+            current_payable?: components["schemas"]["IncomeTaxEntryAmount-Input"] | null;
+            current_receivable?: components["schemas"]["IncomeTaxEntryAmount-Input"] | null;
+            current_evidence?: components["schemas"]["VatEvidence"] | null;
+        };
+        /** VatManualBalance */
+        "VatManualBalance-Output": {
+            payable: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            receivable: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            evidence: components["schemas"]["VatEvidence"];
+            current_payable?: components["schemas"]["IncomeTaxEntryAmount-Output"] | null;
+            current_receivable?: components["schemas"]["IncomeTaxEntryAmount-Output"] | null;
+            current_evidence?: components["schemas"]["VatEvidence"] | null;
+        };
+        /** VatOpeningItem */
+        "VatOpeningItem-Input": {
+            period: components["schemas"]["VatPeriod"];
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            evidence: components["schemas"]["VatEvidence"];
+            /** Consumed Bank Ids */
+            consumed_bank_ids?: string[];
+            /** Consumed Adjustment References */
+            consumed_adjustment_references?: components["schemas"]["IncomeTaxReferenceText"][];
+        };
+        /** VatOpeningItem */
+        "VatOpeningItem-Output": {
+            period: components["schemas"]["VatPeriod"];
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            evidence: components["schemas"]["VatEvidence"];
+            /** Consumed Bank Ids */
+            consumed_bank_ids?: string[];
+            /** Consumed Adjustment References */
+            consumed_adjustment_references?: components["schemas"]["IncomeTaxReferenceText"][];
+        };
+        /** VatPeriod */
+        VatPeriod: {
+            /** Tax Year */
+            tax_year: number;
+            quarter: components["schemas"]["Quarter"];
+        };
+        /** VatQuarterAmount */
+        "VatQuarterAmount-Input": {
+            quarter: components["schemas"]["Quarter"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "estimate" | "filed";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            evidence: components["schemas"]["VatEvidence"];
+            filed_amount?: components["schemas"]["IncomeTaxEntryAmount-Input"] | null;
+            /** Filed On */
+            filed_on?: string | null;
+            payment_reference?: components["schemas"]["IncomeTaxReferenceText"] | null;
+            difference_evidence?: components["schemas"]["VatEvidence"] | null;
+        };
+        /** VatQuarterAmount */
+        "VatQuarterAmount-Output": {
+            quarter: components["schemas"]["Quarter"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "estimate" | "filed";
+            amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
+            evidence: components["schemas"]["VatEvidence"];
+            filed_amount?: components["schemas"]["IncomeTaxEntryAmount-Output"] | null;
+            /** Filed On */
+            filed_on?: string | null;
+            payment_reference?: components["schemas"]["IncomeTaxReferenceText"] | null;
+            difference_evidence?: components["schemas"]["VatEvidence"] | null;
+        };
+        "VatQuarterInput-Input": components["schemas"]["VatQuarterAmount-Input"] | components["schemas"]["VatQuarterNotApplicable"];
+        "VatQuarterInput-Output": components["schemas"]["VatQuarterAmount-Output"] | components["schemas"]["VatQuarterNotApplicable"];
+        /** VatQuarterNotApplicable */
+        VatQuarterNotApplicable: {
+            quarter: components["schemas"]["Quarter"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "not_applicable";
+            evidence: components["schemas"]["VatEvidence"];
+            difference_evidence?: components["schemas"]["VatEvidence"] | null;
         };
         /**
          * VatRateListResponse
@@ -30896,6 +31264,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FundingDecisionConflict"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_vat_balance_api_v1_reports_income_tax__year__vat_balance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VatBalancePreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_vat_balance_api_v1_reports_income_tax__year__vat_balance_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VatBalancePreviewCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VatBalancePreview"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VatBalanceConflict"];
                 };
             };
             /** @description Validation Error */
