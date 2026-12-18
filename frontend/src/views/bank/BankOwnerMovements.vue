@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { routerKey } from 'vue-router'
 import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NEmpty, NFormItem, NInput, NSelect, NSpace, NTable } from 'naive-ui'
 import {
   createBankOwnerMovement,
@@ -15,24 +16,33 @@ import {
   type BankOwnerMovementList,
 } from '../../api/bank'
 import { secureUuid } from '../../utils/uuid'
+import BankPrivateFunding from './BankPrivateFunding.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
 import { useBankDecisionDetail } from './useBankDecisionDetail'
+import { fundingSourceRouteChanged, fundingSourceTrigger } from './fundingSourceLink'
 
 type Draft =
   | { kind: 'create'; fields: BankOwnerMovementInput; submissionId: string | null }
   | { kind: 'revise'; fields: BankOwnerMovementInput; reason: string }
   | { kind: 'void'; reason: string }
 
-const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null; linkedMovementId?: string }>()
+const props = defineProps<{ refreshVersion: number; reviewingEntryId: string | null; linkedMovementId?: string; ledgerYear?: number; fundingYear?: number }>()
 const emit = defineEmits<{ reviewEntry: [id: string, event: MouseEvent]; changed: [] }>()
 const { t } = useI18n()
+const router = inject(routerKey, undefined)
 const yearInput = ref('')
 const year = ref<number | null>(null)
 const includeVoided = ref(false)
+const fundingYear = computed(() => {
+  const selected = year.value ?? props.fundingYear ?? props.ledgerYear
+  return selected != null && selected >= 2000 && selected <= 2100
+    ? selected : new Date().getFullYear()
+})
 const list = ref<BankOwnerMovementList | null>(null)
 const listLoading = ref(false)
 const listFailed = ref(false)
+const localFundingRefresh = ref(0)
 let listRequest = 0
 const selectedId = ref<string | null>(null)
 const draft = ref<Draft | null>(null)
@@ -82,6 +92,7 @@ async function loadList() {
 }
 
 function refreshLedgerDecisions() {
+  localFundingRefresh.value++
   void loadList()
   emit('changed')
 }
@@ -170,8 +181,10 @@ function closeDetail() {
   decision.clearFeedback()
   void nextTick(() => {
     const origin = openingButton.value
-    if (origin?.isConnected) origin.focus()
-    else document.getElementById('bank-owner-add')?.focus()
+    openingButton.value = null
+    const fallback = origin?.hasAttribute('data-funding-source-link') ? 'private-funding-heading' : 'bank-owner-add'
+    const destination = origin?.isConnected ? origin : document.getElementById(fallback)
+    destination?.focus()
   })
 }
 
@@ -235,15 +248,19 @@ async function saveMovement() {
   focusField('bank-owner-detail')
 }
 
-function openLinkedMovement(id: string | undefined) {
-  if (id && canOpen.value) openManualMovement(id, null)
-}
-
 onMounted(() => {
   void loadList()
-  openLinkedMovement(props.linkedMovementId)
+  if (props.linkedMovementId && canOpen.value) openManualMovement(props.linkedMovementId, null)
 })
-watch(() => props.linkedMovementId, openLinkedMovement)
+watch([() => props.linkedMovementId, () => router?.currentRoute.value], ([id, current], [previousId, previousRoute]) => {
+  if (!id || !canOpen.value) return
+  if (id === previousId && !fundingSourceRouteChanged(current, previousRoute)) return
+  const origin = fundingSourceTrigger(router, current)
+  if (selectedId.value === id) {
+    openingButton.value = origin
+    focusField('bank-owner-detail')
+  } else openManualMovement(id, origin)
+})
 watch(() => props.refreshVersion, () => {
   clearBankCandidateReview()
   void loadList()
@@ -513,14 +530,19 @@ watch(conflict, currentConflict => {
         </n-table>
       </div>
     </template>
+    <BankPrivateFunding :year="fundingYear" :refresh-version="refreshVersion + localFundingRefresh"
+      :deep-link="!!props.fundingYear" />
+
   </n-card>
 </template>
 
 <style src="./bankPage.css" scoped></style>
 <style src="./bankLedgerDecisions.css" scoped></style>
 <style scoped>
+.bank-owner-card { min-width: 0; max-width: 100%; }
 .bank-owner-card :deep(> .n-card__content) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }

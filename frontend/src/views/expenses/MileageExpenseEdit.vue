@@ -6,6 +6,8 @@ import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NForm, NFormItem, NIcon
 import { ArrowBackOutline } from '@vicons/ionicons5'
 import { ApiError, get } from '../../api/http'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import RouteButton from '../../components/RouteButton.vue'
+import { privateFundingReturn } from '../../components/reports/bookYearNavigation'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { localDateStr } from '../../utils/date'
 import { useMileageStore, type MileageCalculationRead } from '../../stores/mileage'
@@ -20,6 +22,7 @@ const { t } = useI18n()
 const message = useMessage()
 const route = useRoute()
 const router = useRouter()
+const fundingReturn = computed(() => privateFundingReturn(route.query))
 const store = useMileageStore()
 const tripId = computed(() => route.params.id as string | undefined)
 const isEdit = computed(() => Boolean(tripId.value))
@@ -162,7 +165,7 @@ async function save() {
     if (tripId.value) await store.updateMileage(tripId.value, body)
     else await store.createMileage(body)
     message.success(t('mileage.saveSuccess'))
-    await router.push({ path: '/expenses', query: { tab: 'mileage' } })
+    await router.push(fundingReturn.value ?? { path: '/expenses', query: { tab: 'mileage' } })
   } catch (e: unknown) {
     closedYear.value = readClosedBookYearConflict(e)
     if (!closedYear.value) saveError.value = errorMessage(e)
@@ -172,7 +175,9 @@ async function save() {
 
 <template>
   <div class="mileage-edit-container">
-    <div class="page-header"><n-button text @click="router.push({ path: '/expenses', query: { tab: 'mileage' } })"><template #icon><n-icon><ArrowBackOutline /></n-icon></template>{{ t('mileage.backToList') }}</n-button><h2>{{ isEdit ? t('mileage.edit') : t('mileage.new') }}</h2></div>
+    <div class="page-header"><n-button text @click="router.push({ path: '/expenses', query: { tab: 'mileage' } })"><template #icon><n-icon><ArrowBackOutline /></n-icon></template>{{ t('mileage.backToList') }}</n-button>
+      <RouteButton v-if="fundingReturn" :to="fundingReturn" :disabled="saving" wrap>{{ t('privateFunding.return') }}</RouteButton>
+      <h2>{{ isEdit ? t('mileage.edit') : t('mileage.new') }}</h2></div>
     <n-spin :show="loading">
       <n-alert v-if="loadError" type="error" closable style="margin-bottom: 16px" @close="loadError = null">{{ loadError }}</n-alert>
       <n-alert v-if="calculationError" type="error" closable style="margin-bottom: 16px" @close="calculationError = null">{{ calculationError }}</n-alert>
@@ -199,7 +204,14 @@ async function save() {
 
 <style scoped>
 .mileage-edit-container { max-width: 1000px; margin: 0 auto; padding: 24px; }
-.page-header { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }.page-header h2 { margin: 0; }
-.edit-layout { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 24px; }.preview-col { min-width: 0; }
-@media (max-width: 760px) { .edit-layout { grid-template-columns: 1fr; } }
+.page-header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-bottom: 18px; }
+.page-header h2 { margin: 0; }
+.edit-layout { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 24px; }
+.preview-col { min-width: 0; }
+@media (max-width: 760px) {
+  .edit-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .mileage-edit-container { padding: 14px; }
+}
 </style>

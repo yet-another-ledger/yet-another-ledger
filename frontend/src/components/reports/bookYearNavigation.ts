@@ -1,4 +1,4 @@
-import type { RouteLocationRaw } from 'vue-router'
+import type { LocationQuery, RouteLocationRaw } from 'vue-router'
 import type { BookCloseIssue } from '../../api/bookYears'
 import { bankAccountLink } from './useBookBankAccountDisplay'
 
@@ -95,5 +95,19 @@ export function bookCloseIssueLink(issue: BookCloseIssue, returnYear = issue.yea
       if (code === 'already_closed') return { name: 'report-book-year-versions', params: { year } }
       if (code === 'opening_undocumented') return annualWorksheetLink(year, 'book-balance-heading')
       if (code === 'predecessor_not_closed') return { name: 'report-book-year-preview', params: { year } }
+  }
+}
+
+export function privateFundingReturn(query: LocationQuery): RouteLocationRaw | undefined {
+  const year = query.return_funding_year
+  if (typeof year !== 'string' || !/^\d{4}$/.test(year)) return
+  const numericYear = Number(year)
+  if (numericYear < 2000 || numericYear > 2100) return
+  return {
+    name: 'bank-ledger',
+    query: {
+      funding_year: year, year: query.return_funding_scope, view: query.view, page: query.page,
+      return_close_year: query.return_close_year, return_close_group: query.return_close_group,
+    },
   }
 }

@@ -25,6 +25,7 @@ import BankEntryReview from './BankEntryReview.vue'
 import BankOwnerMovements from './BankOwnerMovements.vue'
 import BankWorklist from './BankWorklist.vue'
 import BankRouteButton from '../../components/RouteButton.vue'
+import { fundingSourceRouteChanged, fundingSourceTrigger } from './fundingSourceLink'
 
 interface SourceDraft {
   kind: 'source'
@@ -53,6 +54,7 @@ const props = defineProps<{
   linkedEntryId?: string
   linkedMovementId?: string
   year?: number
+  fundingYear?: number
   view?: BankReviewView
   page?: number
 }>()
@@ -106,8 +108,9 @@ function allowNavigation() {
 if (inject(matchedRouteKey, undefined)) {
   onBeforeRouteLeave(allowNavigation)
   onBeforeRouteUpdate((to, from) =>
-    ['entry', 'account', 'movement', 'year', 'view', 'return_close_year', 'return_close_group']
-      .every(key => to.query[key] === from.query[key]) || allowNavigation())
+    (to.fullPath !== from.fullPath &&
+      ['entry', 'account', 'movement', 'year', 'view', 'funding_year', 'return_close_year', 'return_close_group']
+        .every(key => to.query[key] === from.query[key])) || allowNavigation())
 }
 
 const sources = computed(() => ledger.value?.sources ?? [])
@@ -243,12 +246,17 @@ function restoreReviewFocus() {
 }
 
 watch([restoreFocusPending, () => worklist.loading], async ([pending, loading]) => {
-  if (!pending || loading) return
-  restoreFocusPending.value = false
   const origin = entryReviewTrigger.value
+  const fromFunding = origin?.hasAttribute('data-funding-source-link')
+  if (!pending || (loading && !fromFunding)) return
+  restoreFocusPending.value = false
   const id = entryReviewOriginId.value
   entryReviewTrigger.value = null
   entryReviewOriginId.value = null
+  if (fromFunding) {
+    (origin?.isConnected ? origin : document.getElementById('private-funding-heading'))?.focus()
+    return
+  }
   let target = origin?.isConnected ? origin : document.getElementById(`bank-review-${id}`)
   if (!target && id) {
     const component = worklistComponent.value
@@ -418,19 +426,24 @@ onMounted(load)
 watch([accountOpenedAfterBaseline, closureNeedsEvidence], ([invalidOpening, incompleteClosure]) => {
   if (invalidOpening || incompleteClosure) openingDetails.value = ['evidence']
 })
+watch([() => !!ledger.value, () => props.linkedEntryId, () => router?.currentRoute.value],
+  ([loaded, entry, current], [wasLoaded, previousEntry, previousRoute]) => {
+    if (!loaded || !entry || reviewNavigationBlocked.value) return
+    if (wasLoaded && entry === previousEntry && !fundingSourceRouteChanged(current, previousRoute)) return
+    setReviewOrigin(entry, fundingSourceTrigger(router, current))
+    if (reviewingEntryId.value === entry) focusField('bank-entry-review-heading')
+    else reviewingEntryId.value = entry
+  })
 watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId,
-  () => props.linkedMovementId], ([loaded, account, entry, movement]) => {
-  if (!loaded) return
-  if (entry && !reviewBlocked.value) {
-    setReviewOrigin(entry)
-    reviewingEntryId.value = entry
-  } else if (account) {
-    sections.value = [...new Set([...sections.value, 'accounts'])]
-    focusField(`bank-account-${account}`)
-  }
-  if (movement) sections.value = [...new Set([...sections.value, 'movements'])]
-  if (!sources.value.length) sections.value = [...new Set([...sections.value, 'accounts'])]
-})
+  () => props.linkedMovementId, () => props.fundingYear], ([loaded, account, entry, movement, fundingYear]) => {
+    if (!loaded) return
+    if (!entry && account) {
+      sections.value = [...new Set([...sections.value, 'accounts'])]
+      focusField(`bank-account-${account}`)
+    }
+    if (movement || fundingYear) sections.value = [...new Set([...sections.value, 'movements'])]
+    if (!sources.value.length) sections.value = [...new Set([...sections.value, 'accounts'])]
+  })
 </script>
 
 <template>
@@ -731,6 +744,8 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
           :refresh-version="ownerRefreshVersion"
           :reviewing-entry-id="reviewingEntryId"
           :linked-movement-id="linkedMovementId"
+          :ledger-year="year"
+          :funding-year="fundingYear"
           @review-entry="reviewEntry"
           @changed="entryRefreshVersion++; worklistRefreshVersion++"
         />
@@ -768,6 +783,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 
 <style scoped src="./bankPage.css"></style>
 <style scoped>
+.bank-ledger { grid-template-columns: minmax(0, 1fr); }
 .bank-ledger p {
   margin: 0;
 }

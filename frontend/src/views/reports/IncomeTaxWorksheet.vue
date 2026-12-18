@@ -13,7 +13,8 @@ import IncomeTaxBalanceSheet from '../../components/reports/IncomeTaxBalanceShee
 import IncomeTaxBookSupplementEditor from '../../components/reports/IncomeTaxBookSupplementEditor.vue'
 import IncomeTaxSources from '../../components/reports/IncomeTaxSources.vue'
 import IncomeTaxSupplementEditor from '../../components/reports/IncomeTaxSupplementEditor.vue'
-import { filingWorksheetLink } from '../../components/reports/bookYearNavigation'
+import RouteButton from '../../components/RouteButton.vue'
+import { filingWorksheetLink, privateFundingReturn } from '../../components/reports/bookYearNavigation'
 
 type WorksheetEdit =
   | { kind: 'allocation'; source: IncomeTaxSource }
@@ -40,6 +41,7 @@ const year = ref<number | null>(readYear(route.query.year) ?? currentYear)
 const yearInput = ref<{ focus: () => void } | null>(null)
 const liveWorksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
 const worksheet = computed(() => props.snapshot ?? liveWorksheet.value)
+const fundingReturn = computed(() => privateFundingReturn(route.query))
 const selectedYear = computed(() => readYear(route.query.year))
 const busy = ref(false)
 const failed = ref(false)
@@ -192,6 +194,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         <template v-else>
           <h1>{{ t('incomeTax.title') }}</h1>
           <nav v-if="selectedYear && !editing" class="annual-navigation" :aria-label="t('bookYear.navigation')">
+            <RouteButton v-if="fundingReturn" :to="fundingReturn" wrap>{{ t('privateFunding.return') }}</RouteButton>
             <RouterLink :to="filingWorksheetLink(selectedYear)" custom v-slot="{ href, navigate }">
               <NButton tag="a" :href="href" data-filing-action="open" @click="navigate">{{ t('incomeTax.filing.title') }}</NButton>
             </RouterLink>

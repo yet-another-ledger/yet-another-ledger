@@ -18,6 +18,7 @@ import ExpenseFinalPayerField from '../../components/expenses/ExpenseFinalPayerF
 import { ref, onBeforeUnmount, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RouteButton from '../../components/RouteButton.vue'
+import { privateFundingReturn } from '../../components/reports/bookYearNavigation'
 import { expenseBankReturn, purchaseTabQuery } from '../../router/bankReviewNavigation'
 import { useI18n } from 'vue-i18n'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
@@ -50,6 +51,7 @@ type ExpenseCostPreviewResult = components['schemas']['ExpenseCostPreviewResult'
 
 const route = useRoute()
 const router = useRouter()
+const fundingReturn = computed(() => privateFundingReturn(route.query))
 const bankReturn = computed(() => expenseBankReturn(route.query))
 const purchaseList = computed(() => ({ path: '/expenses', query: purchaseTabQuery(route.query) }))
 const { t, locale } = useI18n()
@@ -976,6 +978,9 @@ async function handleAiExtract(attachmentId: string) {
             <RouteButton v-if="bankReturn" :to="bankReturn" :disabled="saving" wrap>
               {{ t('bankDecision.returnToBankReview') }}
             </RouteButton>
+            <RouteButton v-if="fundingReturn" :to="fundingReturn" :disabled="saving" wrap>
+              {{ t('privateFunding.return') }}
+            </RouteButton>
             <h2>{{ isEdit ? t('expenses.edit') : t('expenses.new') }}</h2>
             <div class="header-badges">
               <n-button v-if="isEdit && expenseId" size="small" @click="router.push(`/battery-assets/new?expense_id=${expenseId}`)">{{ t('battery.registerFromExpense') }}</n-button>
@@ -1447,6 +1452,8 @@ async function handleAiExtract(attachmentId: string) {
 
 .header-badges {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
 }
 
@@ -1502,6 +1509,8 @@ async function handleAiExtract(attachmentId: string) {
 }
 
 @media (max-width: 640px) {
+  .expense-edit-container { padding: 14px; }
+
   .form-col :deep(.n-form-item--left-labelled) {
     display: flex;
     flex-direction: column;
@@ -1510,6 +1519,17 @@ async function handleAiExtract(attachmentId: string) {
   .form-col :deep(.n-form-item-label) {
     align-self: flex-start;
     width: auto !important;
+  }
+
+  .form-col :deep(.n-form-item-blank) {
+    width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .vat-field :deep(.n-base-selection) {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 

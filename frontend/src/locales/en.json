@@ -1,4 +1,67 @@
 {
+  "privateFunding": {
+    "heading": "Private funding preview · {year}",
+    "open": "Preview private funding",
+    "hide": "Hide preview",
+    "refresh": "Refresh preview",
+    "return": "Back to private funding",
+    "loading": "Loading private funding…",
+    "loadFailed": "Could not load private funding.",
+    "saveFailed": "Could not save this decision.",
+    "saved": "Funding decision saved.",
+    "save": "Save funding decision",
+    "previewOnly": "Review how privately funded costs could add to owner contributions. These decisions are saved for review. The annual worksheet and bank balances are unchanged at this stage.",
+    "closed": "This year is closed. Review the live evidence here. The recorded close is available in book history.",
+    "bankManual": "Existing owner contributions in EUR",
+    "purchases": "Private purchases",
+    "mileage": "Private transport mileage",
+    "gross": "Gross funding",
+    "covered": "Already covered",
+    "net": "Proposed addition",
+    "original": "Original gross",
+    "locked": "Stored base gross",
+    "rate": "Stored exchange rate",
+    "currencyMissing": "The stored currency basis needs review before this amount can be included.",
+    "openExpense": "Open purchase",
+    "openMileage": "Open mileage trip",
+    "asset": "Capitalized",
+    "recurring": "Posted from recurring template",
+    "unresolvedCount": "Sources needing review: {count}",
+    "exceptionsOnly": "Show exceptions only",
+    "noExceptions": "There are no exceptions to review.",
+    "empty": "There are no privately funded sources for this year.",
+    "maximum": "Remaining coverage for this pair",
+    "coverageAmount": "Amount already recorded",
+    "reason": "Reason",
+    "invalidAmount": "Enter a positive amount with up to 15 digits before the decimal point and 3 after it.",
+    "capacity": "Use an amount within the remaining capacity of both sources.",
+    "stale": "The evidence or available coverage changed. Review the refreshed figures before saving.",
+    "useBasis": "Use reviewed figures",
+    "overlapGone": "This overlap is no longer available.",
+    "kind": {
+      "BANK": "Bank contribution",
+      "MANUAL": "Manual contribution",
+      "SUPPLEMENT": "Annual contribution supplement",
+      "BANK_PAYMENT": "Outgoing bank entry"
+    },
+    "state": {
+      "resolved": "Resolved",
+      "stale": "Review again",
+      "unresolved": "Needs review"
+    },
+    "action": {
+      "already_recorded": "Already recorded",
+      "separate_events": "Separate events"
+    },
+    "code": {
+      "SHARED_EVIDENCE": "The sources share a reference or linked evidence.",
+      "AMOUNT_AND_DATE": "Amount and date agree. Check whether these are independent events.",
+      "AGGREGATE_SUPPLEMENT": "The annual supplement cannot be assigned uniquely. If it covers the same funding, correct it in the worksheet.",
+      "REIMBURSEMENT_LINK": "A reimbursement is linked to this purchase. Check the final payer in the purchase editor.",
+      "BANK_PAYMENT_LINK": "A bank payment is linked to this purchase. Check the link and final payer.",
+      "POSSIBLE_REIMBURSEMENT": "A reimbursement may relate to this source. If it settled the purchase, update the final payer."
+    }
+  },
   "app": {
     "title": "Yet Another Ledger",
     "subtitle": "Self-hosted invoicing & business management"

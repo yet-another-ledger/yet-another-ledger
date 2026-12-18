@@ -48,6 +48,12 @@ from jai.schemas.income_tax import (
     IncomeTaxAllocationRevision,
     IncomeTaxWorksheet,
 )
+from jai.schemas.private_funding import (
+    FundingCommand,
+    FundingDecisionConflict,
+    FundingSourceNotFound,
+    PrivateFundingPreview,
+)
 from jai.schemas.report import (
     DashboardSummary,
     ExpenseReport,
@@ -56,7 +62,8 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
-from jai.services.reporting import book_balance, book_close, filing, income_tax
+from jai.services.book_guard import BookYearWriteConflict
+from jai.services.reporting import book_balance, book_close, filing, income_tax, private_funding
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
 from jai.services.reporting.expenses import compute_expense_report
@@ -624,3 +631,30 @@ async def get_income_tax_filing_revision(
         return await filing.read_revision(session, actor[0], year, version)
     except filing.FilingRejected as exc:
         raise HTTPException(exc.http_status, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.get("/reports/income-tax/{year}/private-funding")
+async def get_private_funding(
+    year: IncomeTaxYear,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> PrivateFundingPreview:
+    return await private_funding.read(session, actor[0], year)
+
+
+@router.put(
+    "/reports/income-tax/{year}/private-funding/decisions",
+    responses={409: {"model": FundingDecisionConflict}, 404: {"model": FundingSourceNotFound}},
+)
+async def decide_private_funding(
+    year: IncomeTaxYear,
+    command: FundingCommand,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> PrivateFundingPreview:
+    try:
+        return await private_funding.save(session, *actor, year, command)
+    except (private_funding.FundingRejected, BookYearWriteConflict) as exc:
+        raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc
+    except private_funding.FundingMissing as exc:
+        raise HTTPException(404, detail="FUNDING_SOURCE_NOT_FOUND") from exc

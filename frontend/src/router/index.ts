@@ -175,6 +175,8 @@ const routes: RouteRecordRaw[] = [
           linkedAccountId: typeof query.account === 'string' ? query.account : undefined,
           linkedEntryId: typeof query.entry === 'string' ? query.entry : undefined,
           linkedMovementId: typeof query.movement === 'string' ? query.movement : undefined,
+          fundingYear: typeof query.funding_year === 'string' && /^\d{4}$/.test(query.funding_year)
+            ? Number(query.funding_year) : undefined,
           ...bankReviewScope(query),
         }),
         meta: { requiresAuth: true },

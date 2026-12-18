@@ -1,4 +1,67 @@
 {
+  "privateFunding": {
+    "heading": "私人出资预览 · {year} 年",
+    "open": "预览私人出资",
+    "hide": "隐藏预览",
+    "refresh": "刷新预览",
+    "return": "返回私人出资",
+    "loading": "正在加载私人出资…",
+    "loadFailed": "无法加载私人出资。",
+    "saveFailed": "无法保存此决定。",
+    "saved": "已保存出资决定。",
+    "save": "保存出资决定",
+    "previewOnly": "核对私人承担的成本可为业主投入增加多少。决定会留存供复核。本阶段的年度工作表和银行余额保持原账面。",
+    "closed": "该年度已关账。此处可以核对当前证据，已确认的关账结果可在关账历史中查看。",
+    "bankManual": "账上已有的业主投入（EUR）",
+    "purchases": "私人承担的采购",
+    "mileage": "私人交通工具里程",
+    "gross": "原始出资额",
+    "covered": "已覆盖金额",
+    "net": "预计新增",
+    "original": "原币含税总额",
+    "locked": "已锁定的本位币含税金额",
+    "rate": "已锁定的汇率",
+    "currencyMissing": "此金额的币种依据需要核对后才能计入。",
+    "openExpense": "打开采购",
+    "openMileage": "打开里程行程",
+    "asset": "已资本化",
+    "recurring": "由周期模板入账",
+    "unresolvedCount": "待核对来源：{count} 项",
+    "exceptionsOnly": "仅显示异常",
+    "noExceptions": "没有待核对的异常。",
+    "empty": "该年度没有私人出资来源。",
+    "maximum": "此来源组合的剩余覆盖额度",
+    "coverageAmount": "已记录的金额",
+    "reason": "原因",
+    "invalidAmount": "请输入大于零的金额，小数点前最多 15 位，小数点后最多 3 位。",
+    "capacity": "金额不得超过两个来源各自的剩余额度。",
+    "stale": "证据或可覆盖额度已变化。请先核对刷新后的数字再保存。",
+    "useBasis": "使用已核对的数字",
+    "overlapGone": "此重叠项目已不再可用。",
+    "kind": {
+      "BANK": "银行投入",
+      "MANUAL": "手工投入",
+      "SUPPLEMENT": "年度投入补录",
+      "BANK_PAYMENT": "银行支出流水"
+    },
+    "state": {
+      "resolved": "已处理",
+      "stale": "需要重新核对",
+      "unresolved": "待核对"
+    },
+    "action": {
+      "already_recorded": "已记录",
+      "separate_events": "独立事项"
+    },
+    "code": {
+      "SHARED_EVIDENCE": "两个来源共用参考号或关联证据。",
+      "AMOUNT_AND_DATE": "金额和日期一致。请核对是否为独立事项。",
+      "AGGREGATE_SUPPLEMENT": "年度补录无法唯一归属。若其涵盖同一笔出资，请到工作表更正补录。",
+      "REIMBURSEMENT_LINK": "这笔采购关联了报销。请在采购编辑器中核对最终承担方。",
+      "BANK_PAYMENT_LINK": "这笔采购关联了银行付款。请核对关联和最终承担方。",
+      "POSSIBLE_REIMBURSEMENT": "这笔报销可能与该来源有关。若采购已获全额报销，请更新最终承担方。"
+    }
+  },
   "app": {
     "title": "Yet Another Ledger",
     "subtitle": "自托管发票与业务管理"

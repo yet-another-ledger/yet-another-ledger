@@ -4547,6 +4547,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reports/income-tax/{year}/private-funding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Private Funding */
+        get: operations["get_private_funding_api_v1_reports_income_tax__year__private_funding_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reports/income-tax/{year}/private-funding/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Decide Private Funding */
+        put: operations["decide_private_funding_api_v1_reports_income_tax__year__private_funding_decisions_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/book-years/{year}/preview": {
         parameters: {
             query?: never;
@@ -13794,6 +13828,218 @@ export interface components {
              */
             email: string;
         };
+        /** @enum {string} */
+        FundingAction: "already_recorded" | "separate_events";
+        /**
+         * FundingAlreadyRecorded
+         * @example {
+         *       "action": "already_recorded",
+         *       "covered_amount": "121.00",
+         *       "expected_basis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         *       "expense_id": "00000000-0000-4000-8000-000000000001",
+         *       "reason": "The manual entry records this purchase.",
+         *       "target_id": "00000000-0000-4000-8000-000000000002",
+         *       "target_kind": "MANUAL"
+         *     }
+         */
+        FundingAlreadyRecorded: {
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+            target_kind: components["schemas"]["FundingTargetKind"];
+            expected_basis: components["schemas"]["FundingVersion"];
+            /** Reason */
+            reason: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "already_recorded";
+            /** Covered Amount */
+            covered_amount: number | string;
+        };
+        /** @enum {string} */
+        FundingConflictCode: "FUNDING_STALE" | "FUNDING_ACTION_UNAVAILABLE" | "FUNDING_CAPACITY";
+        /**
+         * FundingDecisionConflict
+         * @example {
+         *       "detail": {
+         *         "code": "FUNDING_STALE",
+         *         "expense_id": "00000000-0000-4000-8000-000000000001",
+         *         "target_id": "00000000-0000-4000-8000-000000000002"
+         *       }
+         *     }
+         */
+        FundingDecisionConflict: {
+            /** Detail */
+            detail: components["schemas"]["FundingDecisionConflictDetail"] | components["schemas"]["ClosedBookYearConflictDetail"];
+        };
+        /** FundingDecisionConflictDetail */
+        FundingDecisionConflictDetail: {
+            code: components["schemas"]["FundingConflictCode"];
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+        };
+        /** FundingItem */
+        FundingItem: {
+            source: components["schemas"]["FundingSource"];
+            /** Covered Amount */
+            covered_amount: string;
+            /** Net Amount */
+            net_amount: string | null;
+            /** Overlaps */
+            overlaps: components["schemas"]["FundingOverlap"][];
+        };
+        /** FundingOverlap */
+        FundingOverlap: {
+            target: components["schemas"]["FundingTarget"];
+            code: components["schemas"]["FundingOverlapCode"];
+            /** Allowed Actions */
+            allowed_actions: components["schemas"]["FundingAction"][];
+            /** Maximum Coverage */
+            maximum_coverage: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "unresolved" | "resolved" | "stale";
+            decision: components["schemas"]["FundingResolution"] | null;
+        };
+        /** @enum {string} */
+        FundingOverlapCode: "SHARED_EVIDENCE" | "AMOUNT_AND_DATE" | "AGGREGATE_SUPPLEMENT" | "REIMBURSEMENT_LINK" | "BANK_PAYMENT_LINK" | "POSSIBLE_REIMBURSEMENT";
+        /** FundingResolution */
+        FundingResolution: {
+            /** Version */
+            version: number;
+            action: components["schemas"]["FundingAction"];
+            /** Covered Amount */
+            covered_amount: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+        };
+        /** FundingSeparateEvents */
+        FundingSeparateEvents: {
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+            target_kind: components["schemas"]["FundingTargetKind"];
+            expected_basis: components["schemas"]["FundingVersion"];
+            /** Reason */
+            reason: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "separate_events";
+        };
+        /** FundingSource */
+        FundingSource: {
+            /**
+             * Expense Id
+             * Format: uuid
+             */
+            expense_id: string;
+            /** Trip Id */
+            trip_id: string | null;
+            /** Asset Id */
+            asset_id: string | null;
+            /** Recurring Expense Id */
+            recurring_expense_id: string | null;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Reference */
+            reference: string | null;
+            /** Currency */
+            currency: string;
+            /** Original Gross */
+            original_gross: string;
+            /** Exchange Rate */
+            exchange_rate: string;
+            /** Base Currency */
+            base_currency: string | null;
+            /** Locked Base Gross */
+            locked_base_gross: string;
+            /** Amount */
+            amount: string | null;
+            version: components["schemas"]["FundingVersion"];
+        };
+        /** FundingSourceNotFound */
+        FundingSourceNotFound: {
+            /**
+             * Detail
+             * @constant
+             */
+            detail: "FUNDING_SOURCE_NOT_FOUND";
+        };
+        /** FundingSubtotal */
+        FundingSubtotal: {
+            /** Gross */
+            gross: string;
+            /** Covered */
+            covered: string;
+            /** Net */
+            net: string;
+            /** Unresolved Sources */
+            unresolved_sources: number;
+        };
+        /** FundingTarget */
+        FundingTarget: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["FundingTargetKind"];
+            /** Year */
+            year: number | null;
+            /** Date */
+            date: string | null;
+            /** Bank Entry Id */
+            bank_entry_id: string | null;
+            /** Amount */
+            amount: string;
+            /** Reference */
+            reference: string | null;
+            version: components["schemas"]["FundingVersion"];
+        };
+        /** @enum {string} */
+        FundingTargetKind: "BANK" | "MANUAL" | "SUPPLEMENT" | "BANK_PAYMENT";
+        FundingVersion: string;
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -16381,6 +16627,47 @@ export interface components {
          * @enum {string}
          */
         PlCostBasis: "NET" | "GROSS" | "AUTO";
+        /**
+         * PrivateFundingPreview
+         * @example {
+         *       "bank_contributions": "0.00",
+         *       "base_currency": "EUR",
+         *       "basis": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         *       "closed": false,
+         *       "items": [],
+         *       "manual_contributions": "0.00",
+         *       "mileage": {
+         *         "covered": "0.00",
+         *         "gross": "0.00",
+         *         "net": "0.00",
+         *         "unresolved_sources": 0
+         *       },
+         *       "purchases": {
+         *         "covered": "0.00",
+         *         "gross": "0.00",
+         *         "net": "0.00",
+         *         "unresolved_sources": 0
+         *       },
+         *       "year": 2026
+         *     }
+         */
+        PrivateFundingPreview: {
+            /** Year */
+            year: number;
+            /** Closed */
+            closed: boolean;
+            /** Base Currency */
+            base_currency: string;
+            basis: components["schemas"]["FundingVersion"];
+            /** Bank Contributions */
+            bank_contributions: string;
+            /** Manual Contributions */
+            manual_contributions: string;
+            purchases: components["schemas"]["FundingSubtotal"];
+            mileage: components["schemas"]["FundingSubtotal"];
+            /** Items */
+            items: components["schemas"]["FundingItem"][];
+        };
         /**
          * ProductCategoryListResponse
          * @description List envelope for GET /api/v1/product-categories.
@@ -30377,6 +30664,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FilingError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_private_funding_api_v1_reports_income_tax__year__private_funding_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateFundingPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_private_funding_api_v1_reports_income_tax__year__private_funding_decisions_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FundingAlreadyRecorded"] | components["schemas"]["FundingSeparateEvents"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateFundingPreview"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundingSourceNotFound"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundingDecisionConflict"];
                 };
             };
             /** @description Validation Error */
