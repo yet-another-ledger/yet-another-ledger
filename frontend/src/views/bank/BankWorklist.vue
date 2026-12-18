@@ -3,8 +3,8 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, wat
 import { useI18n } from 'vue-i18n'
 import {
   NAlert, NButton, NCard, NCheckbox, NConfigProvider, NDataTable, NDatePicker, NEmpty, NForm, NFormItem, NInput,
-  NPagination, NSelect, NSpace, NTabPane, NTabs, NTag, dateEnUS, dateZhCN, enUS, zhCN,
-  type DataTableColumns, type PaginationRenderLabel,
+  NSelect, NSpace, NTabPane, NTabs, NTag, dateEnUS, dateZhCN, enUS, zhCN,
+  type DataTableColumns,
 } from 'naive-ui'
 import {
   readBankBatchConflict, selectBankBatch, type BankBatchReceipt, type BankBatchSelection, type BankClassification,
@@ -12,11 +12,13 @@ import {
   type BankReviewView, type BankSource,
 } from '../../api/bank'
 import { ApiError } from '../../api/http'
-import { ChevronBackOutline, ChevronDownOutline, ChevronForwardOutline } from '@vicons/ionicons5'
+import { ChevronDownOutline, ChevronForwardOutline } from '@vicons/ionicons5'
 import { useBreakpoint } from '../../composables/useBreakpoint'
 import { useBankWorklistStore } from '../../stores/bankWorklist'
+import { activateOnKey } from '../../utils/activateOnKey'
 import { formatDate, localDateStr } from '../../utils/date'
 import BankBatchClassification from './BankBatchClassification.vue'
+import BankPagination from './BankPagination.vue'
 import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
 
 const props = defineProps<{
@@ -176,11 +178,12 @@ function refreshSelection() {
   void load()
 }
 
-async function batchSaved(result: BankBatchReceipt) {
+async function batchSaved(result: BankBatchReceipt, modalClosed: Promise<boolean>) {
   receipt.value = result
   resetSelection()
   const origin = result.items[0]?.entry_id
-  const list = origin ? await locateReview(origin) : await load()
+  const [list, closed] = await Promise.all([origin ? locateReview(origin) : load(), modalClosed])
+  if (!closed) return
   await nextTick()
   if (!list || store.result !== list) return
   const nextId = list.anchor_result_id ?? list.items[0]?.id
@@ -286,30 +289,6 @@ function updateAmount(bound: 'min' | 'max', value: string) {
 function move(next: number) {
   page.value = next
   void load()
-}
-
-function activateOnKey(event: KeyboardEvent) {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  const action = event.currentTarget as HTMLElement
-  if (!event.repeat && action.getAttribute('aria-disabled') !== 'true') action.click()
-}
-
-function paginationAction(label: string, disabled: boolean) {
-  return {
-    role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': label,
-    'aria-disabled': disabled, onKeydown: activateOnKey,
-  }
-}
-
-const paginationLabel: PaginationRenderLabel = ({ type, node, active }) => {
-  const label = type === 'page'
-    ? t('bankWorklist.pagination.page', { page: node })
-    : t(`bankWorklist.pagination.${type}`)
-  return h('span', {
-    ...paginationAction(label, store.loading),
-    'aria-current': type === 'page' && active ? 'page' : undefined,
-  }, [node])
 }
 
 const dateText = (date: string | null | undefined) => formatDate(date) || t('bankImport.unknown')
@@ -520,7 +499,7 @@ onBeforeUnmount(() => {
         <n-empty v-if="!entries.length" :description="t(store.result.ledger_count ? 'bankWorklist.noHits' : 'bankLedger.noEntries')" />
       </template>
       <n-alert v-if="receipt" type="success" role="status" class="bank-batch-receipt">
-        {{ t('bankBatch.receipt', { count: receipt.items.length, remaining: receipt.remaining_unclassified }) }}
+        {{ t(receipt.action === 'correct' ? 'bankBatch.correctionReceipt' : 'bankBatch.receipt', { count: receipt.items.length, remaining: receipt.remaining_unclassified }) }}
         <div>{{ t('bankBatch.receiptId', { id: receipt.id }) }}</div>
       </n-alert>
       <n-alert v-if="selectionError" type="error" role="alert">
@@ -543,6 +522,7 @@ onBeforeUnmount(() => {
         <bank-batch-classification ref="batchForm" :count="store.selected.length" :account-labels="accountLabels"
           :selection-version="selectionGeneration"
           :disabled="store.loading || selecting || Boolean(reviewId || store.error)" :take-selection="takeSelection"
+          :latest-receipt="receipt"
           @saved="batchSaved" @refresh="refreshSelection" />
       </n-space>
       <div v-if="entries.length && !store.error" class="bank-worklist-table" :class="{ 'bank-worklist-desktop': isDesktop }" role="region" aria-labelledby="bank-entries" tabindex="0">
@@ -550,21 +530,9 @@ onBeforeUnmount(() => {
           :loading="store.loading" :bordered="false" striped :render-expand-icon="expandButton"
           :row-props="row => ({ class: 'bank-worklist-row', 'data-entry-id': row.id })" />
       </div>
-      <n-pagination v-if="store.result && store.result.total > store.result.page_size" class="bank-worklist-pages"
-        role="navigation" :aria-label="t('bankWorklist.pagination.label')" :label="paginationLabel"
-        :page="page" :page-size="store.result.page_size" :item-count="store.result.total" :page-slot="5"
-        :disabled="store.loading" @update:page="move">
-        <template #prev="{ page: currentPage }">
-          <span v-bind="paginationAction(t('bankWorklist.pagination.previous'), store.loading || currentPage <= 1)">
-            <chevron-back-outline class="bank-worklist-page-arrow" aria-hidden="true" />
-          </span>
-        </template>
-        <template #next="{ page: currentPage, pageCount }">
-          <span v-bind="paginationAction(t('bankWorklist.pagination.next'), store.loading || currentPage >= pageCount)">
-            <chevron-forward-outline class="bank-worklist-page-arrow" aria-hidden="true" />
-          </span>
-        </template>
-      </n-pagination>
+      <bank-pagination v-if="store.result && store.result.total > store.result.page_size" class="bank-worklist-pages"
+        :label="t('bankWorklist.pagination.label')" :page="page" :page-size="store.result.page_size"
+        :item-count="store.result.total" :disabled="store.loading" @update:page="move" />
     </n-card>
   </n-config-provider>
 </template>
@@ -625,15 +593,6 @@ onBeforeUnmount(() => {
 }
 .bank-worklist-apply {
   margin-block-start: 24px;
-}
-.bank-worklist-page-arrow {
-  display: block;
-  width: 1em;
-  height: 1em;
-}
-.bank-worklist-pages {
-  flex-wrap: wrap;
-  row-gap: 4px;
 }
 .bank-batch-receipt {
   overflow-wrap: anywhere;

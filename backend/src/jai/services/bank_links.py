@@ -31,6 +31,8 @@ from jai.services.bank_link_allocations import (
     signed_link_difference,
 )
 from jai.services.bank_link_candidates import (
+    BusinessKey,
+    BusinessRecord,
     find_manual_keys,
     list_candidates,
     lock_records,
@@ -201,33 +203,24 @@ async def _append_closed_trace(
         )
 
 
-async def confirm_links(
-    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
-    body: BankBusinessLinkConfirm,
-) -> BankBusinessLinksRead:
+def validate_confirmation(
+    entry_id: UUID, amount: Decimal, body: BankBusinessLinkConfirm,
+    records: dict[BusinessKey, BusinessRecord], capacity: AllocationIndex,
+) -> BankBusinessLinkRead:
     version = body.expected_version
-    entry, history = await _begin_write(session, company_id, entry_id, version)
-    if history and history[-1].action == "CONFIRM":
-        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_ALREADY_CONFIRMED", version)
-    records = await lock_records(session, company_id, body.targets)
-    if len(records) != len(body.targets):
+    if any((target.kind, target.id) not in records for target in body.targets):
         raise BankBusinessLinkNotFound("BANK_BUSINESS_LINK_TARGET_NOT_FOUND")
+    selected_records = [records[target.kind, target.id] for target in body.targets]
     invoice_ids = {target.id for target in body.targets if target.kind == "INVOICE"}
     if any(record.target.kind in {"PAYMENT", "REFUND"} and record.invoice_id in invoice_ids
-           for record in records.values()):
+           for record in selected_records):
         raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_OVERLAPPING_TARGETS", version)
     allocations = [BankBusinessLinkAllocation(
-        target=records[target.kind, target.id].target, allocated_amount=target.allocated_amount,
-    ) for target in body.targets]
-    link = compare_amounts(entry.amount, allocations, version)
-    live_records = await read_match_records(session, company_id)
-    active = await active_allocations(session)
-    historical = await historical_settlement_ids(session, live_records, active)
-    capacity = AllocationIndex(live_records, active, historical)
-    for part in allocations:
-        key = part.target.kind, part.target.id
-        record = records[key]
-        if part.target.amount * entry.amount <= 0:
+        target=record.target, allocated_amount=target.allocated_amount,
+    ) for target, record in zip(body.targets, selected_records, strict=True)]
+    link = compare_amounts(amount, allocations, version)
+    for part, record in zip(allocations, selected_records, strict=True):
+        if part.target.amount * amount <= 0:
             raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_DIRECTION_MISMATCH", version)
         if any(capacity.overlaps(record, prior.target.kind)
                for _, prior in capacity.usage(record)):
@@ -239,7 +232,14 @@ async def confirm_links(
         if (requested is not None and available is not None and requested > available
             or available is None and bool(capacity.usage(record))):
             raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_CAPACITY_EXCEEDED", version)
-        capacity.add(entry.id, part, record)
+        capacity.add(entry_id, part, record)
+    return link
+
+
+async def record_confirmation(
+    session: AsyncSession, entry: BankPostedEntry, actor_id: UUID,
+    body: BankBusinessLinkCommand, link: BankBusinessLinkRead,
+) -> BankBusinessLinkRevisionRead:
     event = _append_revision(session, entry, actor_id, body, "CONFIRM", link)
     await session.flush()
     session.add_all([BankBusinessLinkTarget(
@@ -247,7 +247,34 @@ async def confirm_links(
         kind=target.kind, invoice_id=target.id if target.kind == "INVOICE" else None,
         payment_id=target.id if target.kind in {"PAYMENT", "REFUND"} else None,
         purchase_id=target.id if target.kind == "PURCHASE" else None,
-    ) for position, target in enumerate(body.targets, start=1)])
+    ) for position, target in enumerate((part.target for part in link.targets), start=1)])
+    return event
+
+
+def record_removal(
+    session: AsyncSession, entry: BankPostedEntry, actor_id: UUID,
+    body: BankBusinessLinkCommand, link: BankBusinessLinkRead,
+) -> BankBusinessLinkRevisionRead:
+    return _append_revision(session, entry, actor_id, body, "REMOVE", link)
+
+
+async def confirm_links(
+    session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
+    body: BankBusinessLinkConfirm,
+) -> BankBusinessLinksRead:
+    version = body.expected_version
+    entry, history = await _begin_write(session, company_id, entry_id, version)
+    if history and history[-1].action == "CONFIRM":
+        raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_ALREADY_CONFIRMED", version)
+    records = await lock_records(session, company_id, body.targets)
+    if len(records) != len(body.targets):
+        raise BankBusinessLinkNotFound("BANK_BUSINESS_LINK_TARGET_NOT_FOUND")
+    live_records = await read_match_records(session, company_id)
+    active = await active_allocations(session)
+    historical = await historical_settlement_ids(session, live_records, active)
+    capacity = AllocationIndex(live_records, active, historical)
+    link = validate_confirmation(entry.id, entry.amount, body, records, capacity)
+    event = await record_confirmation(session, entry, actor_id, body, link)
     await _append_closed_trace(session, entry, event)
     result = await _detail(session, company_id, entry, [*history, event])
     await session.commit()
@@ -261,7 +288,7 @@ async def remove_links(
     entry, history = await _begin_write(session, company_id, entry_id, body.expected_version)
     if not history or history[-1].action != "CONFIRM":
         raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_NOT_CONFIRMED", body.expected_version)
-    event = _append_revision(session, entry, actor_id, body, "REMOVE", history[-1].link)
+    event = record_removal(session, entry, actor_id, body, history[-1].link)
     await session.flush()
     await _append_closed_trace(session, entry, event)
     result = await _detail(session, company_id, entry, [*history, event])

@@ -6,7 +6,7 @@ import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import type {
-  BankBusinessLinkCandidate, BankEntry, BankEntryClassification, BankReviewCommand, BankReviewDetail,
+  BankBatchPreview, BankBatchReceipt, BankBusinessLinkCandidate, BankEntry, BankEntryClassification, BankReviewCommand, BankReviewDetail,
   BankReviewEvidenceField,
   BankReviewHistory, BankReviewSearch, BankSource,
 } from '../../src/api/bank'
@@ -63,7 +63,8 @@ async function setup(
 ) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
-    if (batch && (input === `${reviewPath}/selection` || input.startsWith('/api/v1/bank/batches'))) {
+    if (batch && (input === `${reviewPath}/selection` || input.startsWith('/api/v1/bank/batches') ||
+      input.endsWith('/links/search'))) {
       return batch(input, init)
     }
     if (routed && input === '/api/v1/users/me') return json({ id: 'synthetic-owner' })
@@ -403,7 +404,264 @@ describe('bank worklist controls', () => {
     expect(batch.mock.calls[2]?.[1]?.body).toBe(batch.mock.calls[3]?.[1]?.body)
     expect(wrapper.text()).toContain('批次回执 TEST-RECEIPT-1')
     expect(wrapper.text()).toContain('所有账户中还有 1 条非零流水未分类')
-    expect(document.activeElement?.id).toBe(`bank-review-${summer.id}`)
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${summer.id}`))
+  })
+
+  it.each([summer.id, null])('corrects an older batch by keyboard and restores focus for remaining entry %s', async remainingId => {
+    const baseItem = {
+      entry_id: winter.id, source_id: source.id, amount: '120.00',
+      description: winter.description, booking_date: winter.booking_date,
+      before: 'UNCLASSIFIED', after: 'BUSINESS_PAYMENT',
+      before_classification_version: 0, after_classification_version: 1,
+      link_version: 0, after_link_version: 1, review_version: 0,
+      preserved_link: null, added_link: difference.confirmed, reasons: [],
+    } satisfies BankBatchPreview['items'][number]
+    const receipt = {
+      id: 'TEST-MATCH-BATCH', action: 'confirm_matches', reason: 'Reviewed two matches',
+      actor_id: source.id, changed_at: '2026-07-19T13:00:00Z', remaining_unclassified: 0,
+      items: [baseItem, { ...baseItem, entry_id: summer.id, description: summer.description }],
+    } satisfies BankBatchReceipt
+    const reversed = {
+      ...baseItem, before: 'BUSINESS_PAYMENT', after: 'UNCLASSIFIED', added_link: null,
+      removed_link: difference.confirmed, after_link_version: 2,
+    } satisfies BankBatchPreview['items'][number]
+    const protectedItem = {
+      ...reversed, entry_id: summer.id, booking_date: summer.booking_date, description: summer.description,
+      after: 'BUSINESS_PAYMENT', reasons: ['closed_year'], removed_link: null,
+    } satisfies BankBatchPreview['items'][number]
+
+    const olderReceipt = { ...receipt, id: 'TEST-OLDER-RECEIPT-'.repeat(12) }
+    let corrected = false
+    let finishPage: (value: Response) => void = () => {}
+    const secondPage = new Promise<Response>(resolve => { finishPage = resolve })
+    reviewMock.mockImplementation(async () =>
+      json(worklistSnapshot(corrected ? remainingId ? [summer] : [] : [winter, summer])))
+    const batch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('selection')) return json({
+        token: 'bounded-token', entry_ids: [winter.id, summer.id],
+        matching_count: 2, expires_at: '2026-07-19T13:00:00Z',
+      })
+      if (url.endsWith('?page=1')) return json({ items: [receipt], total: 26 })
+      if (url.endsWith('?page=2')) return secondPage
+      if (url.endsWith(olderReceipt.id)) return json(olderReceipt)
+      const body = JSON.parse(String(init?.body))
+      const mode = body.plan?.action ?? body.action
+      if (url.endsWith('preview')) {
+        const items = mode === 'confirm_matches' ? receipt.items
+          : body.exclusions.length ? [protectedItem] : [reversed, protectedItem]
+        return json({
+          items, totals: [], included: mode === 'confirm_matches' ? 2 : body.exclusions.length ? 0 : 1,
+          skipped: mode === 'confirm_matches' ? 0 : 1, digest: body.exclusions?.length ? null : 'd'.repeat(64),
+        })
+      }
+      if (mode === 'confirm_matches') return json(receipt)
+      corrected = true
+      return json({ ...receipt, id: 'TEST-CORRECTION', action: 'correct', original_batch_id: olderReceipt.id,
+        remaining_unclassified: 1, items: [reversed] })
+    })
+    const { wrapper, i18n } = await setup(undefined, undefined, undefined, undefined, undefined, batch)
+    const dialog = () => document.querySelector<HTMLElement>('[aria-labelledby="bank-batch-title"]')!
+    const action = (label: string) => [...dialog().querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === label)!
+    const typeReason = (value: string) => {
+      const field = dialog().querySelector<HTMLInputElement>('#bank-batch-reason')!
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await wrapper.get('th [role="checkbox"]').trigger('click')
+    await wrapper.get('#bank-batch-match').trigger('click')
+    await flushPromises()
+    expect(dialog().querySelector('[role="checkbox"]')).toBeNull()
+    typeReason(receipt.reason)
+    await flushPromises()
+    action(en.bankBatch.previewDecision).click()
+    await flushPromises()
+    expect(JSON.parse(String(batch.mock.calls[1]?.[1]?.body))).toEqual({
+      action: 'confirm_matches', selection_token: 'bounded-token', exclusions: [], reason: receipt.reason,
+    })
+    expect(dialog().textContent).toContain('120.000')
+    expect(dialog().textContent).toContain(winter.description)
+    action('Confirm 2').click()
+    await flushPromises()
+    expect(wrapper.text()).toContain(receipt.id)
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    const historyTrigger = wrapper.get<HTMLButtonElement>('#bank-batch-history').element
+    historyTrigger.focus()
+    historyTrigger.click()
+    await flushPromises()
+    action(en.bankBatch.close).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    expect(document.activeElement).toBe(historyTrigger)
+    historyTrigger.click()
+    await flushPromises()
+    const pages = () => dialog().querySelector<HTMLElement>('.bank-batch-history-pages')!
+    const pageButton = (label: string) => pages().querySelector<HTMLElement>(`[aria-label="${label}"]`)!
+    const press = (element: HTMLElement, key: string) => {
+      element.focus()
+      element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    }
+    expect(pages().getAttribute('aria-label')).toBe(en.bankBatch.historyPages)
+    const previous = pageButton(en.bankWorklist.pagination.previous)
+    expect(previous.tabIndex).toBe(-1)
+    expect(previous.getAttribute('aria-disabled')).toBe('true')
+    press(previous, 'Enter')
+    await flushPromises()
+    expect(batch.mock.calls.filter(([url]) => url.endsWith('?page=1'))).toHaveLength(2)
+    const next = pageButton(en.bankWorklist.pagination.next)
+    expect(next.tabIndex).toBe(0)
+    press(next, ' ')
+    await flushPromises()
+    expect(next.getAttribute('aria-disabled')).toBe('true')
+    expect(next.tabIndex).toBe(-1)
+    press(next, 'Enter')
+    await flushPromises()
+    expect(batch.mock.calls.filter(([url]) => url.endsWith('?page=2'))).toHaveLength(1)
+    finishPage(json({ items: [olderReceipt], total: 26 }))
+    await flushPromises()
+    const currentPage = pages().querySelector('[aria-current="page"]')
+    expect(currentPage?.textContent).toBe('2')
+    expect(document.activeElement).toBe(currentPage)
+    expect(next.tabIndex).toBe(-1)
+    expect(dialog().textContent).toContain(olderReceipt.id)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(pages().getAttribute('aria-label')).toBe(zh.bankBatch.historyPages)
+    expect(pageButton(zh.bankWorklist.pagination.page.replace('{page}', '2'))).toBe(currentPage)
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    const olderAction = action('Confirm matches and classify · 2026-07-19')
+    olderAction.focus()
+    expect(olderAction.tabIndex).toBe(0)
+    // happy-dom does not synthesize the native button click from Enter.
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    if (olderAction.dispatchEvent(enter)) olderAction.click()
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('bank-batch-title')
+    expect(batch.mock.calls.some(([url]) => url.endsWith(olderReceipt.id))).toBe(true)
+    action(en.bankBatch.action.correct).click()
+    await flushPromises()
+    typeReason('Reviewer corrected this batch')
+    await flushPromises()
+    action(en.bankBatch.previewDecision).click()
+    await flushPromises()
+    expect(dialog().textContent).toContain(en.bankBatch.linkRemoved)
+    expect(dialog().textContent).toContain(en.bankBatch.reasons.closed_year)
+    const inclusion = dialog().querySelector<HTMLElement>('[role="checkbox"]')!
+    inclusion.focus()
+    inclusion.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))
+    inclusion.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }))
+    await flushPromises()
+    expect(dialog().textContent).toContain(en.bankBatch.reasons.closed_year)
+    expect(action('Confirm 1')).toBeUndefined()
+    action(en.bankBatch.previewDecision).click()
+    await flushPromises()
+    const exclusionPlan = JSON.parse(String(batch.mock.calls.at(-1)?.[1]?.body))
+    expect(exclusionPlan.original_batch_id).toBe(olderReceipt.id)
+    expect(exclusionPlan.exclusions).toEqual([winter.id])
+    dialog().querySelector<HTMLElement>('[role="checkbox"]')!.click()
+    await flushPromises()
+    action(en.bankBatch.previewDecision).click()
+    await flushPromises()
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(dialog().textContent).toContain(zh.bankBatch.reasons.closed_year)
+    action(zh.bankBatch.confirm.replace('{count}', '1')).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    expect(wrapper.text()).toContain('已更正 1 笔流水决定')
+    expect(document.activeElement?.id).toBe(remainingId ? `bank-review-${remainingId}` : 'bank-entries')
+  })
+
+  it.each([source.id, 'unknown-source'])('labels single reviewed preview for source %s and guards its modal draft', async sourceId => {
+    const entry = { ...winter, source_id: sourceId, amount: '118.000' }
+    const row = worklistSnapshot([entry]).items[0]!
+    const result = {
+      items: [{
+        entry_id: entry.id, source_id: sourceId, amount: entry.amount,
+        description: entry.description, booking_date: entry.booking_date,
+        before: 'UNCLASSIFIED', after: 'BUSINESS_PAYMENT', added_link: difference.confirmed,
+        before_classification_version: 0, after_classification_version: 1,
+        link_version: 0, after_link_version: 1, review_version: 0, preserved_link: null,
+      }],
+      included: 1, skipped: 0, totals: [{ source_id: sourceId, incoming: '118.000', outgoing: '0.000' }], digest: 'c'.repeat(64),
+    } satisfies BankBatchPreview
+    let linked = false
+    const batch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/links/search')) return json(linked ? difference : { ...empty,
+        entry_id: entry.id, candidates: [{ ...payment, match_sources: ['REFERENCE'] }] })
+      if (url.endsWith('/reviewed/preview')) return json(result)
+      const { plan } = JSON.parse(String(init?.body))
+      linked = true
+      return json({
+        id: 'reviewed', action: 'confirm_reviewed', reason: plan.reason, actor_id: source.id,
+        changed_at: '2026-01-19T11:00:00Z', items: result.items, remaining_unclassified: 0,
+      })
+    })
+    reviewMock.mockImplementation(async () => json(worklistSnapshot([entry])))
+    const { wrapper, i18n } = await setup(async () => json({
+      ...row, ...(linked ? { classification: 'BUSINESS_PAYMENT', classification_version: 1, link_version: 1 } : {}),
+      observations: [], review_actions: [],
+    }), detail(entry), undefined, undefined, undefined, batch)
+    const button = (root: ParentNode, label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent?.trim() === label)!
+    await wrapper.get(`#bank-review-${entry.id}`).trigger('click')
+    await flushPromises()
+    const drawer = document.querySelector<HTMLElement>('.n-drawer')!
+    button(drawer, en.bankBusinessLinks.open).click()
+    await flushPromises()
+    const target = drawer.querySelector<HTMLElement>('#bank-business-suggestions li [role="checkbox"], section[aria-labelledby="bank-business-suggestions"] [role="checkbox"]')!
+    target.click()
+    await flushPromises()
+    const enter = drawer.querySelector<HTMLButtonElement>('#bank-batch-reviewed')!
+    expect(enter.type).toBe('button')
+    enter.focus()
+    expect(document.activeElement).toBe(enter)
+    enter.click()
+    await flushPromises()
+    const dialog = document.querySelector<HTMLElement>('[aria-labelledby="bank-batch-title"]')!
+    const reason = dialog.querySelector<HTMLInputElement>('#bank-batch-reason')!
+    reason.value = 'Explicitly checked the €2 difference'
+    reason.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    reason.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(dialog.textContent).toContain(en.bankBatch.discardMessage)
+    button(dialog, en.bankBatch.keepEditing).click()
+    const category = dialog.querySelector<HTMLElement>('.n-base-selection-label')!
+    category.focus()
+    for (let i = 0; i < 2; i++) {
+      category.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+    const checkbox = dialog.querySelector<HTMLElement>('[role="checkbox"]')!
+    checkbox.focus()
+    checkbox.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))
+    checkbox.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true }))
+    await flushPromises()
+    button(dialog, en.bankBatch.previewDecision).click()
+    await flushPromises()
+    const knownAccount = `${source.label} · ${source.iban}`
+    for (const locale of ['en', 'zh'] as const) {
+      i18n.global.locale.value = locale
+      await flushPromises()
+      const messages = locale === 'en' ? en : zh
+      const account = sourceId === source.id ? knownAccount : messages.bankLedger.accountUnavailable
+      const totals = dialog.querySelector('.bank-batch-totals')!
+      expect(totals.querySelector('dt')?.textContent).toBe(account)
+      expect(totals.textContent).toContain(`${messages.bankBatch.incoming} EUR 118.000`)
+      expect(totals.textContent).toContain(`${messages.bankBatch.outgoing} EUR 0.000`)
+      const item = dialog.querySelector('.bank-batch-movement')!
+      expect(item.textContent).toContain(account)
+      expect(item.textContent).toContain('EUR 118.000')
+      expect(dialog.textContent).toContain('EUR -2.000')
+    }
+    button(dialog, zh.bankBatch.confirm.replace('{count}', '1')).click()
+    await vi.waitFor(() => expect(drawer.textContent).toContain(zh.bankBatch.reviewedSaved))
+    const preview = batch.mock.calls.find(([url]) => url.endsWith('/reviewed/preview'))!
+    expect(JSON.parse(String(preview[1]?.body))).toMatchObject({
+      action: 'confirm_reviewed', entry_id: entry.id, entry_version: row.batch_version,
+      classification: 'BUSINESS_PAYMENT', purpose_verified: true, targets: [{ kind: 'PAYMENT', id: payment.id }],
+    })
+    expect(batch.mock.calls.filter(([url]) => url.endsWith('/reviewed'))).toHaveLength(1)
   })
 
   it('guards a dirty batch dialog when Escape is pressed', async () => {
@@ -514,7 +772,11 @@ describe('bank worklist controls', () => {
     expect(dialog()).toBeNull()
   })
 
-  it('refreshes a conflicted batch and requires a fresh purpose check for different entries', async () => {
+  it('keeps conflict drafts with their forward action through history and correction', async () => {
+    const receipt = {
+      id: 'TEST-OLDER-RECEIPT', action: 'confirm_matches', reason: 'Reason recorded in the older receipt',
+      actor_id: source.id, changed_at: '2026-07-19T13:00:00Z', remaining_unclassified: 2, items: [],
+    } satisfies BankBatchReceipt
     reviewMock.mockImplementation(async () => json(worklistSnapshot([winter, summer])))
     const preview = vi.fn<(plan: unknown) => Promise<Response>>()
       .mockImplementationOnce(async () => json({ detail: {
@@ -522,10 +784,13 @@ describe('bank worklist controls', () => {
         changes: [{ entry_id: summer.id, reasons: ['scope_changed'] }],
         resolution: 'refresh_preview',
       } }, 409))
-      .mockImplementationOnce(async () => json({
+      .mockImplementationOnce(async () => json({ detail: { code: 'BANK_BATCH_SELECTION_STALE' } }, 409))
+      .mockImplementation(async () => json({
         items: [], totals: [], included: 1, skipped: 0, digest: 'c'.repeat(64),
       }))
     const { wrapper, i18n } = await setup(undefined, undefined, undefined, 2026, undefined, async (url, init) => {
+      if (url.endsWith('?page=1')) return json({ items: [receipt], total: 1 })
+      if (url.endsWith(receipt.id)) return json(receipt)
       const body = JSON.parse(String(init?.body))
       if (url.endsWith('selection')) {
         const ids = body.selection.entries.map((entry: { entry_id: string }) => entry.entry_id)
@@ -543,6 +808,10 @@ describe('bank worklist controls', () => {
       .find(button => button.textContent?.trim() === label)!
     const purpose = () => dialog()!.querySelector<HTMLElement>('[role="checkbox"]')!
     const reason = () => dialog()!.querySelector<HTMLInputElement>('#bank-batch-reason')!
+    const typeReason = (value: string) => {
+      reason().value = value
+      reason().dispatchEvent(new Event('input', { bubbles: true }))
+    }
     const category = () => dialog()!.querySelector<HTMLElement>('.n-base-selection-label[tabindex="0"]')!
     const checkbox = (entry: BankEntry) => wrapper.get(`[data-entry-id="${entry.id}"] [role="checkbox"]`)
     await checkbox(winter).trigger('click')
@@ -555,8 +824,7 @@ describe('bank worklist controls', () => {
     category().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await flushPromises()
     expect(category().textContent).toContain(en.bankDecision.classification.BUSINESS_PAYMENT)
-    reason().value = 'Verified synthetic batch'
-    reason().dispatchEvent(new Event('input', { bubbles: true }))
+    typeReason('Verified synthetic batch')
     purpose().click()
     await flushPromises()
     action(en.bankBatch.preview).click()
@@ -568,19 +836,73 @@ describe('bank worklist controls', () => {
     action(zh.bankBatch.refresh).click()
     await vi.waitFor(() => expect(dialog()).toBeNull())
     expect(wrapper.text()).toContain('已选 0 笔')
+
+    await checkbox(winter).trigger('click')
+    await wrapper.get('#bank-batch-match').trigger('click')
+    await flushPromises()
+    expect(reason().value).toBe('')
+    expect(action(zh.bankBatch.previewDecision).disabled).toBe(true)
+    typeReason('Verified synthetic match')
+    await flushPromises()
+    action(zh.bankBatch.previewDecision).click()
+    await flushPromises()
+    action(zh.bankBatch.refresh).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+
+    const openHistory = async () => {
+      await wrapper.get('#bank-batch-history').trigger('click')
+      await flushPromises()
+    }
+    await openHistory()
+    action(zh.bankBatch.close).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    await openHistory()
+    dialog()!.querySelector<HTMLButtonElement>('li button')!.click()
+    await flushPromises()
+    expect(dialog()?.textContent).toContain(receipt.reason)
+    action(zh.bankBatch.action.correct).click()
+    await flushPromises()
+    expect(reason().value).toBe('')
+    expect(action(zh.bankBatch.previewDecision).disabled).toBe(true)
+    typeReason('New reason for the older batch')
+    await flushPromises()
+    action(zh.bankBatch.previewDecision).click()
+    await flushPromises()
+    expect(preview).toHaveBeenNthCalledWith(3, {
+      action: 'correct', original_batch_id: receipt.id, exclusions: [], reason: 'New reason for the older batch',
+    })
+    action(zh.bankBatch.close).click()
+    await flushPromises()
+    action(zh.bankBatch.discard).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+
     await checkbox(summer).trigger('click')
+    await wrapper.get('#bank-batch-match').trigger('click')
+    await flushPromises()
+    expect(reason().value).toBe('Verified synthetic match')
+    expect(action(zh.bankBatch.confirm.replace('{count}', '1'))).toBeUndefined()
+    action(zh.bankBatch.previewDecision).click()
+    await flushPromises()
+    expect(preview).toHaveBeenNthCalledWith(4, {
+      action: 'confirm_matches', selection_token: summer.id, exclusions: [], reason: 'Verified synthetic match',
+    })
+    action(zh.bankBatch.close).click()
+    await flushPromises()
+    action(zh.bankBatch.discard).click()
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+
     await wrapper.get('#bank-batch-open').trigger('click')
     await flushPromises()
     expect(category().textContent).toContain(zh.bankDecision.classification.BUSINESS_PAYMENT)
     expect(reason().value).toBe('Verified synthetic batch')
     expect(purpose().getAttribute('aria-checked')).toBe('false')
     expect(action(zh.bankBatch.preview).disabled).toBe(true)
-    expect(preview).toHaveBeenCalledTimes(1)
+    expect(preview).toHaveBeenCalledTimes(4)
     purpose().click()
     await flushPromises()
     action(zh.bankBatch.preview).click()
     await flushPromises()
-    expect(preview).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    expect(preview).toHaveBeenNthCalledWith(5, expect.objectContaining({
       selection_token: summer.id, purpose_verified: true, reason: 'Verified synthetic batch',
     }))
     action(zh.bankBatch.confirm.replace('{count}', '1')).click()

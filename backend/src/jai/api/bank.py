@@ -35,15 +35,18 @@ from jai.schemas.bank import (
     BankSourceRead,
 )
 from jai.schemas.bank_batches import (
+    BankBatchActionPlan,
     BankBatchClosedYearConflictResponse,
     BankBatchCommit,
     BankBatchConflictResponse,
+    BankBatchHistory,
     BankBatchNotFoundResponse,
-    BankBatchPlan,
     BankBatchPreview,
     BankBatchReceipt,
     BankBatchSelection,
     BankBatchSelectionRequest,
+    BankReviewedCommit,
+    BankReviewedPlan,
 )
 from jai.schemas.bank_import import (
     BankCsvConfirmationRead,
@@ -313,7 +316,7 @@ async def select_bank_batch(
 
 @router.post("/batches/preview", responses=_BATCH_ERRORS)
 async def preview_bank_batch(
-    body: BankBatchPlan,
+    body: BankBatchActionPlan,
     response: Response,
     user: User = Depends(_owner),
     session: AsyncSession = Depends(get_session, use_cache=False),
@@ -340,6 +343,48 @@ async def commit_bank_batch(
         return await bank_batches.commit(session, _company(user), user.id, body, get_storage())
     except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
         _raise_batch_error(exc)
+
+
+@router.post("/batches/reviewed/preview", responses=_BATCH_ERRORS)
+async def preview_reviewed_bank_decision(
+    body: BankReviewedPlan,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBatchPreview:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.preview(session, _company(user), user.id, body, get_storage())
+    except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
+        _raise_batch_error(exc)
+
+
+@router.post("/batches/reviewed", responses={
+    **_BATCH_ERRORS,
+    409: {"model": BankBatchConflictResponse | BankBatchClosedYearConflictResponse},
+})
+async def commit_reviewed_bank_decision(
+    body: BankReviewedCommit,
+    response: Response,
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session),
+) -> BankBatchReceipt:
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await bank_batches.commit(session, _company(user), user.id, body, get_storage())
+    except (bank_batches.BatchConflict, bank_batches.BatchNotFound) as exc:
+        _raise_batch_error(exc)
+
+
+@router.get("/batches")
+async def list_bank_batches(
+    response: Response,
+    page: int = Query(default=1, ge=1, le=100_000),
+    user: User = Depends(_owner),
+    session: AsyncSession = Depends(get_session, use_cache=False),
+) -> BankBatchHistory:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await bank_batches.list_receipts(session, _company(user), page)
 
 
 @router.get("/batches/{batch_id}", responses={404: {"model": BankBatchNotFoundResponse}})

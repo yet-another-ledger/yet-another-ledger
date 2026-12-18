@@ -2361,10 +2361,45 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Bank Batches */
+        get: operations["list_bank_batches_api_v1_bank_batches_get"];
         put?: never;
         /** Commit Bank Batch */
         post: operations["commit_bank_batch_api_v1_bank_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/batches/reviewed/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Reviewed Bank Decision */
+        post: operations["preview_reviewed_bank_decision_api_v1_bank_batches_reviewed_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank/batches/reviewed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Commit Reviewed Bank Decision */
+        post: operations["commit_reviewed_bank_decision_api_v1_bank_batches_reviewed_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5255,6 +5290,7 @@ export interface components {
             source_reference: components["schemas"]["NonBlankText"];
         };
         BankAmountInput: number | string;
+        BankBatchActionPlan: components["schemas"]["BankBatchPlan"] | components["schemas"]["BankBatchMatchPlan"] | components["schemas"]["BankBatchCorrectionPlan"];
         /** BankBatchChange */
         BankBatchChange: {
             /**
@@ -5289,8 +5325,8 @@ export interface components {
              * Format: uuid
              */
             command_id: string;
-            plan: components["schemas"]["BankBatchPlan"];
-            digest: components["schemas"]["BatchDigest"];
+            plan: components["schemas"]["BankBatchActionPlan"];
+            digest: components["schemas"]["BatchPreviewDigest"];
         };
         /** BankBatchConflictDetail */
         BankBatchConflictDetail: {
@@ -5298,7 +5334,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "BANK_BATCH_SELECTION_STALE" | "BANK_BATCH_SELECTION_INVALID" | "BANK_BATCH_TOO_LARGE" | "BANK_BATCH_PREVIEW_STALE" | "BANK_BATCH_COMMAND_REUSED";
+            code: "BANK_BATCH_SELECTION_STALE" | "BANK_BATCH_SELECTION_INVALID" | "BANK_BATCH_TOO_LARGE" | "BANK_BATCH_PREVIEW_STALE" | "BANK_BATCH_COMMAND_REUSED" | "BANK_BATCH_NOT_CORRECTABLE";
             /** Changes */
             changes?: components["schemas"]["BankBatchChange"][];
             /**
@@ -5320,6 +5356,29 @@ export interface components {
         BankBatchConflictResponse: {
             detail: components["schemas"]["BankBatchConflictDetail"];
         };
+        /**
+         * BankBatchCorrectionPlan
+         * @example {
+         *       "action": "correct",
+         *       "exclusions": [],
+         *       "original_batch_id": "00000000-0000-4000-8000-000000000001",
+         *       "reason": "Corrected the original decision"
+         *     }
+         */
+        BankBatchCorrectionPlan: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "correct";
+            /**
+             * Original Batch Id
+             * Format: uuid
+             */
+            original_batch_id: string;
+            exclusions?: components["schemas"]["BatchEntryIds"];
+            reason: components["schemas"]["NonBlankText"];
+        };
         /** BankBatchEntrySelection */
         BankBatchEntrySelection: {
             /**
@@ -5338,6 +5397,19 @@ export interface components {
             kind: "explicit";
             /** Entries */
             entries: components["schemas"]["BankBatchEntrySelection"][];
+        };
+        /**
+         * BankBatchHistory
+         * @example {
+         *       "items": [],
+         *       "total": 0
+         *     }
+         */
+        BankBatchHistory: {
+            /** Items */
+            items: components["schemas"]["BankBatchSummary"][];
+            /** Total */
+            total: number;
         };
         /** BankBatchItem */
         BankBatchItem: {
@@ -5368,8 +5440,31 @@ export interface components {
             /** Review Version */
             review_version: number;
             preserved_link: components["schemas"]["BankBusinessLinkRead"] | null;
+            added_link?: components["schemas"]["BankBusinessLinkRead"] | null;
+            removed_link?: components["schemas"]["BankBusinessLinkRead"] | null;
+            /** After Link Version */
+            after_link_version?: number | null;
             /** Reasons */
             reasons?: components["schemas"]["BatchExclusion"][];
+        };
+        /**
+         * BankBatchMatchPlan
+         * @example {
+         *       "action": "confirm_matches",
+         *       "reason": "Verified matching business payments",
+         *       "selection_token": "<token from selection>"
+         *     }
+         */
+        BankBatchMatchPlan: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "confirm_matches";
+            /** Selection Token */
+            selection_token: string;
+            exclusions?: components["schemas"]["BatchEntryIds"];
+            reason: components["schemas"]["NonBlankText"];
         };
         /** BankBatchNotFoundResponse */
         BankBatchNotFoundResponse: {
@@ -5392,8 +5487,8 @@ export interface components {
          */
         BankBatchPlan: {
             /**
-             * Action
-             * @constant
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
              */
             action: "classify_only";
             /** Selection Token */
@@ -5425,7 +5520,7 @@ export interface components {
             included: number;
             /** Skipped */
             skipped: number;
-            digest: components["schemas"]["BatchDigest"] | null;
+            digest: components["schemas"]["BatchPreviewDigest"] | null;
         };
         /** BankBatchReceipt */
         BankBatchReceipt: {
@@ -5436,9 +5531,11 @@ export interface components {
             id: string;
             /**
              * Action
-             * @constant
+             * @enum {string}
              */
-            action: "classify_only";
+            action: "classify_only" | "confirm_matches" | "correct" | "confirm_reviewed";
+            /** Original Batch Id */
+            original_batch_id?: string | null;
             /** Reason */
             reason: string;
             /**
@@ -5498,6 +5595,24 @@ export interface components {
         BankBatchSelectionRequest: {
             /** Selection */
             selection: components["schemas"]["BankBatchExplicitSelection"] | components["schemas"]["BankBatchScopeSelection"];
+        };
+        /** BankBatchSummary */
+        BankBatchSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "classify_only" | "confirm_matches" | "correct";
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
         };
         /** BankBatchTotals */
         BankBatchTotals: {
@@ -7892,6 +8007,58 @@ export interface components {
         BankReviewUserAction: "defer" | "resume" | "record_reversal" | "require_document" | "resolve_document";
         /** @enum {string} */
         BankReviewView: "all" | "unclassified" | "high_confidence" | "no_match" | "needs_review" | "deferred" | "classified";
+        /** BankReviewedCommit */
+        BankReviewedCommit: {
+            /**
+             * Command Id
+             * Format: uuid
+             */
+            command_id: string;
+            plan: components["schemas"]["BankReviewedPlan"];
+            digest: components["schemas"]["BatchPreviewDigest"];
+        };
+        /**
+         * BankReviewedPlan
+         * @example {
+         *       "action": "confirm_reviewed",
+         *       "classification": "BUSINESS_PAYMENT",
+         *       "entry_id": "00000000-0000-4000-8000-000000000001",
+         *       "entry_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         *       "expected_version": 0,
+         *       "purpose_verified": true,
+         *       "reason": "Verified this entry against the selected record",
+         *       "targets": [
+         *         {
+         *           "id": "00000000-0000-4000-8000-000000000002",
+         *           "kind": "PURCHASE"
+         *         }
+         *       ]
+         *     }
+         */
+        BankReviewedPlan: {
+            /** Expected Version */
+            expected_version: number;
+            reason: components["schemas"]["NonBlankText"];
+            /** Targets */
+            targets: components["schemas"]["BankBusinessLinkTargetInput"][];
+            /**
+             * Action
+             * @constant
+             */
+            action: "confirm_reviewed";
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            entry_version: components["schemas"]["BatchDigest"];
+            classification: components["schemas"]["BatchCategory"];
+            /**
+             * Purpose Verified
+             * @constant
+             */
+            purpose_verified: true;
+        };
         /** BankSourceConflictDetail */
         BankSourceConflictDetail: {
             /**
@@ -8009,7 +8176,8 @@ export interface components {
         BatchCategory: "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT";
         BatchDigest: string;
         BatchEntryIds: string[];
-        BatchExclusion: ("already_classified" | "zero_amount" | "closed_year" | "link_conflict" | "individual_match_review" | "decision_changed" | "scope_changed" | "selection_expired") | components["schemas"]["BankReviewReason"] | components["schemas"]["BankBusinessMatchReason"];
+        BatchExclusion: ("already_classified" | "zero_amount" | "closed_year" | "link_conflict" | "individual_match_review" | "decision_changed" | "scope_changed" | "selection_expired" | "match_required" | "target_unavailable" | "allocation_conflict") | components["schemas"]["BankReviewReason"] | components["schemas"]["BankBusinessMatchReason"];
+        BatchPreviewDigest: string;
         /** BatteryAnnualCalculateRequest */
         BatteryAnnualCalculateRequest: {
             /** Expected Version */
@@ -24357,7 +24525,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BankBatchPlan"];
+                "application/json": components["schemas"]["BankBatchPlan"] | components["schemas"]["BankBatchMatchPlan"] | components["schemas"]["BankBatchCorrectionPlan"];
             };
         };
         responses: {
@@ -24399,6 +24567,37 @@ export interface operations {
             };
         };
     };
+    list_bank_batches_api_v1_bank_batches_get: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     commit_bank_batch_api_v1_bank_batches_post: {
         parameters: {
             query?: never;
@@ -24409,6 +24608,108 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["BankBatchCommit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchReceipt"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchConflictResponse"] | components["schemas"]["BankBatchClosedYearConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_reviewed_bank_decision_api_v1_bank_batches_reviewed_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankReviewedPlan"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchPreview"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchNotFoundResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankBatchConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_reviewed_bank_decision_api_v1_bank_batches_reviewed_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BankReviewedCommit"];
             };
         };
         responses: {

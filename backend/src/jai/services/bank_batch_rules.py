@@ -12,6 +12,7 @@ from jai.schemas.bank_owner import BankClassificationRevisionRead
 from jai.schemas.bank_review import BankReviewRow, BankReviewSearch
 from jai.services.bank_business_matching import EntryMatch, EntryMatchFacts
 from jai.services.bank_link_allocations import AllocationIndex
+from jai.services.bank_link_candidates import BusinessKey
 from jai.services.bank_owner_history import EntryFacts, classification_observation
 
 
@@ -94,8 +95,25 @@ def assess(
         relevant_targets.update((part.target.kind, part.target.id) for part in kept.targets)
     # Bind the live settlement and active allocations even where the immutable
     # link snapshot and displayed suggestion would stay identical.
-    target_basis = []
-    for key in sorted(relevant_targets):
+    version = digest([
+        row.model_dump(mode="json", exclude={"batch_version", "batch_classifiable",
+            "evidence_matches", "close_severity"}),
+        sorted(facts.effective_years()), sorted(facts.booking_days),
+        facts.opening.version if facts.opening else None,
+        [classification_observation(item).model_dump(mode="json")
+         for item in facts.evidence.observations],
+        [field.model_dump(mode="json") for field in match_facts.fields],
+        [item.model_dump(mode="json") for item in match.candidates],
+        link_basis(relevant_targets, allocations),
+        link.model_dump(mode="json") if link else None, reasons,
+    ])
+    return BatchAssessment(facts, current, kept, list(dict.fromkeys(reasons)),
+                           "platform_indicator" in row.reasons, version)
+
+
+def link_basis(keys: set[BusinessKey], allocations: AllocationIndex) -> list[object]:
+    target_basis: list[object] = []
+    for key in sorted(keys):
         live = allocations.records.get(key)
         if live is not None:
             parent = (allocations.records.get(("INVOICE", live.invoice_id))
@@ -106,19 +124,7 @@ def assess(
                 sorted((str(entry_id), part.target.kind, str(part.target.id),
                         str(part.allocated_amount)) for entry_id, part in allocations.usage(live)),
             ])
-    version = digest([
-        row.model_dump(mode="json", exclude={"batch_version", "batch_classifiable",
-            "evidence_matches", "close_severity"}),
-        sorted(facts.effective_years()), sorted(facts.booking_days),
-        facts.opening.version if facts.opening else None,
-        [classification_observation(item).model_dump(mode="json")
-         for item in facts.evidence.observations],
-        [field.model_dump(mode="json") for field in match_facts.fields],
-        [item.model_dump(mode="json") for item in match.candidates], target_basis,
-        link.model_dump(mode="json") if link else None, reasons,
-    ])
-    return BatchAssessment(facts, current, kept, list(dict.fromkeys(reasons)),
-                           "platform_indicator" in row.reasons, version)
+    return target_basis
 
 
 def _compatible_link(
@@ -140,3 +146,11 @@ def _compatible_link(
         return False
     return (not allocations.historical_overlap(record) and
             all(other == entry_id for other, _ in allocations.usage(record)))
+
+
+def individual_reasons(assessment: BatchAssessment) -> list[BatchExclusion]:
+    return [reason for reason in assessment.reasons if reason in {
+        "already_classified", "zero_amount", "closed_year", "manual_owner_candidate",
+        "confirmed_reversal", "possible_own_transfer", "tax_indicator", "private_indicator",
+        "bank_cutoff_unresolved", "deferred",
+    }]

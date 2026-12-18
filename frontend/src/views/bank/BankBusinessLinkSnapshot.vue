@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import type { BankBusinessLink } from '../../api/bank'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
-defineProps<{ link: BankBusinessLink; currency: string }>()
+withDefaults(defineProps<{ link: BankBusinessLink; currency: string; navigable?: boolean }>(), { navigable: true })
 const { t } = useI18n()
 </script>
 
@@ -25,7 +25,7 @@ const { t } = useI18n()
     </dl>
     <ul class="bank-decision-history">
       <li v-for="{ target, allocated_amount } in link.targets" :key="`${target.kind}/${target.id}`">
-        <BankBusinessLinkTargetFacts :target="target" navigable />
+        <BankBusinessLinkTargetFacts :target="target" :navigable="navigable" />
         <p v-if="allocated_amount !== null">
           {{ t('bankBusinessLinks.allocatedAmount', { currency, amount: allocated_amount }) }}
         </p>

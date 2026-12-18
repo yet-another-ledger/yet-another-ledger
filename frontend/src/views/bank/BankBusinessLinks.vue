@@ -11,12 +11,16 @@ import {
   type BankBusinessLinkKind,
   type BankBusinessLinks,
   type BankBusinessLinkTarget,
+  type BankBatchReceipt,
+  type BankReviewDetail,
+  type BankReviewedPlan,
 } from '../../api/bank'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import RouteButton from '../../components/RouteButton.vue'
 import { formatDate } from '../../utils/date'
+import BankBatchClassification from './BankBatchClassification.vue'
 import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
@@ -25,8 +29,15 @@ const props = defineProps<{
   advancing?: boolean
   version?: number
   paymentNavigationBlocked?: boolean
+  reviewedEntry?: BankReviewDetail
+  sourceName: (id: string) => string
 }>()
-const emit = defineEmits<{ saving: [active: boolean]; dirty: [active: boolean]; changed: [version: number] }>()
+const emit = defineEmits<{
+  saving: [active: boolean]
+  dirty: [active: boolean]
+  changed: [version: number]
+  refreshReview: []
+}>()
 const { t } = useI18n()
 const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies readonly BankBusinessLinkKind[]
 const targetLimit = 50
@@ -66,6 +77,32 @@ const paymentNavigationDisabled = computed(() => controlsDisabled.value || hasLi
 const canSearch = computed(() => !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
 const canConfirm = computed(() => canWrite.value && !detail.value?.confirmed &&
   selected.value.length > 0 && !!reason.value.trim())
+const reviewed = computed(() => {
+  const entry = props.reviewedEntry
+  const current = detail.value
+  if (!entry?.batch_version || !current || current.version !== entry.link_version || current.confirmed ||
+    !selected.value.length) return undefined
+  return {
+    entry_id: props.entryId, entry_version: entry.batch_version, expected_version: current.version,
+    reason: reason.value.trim(), targets: selected.value.map(({ target, allocation }) => ({
+      kind: target.kind, id: target.id, allocated_amount: allocation.trim() || undefined,
+    })),
+  } satisfies Pick<BankReviewedPlan, 'entry_id' | 'entry_version' | 'expected_version' | 'targets' | 'reason'>
+})
+const reviewedAccountLabels = computed(() => {
+  const sourceId = props.reviewedEntry?.source_id
+  return sourceId ? new Map([[sourceId, props.sourceName(sourceId)]]) : undefined
+})
+const reviewedVersion = computed(() => JSON.stringify(reviewed.value ?? null))
+async function reviewedSaved(receipt: BankBatchReceipt) {
+  const version = receipt.items[0]?.after_link_version
+  if (version) emit('changed', version)
+  clearLinkDraft()
+  searchResults.value = null
+  notice.value = 'bankBatch.reviewedSaved'
+  await reload()
+  void nextTick(() => heading.value?.focus())
+}
 const canRemove = computed(() => canWrite.value && !!detail.value?.confirmed && !!removalReason.value.trim())
 const selectedSuggestion = computed(() => detail.value?.match?.suggested)
 const candidateGroups = computed(() => {
@@ -400,6 +437,8 @@ onMounted(() => {
             <n-button attr-type="submit" type="primary" :loading="saving && !removing" :disabled="!canConfirm">
               {{ t('bankBusinessLinks.confirm') }}
             </n-button>
+            <bank-batch-classification :reviewed="reviewed" :account-labels="reviewedAccountLabels" :disabled="!canWrite"
+              :selection-version="reviewedVersion" @saved="reviewedSaved" @refresh="emit('refreshReview')" />
           </div>
         </form>
       </template>

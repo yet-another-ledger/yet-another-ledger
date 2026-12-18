@@ -493,7 +493,8 @@ async def read_detail(
     risks = matching_scope.groups[entry_id]
     days = booking_spans(scope.accounts[posted.source_id].periods)[entry_id]
     facts = EntryFacts(entry, scope.openings[posted.source_id], evidence, days)
-    closed = book_guard.conflict(await book_guard.closed_years(session), facts.effective_years())
+    closed_years = await book_guard.closed_years(session)
+    closed = book_guard.conflict(closed_years, facts.effective_years())
     definite = True
     in_year = False
     if year is not None:
@@ -505,6 +506,17 @@ async def read_detail(
         matching_scope.matches[entry_id].match,
         annual=in_year, definite=definite or not in_year,
     )
+    # Individual review uses the same filter-independent basis as an explicit batch.
+    basis_row = _review_row(
+        entry, decisions.get(entry_id), links.get(entry_id),
+        matching_scope.reasons[entry_id].copy(), [], risks, matching_scope.reviews.get(entry_id),
+        matching_scope.matches[entry_id].match,
+    )
+    row.batch_version = bank_batch_rules.assess(
+        facts, basis_row, decisions.get(entry_id), links.get(entry_id),
+        matching_scope.matches[entry_id], matching_scope.facts[entry_id],
+        matching_scope.index.allocations, closed_years,
+    ).version
     related = {key for group in risks for key in group.related_entry_ids}
     if history.current is not None:
         related.update(history.current.document_related_entry_ids)

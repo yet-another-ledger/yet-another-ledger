@@ -551,7 +551,11 @@ onMounted(() => {
 
         <BankBusinessLinks
           v-if="businessLinksOpen" :entry-id="entryId" :advancing="advancing" :version="evidence?.link_version"
-          :payment-navigation-blocked="closeBlocked || busy"
+          :payment-navigation-blocked="closeBlocked || busy" :source-name="sourceName"
+          :reviewed-entry="evidence?.classification === 'UNCLASSIFIED' && !evidence.deferred &&
+            !evidence.review_closed_year && evidence.amount !== '0.00' && !evidenceLoading && !evidenceFailed &&
+            !draft && !queueDirty && !busy ? evidence : undefined"
+          @refresh-review="refreshAfterReviewChange"
           @saving="businessLinksSaving = $event" @dirty="businessLinksDirty = $event" @changed="refreshBusinessLinks"
         />
         <div v-else class="bank-decision-actions">

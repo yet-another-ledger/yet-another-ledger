@@ -13,6 +13,15 @@ from jai.db import Base
 class BankBatchCommandRecord(Base):
     __tablename__ = "bank_batch_command"
 
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["company_id", "original_batch_id"],
+            ["bank_batch_command.company_id", "bank_batch_command.command_id"],
+            name="fk_bank_batch_original", ondelete="RESTRICT",
+        ),
+    )
+
+    original_batch_id: Mapped[UUID | None]
     company_id: Mapped[UUID] = mapped_column(
         ForeignKey("company.id", ondelete="RESTRICT"), primary_key=True,
     )
@@ -41,10 +50,17 @@ class BankBatchItemRecord(Base):
              "bank_classification_revision.version"],
             name="fk_bank_batch_item_classification", ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["company_id", "entry_id", "link_revision_version"],
+            ["bank_business_link_revision.company_id", "bank_business_link_revision.entry_id",
+             "bank_business_link_revision.version"],
+            name="fk_bank_batch_item_link", ondelete="RESTRICT",
+        ),
     )
 
     company_id: Mapped[UUID] = mapped_column(primary_key=True)
     command_id: Mapped[UUID] = mapped_column(primary_key=True)
     entry_id: Mapped[UUID] = mapped_column(primary_key=True)
     classification_version: Mapped[int]
+    link_revision_version: Mapped[int | None]
     basis_digest: Mapped[str] = mapped_column(Text)

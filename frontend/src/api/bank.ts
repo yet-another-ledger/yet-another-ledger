@@ -409,7 +409,11 @@ export function readBankConflict(error: unknown): BankConflict | null {
 
 export type BankBatchSelectionRequest = BankSchemas['BankBatchSelectionRequest']
 export type BankBatchSelection = BankSchemas['BankBatchSelection']
-export type BankBatchPlan = BankSchemas['BankBatchPlan']
+export type BankBatchCategory = BankSchemas['BankBatchPlan']['classification']
+export type BankBatchPlan = BankBatchCommit['plan']
+export type BankReviewedPlan = BankSchemas['BankReviewedPlan']
+export type BankReviewedCommit = BankSchemas['BankReviewedCommit']
+export type BankBatchHistory = BankSchemas['BankBatchHistory']
 export type BankBatchPreview = BankSchemas['BankBatchPreview']
 export type BankBatchCommit = BankSchemas['BankBatchCommit']
 export type BankBatchReceipt = BankSchemas['BankBatchReceipt']
@@ -425,6 +429,22 @@ export function previewBankBatch(plan: BankBatchPlan): Promise<BankBatchPreview>
 
 export function commitBankBatch(command: BankBatchCommit): Promise<BankBatchReceipt> {
   return post('/api/v1/bank/batches', command)
+}
+
+export function previewBankReviewedDecision(plan: BankReviewedPlan): Promise<BankBatchPreview> {
+  return post('/api/v1/bank/batches/reviewed/preview', plan)
+}
+
+export function commitBankReviewedDecision(command: BankReviewedCommit): Promise<BankBatchReceipt> {
+  return post('/api/v1/bank/batches/reviewed', command)
+}
+
+export function listBankBatches(page: number): Promise<BankBatchHistory> {
+  return get(`/api/v1/bank/batches?page=${page}`)
+}
+
+export function readBankBatch(id: string): Promise<BankBatchReceipt> {
+  return get(`/api/v1/bank/batches/${id}`)
 }
 
 export function readBankBatchConflict(error: unknown): Partial<BankBatchConflict> | null {
