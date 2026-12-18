@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from html import escape
@@ -186,7 +187,9 @@ def _csv(rows: tuple[Movement, ...]) -> bytes:
     return ("\n".join(lines) + "\n").encode()
 
 
-def _pdf(statement: Statement) -> bytes:
+def _pdf(
+    statement: Statement, *, closing_offset: int = 0, credits_offset: int = 0,
+) -> bytes:
     start, end = statement.period
     credits = sum(max(0, row.amount) for row in statement.rows)
     debits = sum(max(0, -row.amount) for row in statement.rows)
@@ -201,9 +204,9 @@ def _pdf(statement: Statement) -> bytes:
         f"<p>Statement period: {start} to {end}</p>"
         f"<p>Opening balance: EUR {_money(statement.opening)}</p>"
         + _table(rows)
-        + f"<p>Total money in: EUR {_money(credits)}</p>"
+        + f"<p>Total money in: EUR {_money(credits + credits_offset)}</p>"
         f"<p>Total money out: EUR {_money(debits)}</p>"
-        f"<p>Closing balance: EUR {_money(statement.closing)}</p>"
+        f"<p>Closing balance: EUR {_money(statement.closing + closing_offset)}</p>"
         f"<p>Number of transactions: {len(statement.rows)}</p><p>Page 1 of 1</p>"
     )
 
@@ -317,6 +320,243 @@ async def _counts(maker: async_sessionmaker[AsyncSession]) -> tuple[int, ...]:
                 for model in MODELS
             ]
         )
+
+
+@pytest.mark.parametrize("kind", ("xml", "xml_timestamp", "csv"))
+async def test_outside_booking_diagnostics_link_each_nonempty_candidate(
+    db_client: AsyncClient, statement_storage, admin_session_maker, kind: str,
+) -> None:
+    await _authenticate(db_client)
+    source = await _source(db_client, ALPHA, 120)
+    rows = tuple(replace(row, booking=FEB[0]) for row in NOV_ROWS)
+    if kind == "csv":
+        path = await _new_import(db_client, "csv", _csv(rows))
+    else:
+        original = _camt(Statement("January", ALPHA, JAN, 120, rows))
+        if kind == "xml_timestamp":
+            original = original.replace(
+                b"<BookgDt><Dt>2026-02-01</Dt></BookgDt>",
+                b"<BookgDt><DtTm>2026-02-01T10:00:00+01:00</DtTm></BookgDt>",
+            )
+        path = await _new_import(db_client, "xml", original)
+    if kind == "csv":
+        approved = await _approve_csv(db_client, path, source, period=YEAR)
+        changed = await db_client.patch(f"{path}/review", json={
+            "expected_review_version": approved["review_version"],
+            "reason": "Synthetic statement coverage revision",
+            "statements": [{
+                "id": approved["statements"][0]["id"],
+                "coverage_start": JAN[0], "coverage_end": JAN[1],
+            }],
+        })
+        assert changed.status_code == 200, changed.text
+    preview = await _get(db_client, f"{path}/preview")
+    (group,) = preview["statements"]
+    plan = await _plan(db_client, path)
+    dates = [item for item in plan["groups"][0]["issues"] if item["code"] == "UNRESOLVED_DATE"]
+    assert len(dates) == 2
+    locations = []
+    for candidate in group["candidates"]:
+        (item,) = [item for item in dates if item["candidate_id"] == candidate["id"]]
+        (diagnostic,) = item["review_diagnostics"]
+        assert diagnostic in group["diagnostics"]
+        assert diagnostic["code"] == (
+            f"BANK_{'CSV' if kind == 'csv' else 'CAMT'}_BOOKING_OUTSIDE_COVERAGE"
+        )
+        if kind == "xml_timestamp":
+            assert diagnostic["location"]["xml_path"].endswith("/BookgDt/DtTm")
+        assert diagnostic["severity"] == "BLOCKING"
+        assert diagnostic["missing_field"] is None
+        assert diagnostic["review_target"] == {
+            "statement_id": group["id"], "candidate_id": candidate["id"], "field": "booking_date",
+        }
+        locations.append(diagnostic["location"])
+    assert locations[0] != locations[1]
+    assert (await _confirm(db_client, path, plan["review_version"])).status_code == 409
+    assert await _counts(admin_session_maker) == (0, 0, 0, 0, 0)
+
+    changed = await db_client.patch(f"{path}/review", json={
+        "expected_review_version": plan["review_version"],
+        "reason": "Synthetic conflicting date revision",
+        "statements": [{"id": group["id"], "candidates": [{
+            "id": group["candidates"][0]["id"], "booking_date": JAN[0],
+        }]}],
+    })
+    assert changed.status_code == 200, changed.text
+    updated = await _plan(db_client, path)
+    (conflict,) = [
+        item for item in updated["groups"][0]["issues"]
+        if item["code"] == "UNRESOLVED_DATE"
+        and item["candidate_id"] == group["candidates"][0]["id"]
+    ]
+    assert conflict["review_diagnostics"] == []
+
+
+@pytest.mark.parametrize(
+    ("account_currency", "expected_currency"),
+    (("USD", "USD"), ("EUR", "EUR"), (None, None)),
+)
+async def test_currency_guidance_links_only_the_original_account_currency(
+    db_client: AsyncClient, statement_storage, admin_session_maker,
+    account_currency: str | None, expected_currency: str | None,
+) -> None:
+    await _authenticate(db_client)
+    await _source(db_client, BRAVO, 200)
+    alpha = Statement("January A", ALPHA, JAN, 100, (JAN_ROW,))
+    bravo = Statement("January B", BRAVO, JAN, 200, (BRAVO_ROW,))
+    statement = _statement_xml(alpha, "08", False).encode()
+    if account_currency == "USD":
+        first = statement.replace(b"EUR", b"USD")
+    else:
+        first = statement.replace(b'<Ntry><Amt Ccy="EUR">', b'<Ntry><Amt Ccy="USD">')
+        if account_currency is None:
+            first = first.replace(b"<Ccy>EUR</Ccy>", b"")
+    original = _camt(alpha, bravo).replace(statement, first, 1)
+    path = await _new_import(db_client, "xml", original)
+    preview = await _get(db_client, f"{path}/preview")
+    group, valid_group = preview["statements"]
+    assert group["currency"] == expected_currency
+    assert group["source_id"] is None
+    plan = await _plan(db_client, path)
+    by_id = {item["statement_id"]: item for item in plan["groups"]}
+    assert by_id[valid_group["id"]]["state"] == "VERIFIED"
+    assert plan["state"] == "BLOCKED"
+    issues = by_id[group["id"]]["issues"]
+    (missing_source,) = [item for item in issues if item["code"] == "SOURCE_REQUIRED"]
+    assert missing_source["review_diagnostics"][0]["missing_field"]["field"] == "source_id"
+    currency_issues = [item for item in issues if item["code"] == "CURRENCY_MISMATCH"]
+    foreign = [
+        item for item in group["diagnostics"] if item["code"] == "BANK_CAMT_UNSUPPORTED_CURRENCY"
+    ]
+    assert all(item["severity"] == "BLOCKING" for item in foreign)
+    assert any(item["location"]["xml_path"].endswith("/Ntry[1]") for item in foreign)
+    if account_currency == "USD":
+        (issue,) = currency_issues
+        (account_evidence,) = [
+            item for item in foreign if item["location"]["xml_path"].endswith("/Acct/Ccy")
+        ]
+        assert issue["review_diagnostics"] == [account_evidence]
+    elif account_currency is None:
+        (issue,) = currency_issues
+        assert issue["review_diagnostics"] == []
+    else:
+        assert currency_issues == []
+    assert (await _confirm(db_client, path, plan["review_version"])).status_code == 409
+    assert await _counts(admin_session_maker) == (0, 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("kind", "diagnostic_code"),
+    (
+        ("xml", "BANK_CAMT_BALANCE_MISMATCH"),
+        ("csv", "BANK_CSV_STATEMENT_BALANCE"),
+        ("pdf", "BANK_PDF_PAGE_TOTALS"),
+        ("pdf_extra_total", "BANK_PDF_PAGE_TOTALS"),
+        ("camt_summary", "BANK_CAMT_SUMMARY_TOTAL"),
+    ),
+)
+async def test_balance_guidance_only_links_equivalent_diagnostics(
+    db_client: AsyncClient, statement_storage, kind: str, diagnostic_code: str,
+) -> None:
+    await _authenticate(db_client)
+    source = await _source(db_client, ALPHA, 100)
+    statement = Statement("January", ALPHA, JAN, 100, (JAN_ROW,))
+    if kind == "camt_summary":
+        path = await _new_import(db_client, "xml", _camt(replace(statement, reported_gross=21)))
+    elif kind == "xml":
+        original = _camt(statement).replace(b'120.00</Amt>', b'121.00</Amt>')
+        path = await _new_import(db_client, "xml", original)
+    elif kind == "csv":
+        path = await _new_import(db_client, "csv", _csv((JAN_ROW,)))
+        approved = await _approve_csv(db_client, path, source, period=JAN)
+        changed = await db_client.patch(f"{path}/review", json={
+            "expected_review_version": approved["review_version"],
+            "reason": "Synthetic statement closing balance",
+            "statements": [{
+                "id": approved["statements"][0]["id"],
+                "opening_balance": "100.00", "closing_balance": "121.00",
+            }],
+        })
+        assert changed.status_code == 200, changed.text
+    else:
+        path = await _new_import(db_client, "pdf", _pdf(
+            statement, closing_offset=1, credits_offset=int(kind == "pdf_extra_total"),
+        ))
+
+    preview = await _get(db_client, f"{path}/preview")
+    (group,) = preview["statements"]
+    plan = await _plan(db_client, path)
+    assert plan["state"] == "BLOCKED"
+    (issue,) = [item for item in plan["groups"][0]["issues"] if item["code"] == "BALANCE_MISMATCH"]
+    if kind != "camt_summary":
+        assert Decimal(issue["expected_balance"]) == 120
+        assert Decimal(issue["reported_balance"]) == 121
+    (diagnostic,) = issue["review_diagnostics"]
+    assert diagnostic in group["diagnostics"] and diagnostic["code"] == diagnostic_code
+    assert diagnostic["severity"] == "BLOCKING"
+    if kind == "pdf_extra_total":
+        (credits, closing) = sorted(
+            (item for item in group["diagnostics"] if item["code"] == diagnostic_code),
+            key=lambda item: item["location"]["row"],
+        )
+        assert credits["location"]["page"] == closing["location"]["page"]
+        assert diagnostic == closing
+
+
+@pytest.mark.parametrize("version", ("02", "08"))
+async def test_camt_opening_guidance_keeps_identical_causes_scoped_and_confirmation_atomic(
+    db_client: AsyncClient, statement_storage, admin_session_maker, version: str,
+) -> None:
+    await _authenticate(db_client)
+    alpha = await _source(db_client, ALPHA, 100)
+    bravo = await _source(db_client, BRAVO, 200)
+    original = _camt(
+        Statement("January A", ALPHA, JAN, 100, (JAN_ROW,)),
+        Statement("January B", BRAVO, JAN, 200, (BRAVO_ROW,)),
+        version=version,
+    )
+    without_openings, removed = re.subn(
+        rb"<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd>.*?</Bal>", b"", original,
+    )
+    assert removed == 2
+    path = await _new_import(db_client, "xml", without_openings)
+    review = await _get(db_client, f"{path}/preview")
+    plan = await _plan(db_client, path)
+    by_id = {group["statement_id"]: group for group in plan["groups"]}
+    locations = []
+    for group in review["statements"]:
+        (issue,) = [
+            issue for issue in group["diagnostics"]
+            if (issue["missing_field"] or {}).get("field") == "opening_balance"
+        ]
+        assert issue["code"] == "BANK_CAMT_MISSING_FIELD" and issue["severity"] == "BLOCKING"
+        assert issue["missing_field"]["statement_id"] == group["id"]
+        locations.append(issue["location"]["xml_path"])
+        posting = by_id[group["id"]]
+        assert posting["state"] == "BLOCKED"
+        assert any(issue in item["review_diagnostics"] for item in posting["issues"])
+        assert all(item["code"] != "OPENING_REQUIRED" for item in posting["issues"])
+    assert len(set(locations)) == 2
+    group = next(group for group in review["statements"] if group["source_id"] == alpha)
+    changed = await db_client.patch(f"{path}/review", json={
+        "expected_review_version": review["review_version"],
+        "reason": "Synthetic statement evidence",
+        "statements": [{"id": group["id"], "opening_balance": "100.00"}],
+    })
+    assert changed.status_code == 200, changed.text
+    updated = await _plan(db_client, path)
+    reviewed = {group["source_id"]: group for group in changed.json()["statements"]}
+    assert reviewed[alpha]["opening_balance"] == "100.00"
+    codes = {issue["code"] for issue in reviewed[alpha]["diagnostics"]}
+    assert "BANK_CAMT_UNVERIFIED_BALANCES" in codes
+    assert reviewed[bravo]["opening_balance"] is None
+    assert {
+        group["source_id"]: group["state"] for group in updated["groups"]
+    } == {
+        alpha: "BLOCKED", bravo: "BLOCKED",
+    }
+    assert (await _confirm(db_client, path, updated["review_version"])).status_code == 409
+    assert await _counts(admin_session_maker) == (0, 0, 0, 0, 0)
 
 
 @pytest.mark.parametrize("version", ("02", "08"))

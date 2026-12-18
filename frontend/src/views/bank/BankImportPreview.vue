@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { diagnosticTarget, type LinkedPostingIssues } from './bankImportDiagnostics'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NDatePicker, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NDatePicker, NForm, NFormItem, NInput, NSelect, NTag } from 'naive-ui'
 import {
   bankImportOriginalPath,
   discardBankImport,
@@ -14,6 +15,7 @@ import {
   type BankCsvConfirmation,
   type BankImportPreview,
   type BankPostingResult,
+  type BankReviewDiagnostic,
   type BankStatementGroup,
 } from '../../api/bank'
 import PdfPreviewDialog from '../../components/PdfPreviewDialog.vue'
@@ -37,6 +39,7 @@ const props = defineProps<{ id: string }>()
 const { t, locale } = useI18n()
 const { sourcesLoading, sourcesFailed, sourceOptions, loadSources, sourceName, evidenceLocation, showValue } =
   useBankImportPresentation()
+const sourceUnavailable = computed(() => sourcesLoading.value || sourcesFailed.value)
 
 const preview = ref<BankImportPreview | null>(null)
 const loading = ref(false)
@@ -55,6 +58,9 @@ const retryingPdfPage = ref<number | null>(null)
 const acceptance = ref<{ page: number; version: number } | null>(null)
 const posting = ref(false)
 const postingResult = ref<BankPostingResult | null>(null)
+const postingIssues = ref<LinkedPostingIssues>(new Map())
+const pdfPages = ref<InstanceType<typeof BankPdfPages> | null>(null)
+let revisionOrigin: HTMLElement | null = null
 let queuedPdfRefreshes = 0
 
 const importStatus = computed(() => postingResult.value ? 'CONFIRMED' : preview.value?.status)
@@ -70,11 +76,12 @@ const canRefreshPdf = computed(() => !loading.value && !action.value && !posting
 const request = computed(() =>
   draft.value && preview.value ? revisionRequest(draft.value, preview.value.review_version) : null,
 )
+const statements = computed(() => new Map(preview.value?.statements.map(group => [group.id, group])))
+const pdfPageNumbers = computed(() => new Set(preview.value?.pdf?.pages.map(page => page.page_number)))
 const selectedRevision = computed(() => {
   const input = draft.value
-  const groups = preview.value?.statements
-  if (!input || !groups) return null
-  const statement = groups.find(item => item.id === input.statementId)
+  if (!input) return null
+  const statement = statements.value.get(input.statementId)
   if (!statement) return null
   const candidate = input.kind === 'candidate' ? statement.candidates.find(item => item.id === input.candidateId) : undefined
   if (input.kind === 'candidate' && !candidate) return null
@@ -135,20 +142,58 @@ watch([preview, canRefreshPdf], ([current, canRefresh], _, onCleanup) => {
   onCleanup(() => window.clearTimeout(timer))
 })
 
-function edit(statement: BankStatementGroup, candidate?: BankCandidate) {
+function edit(
+  statement: BankStatementGroup, candidate?: BankCandidate, field?: RevisionField, origin?: HTMLElement | null,
+) {
   if (!reviewActionsEnabled.value || acceptance.value) return
   actionError.value = ''
   notice.value = ''
+  revisionOrigin = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   draft.value = startRevision(statement, candidate)
-  void nextTick(() => document.getElementById('bank-import-editor')?.focus())
+  void nextTick(() => {
+    const control = field && document.getElementById(`bank-import-field-${field}`)
+    const input = control && (control.matches('input, textarea') ? control : control.querySelector('input'))
+    if (input instanceof HTMLElement && !input.matches(':disabled')) input.focus()
+    else document.getElementById('bank-import-editor')?.focus()
+  })
+}
+
+function canResolve(diagnostic: BankReviewDiagnostic) {
+  const target = diagnosticTarget(diagnostic)
+  if (target) return editable.value && statements.value.has(target.statement_id)
+  return diagnostic.code === 'BANK_PDF_PAGE_UNRESOLVED' && diagnostic.location?.page != null &&
+    pdfPageNumbers.value.has(diagnostic.location.page)
+}
+
+function resolve(diagnostic: BankReviewDiagnostic, origin: HTMLElement | null) {
+  const target = diagnosticTarget(diagnostic)
+  if (!target) {
+    if (diagnostic.location?.page != null) void pdfPages.value?.focusPage(diagnostic.location.page)
+    return
+  }
+  if (target.field === 'source_id' && sourceUnavailable.value) return
+  const statement = statements.value.get(target.statement_id)
+  if (!statement) return
+  const candidate = statement.candidates.find(row => row.id === target.candidate_id)
+  if (target.candidate_id && !candidate) return
+  edit(statement, candidate, target.field, origin)
 }
 
 function cancel() {
+  const statementId = draft.value?.statementId
+  const origin = revisionOrigin
+  revisionOrigin = null
   draft.value = null
   acceptance.value = null
   discardOpen.value = false
   actionError.value = ''
   if (latestLoaded.value) conflict.value = null
+  if (statementId) void nextTick(() => {
+    const target = origin?.isConnected && !origin.matches(':disabled') ? origin
+      : document.getElementById(`bank-import-statement-${statementId}`) ??
+        document.getElementById('bank-import-title')
+    target?.focus()
+  })
 }
 
 function useLatest() {
@@ -282,7 +327,7 @@ onMounted(load)
 <template>
   <div class="bank-import bank-page">
     <header class="bank-page-header">
-      <h2>{{ preview?.file.filename ?? t('bankImport.previewTitle') }}</h2>
+      <h2 id="bank-import-title" tabindex="-1">{{ preview?.file.filename ?? t('bankImport.previewTitle') }}</h2>
       <BankRouteButton :to="{ name: 'bank-imports' }">{{ t('bankImport.inbox') }}</BankRouteButton>
     </header>
 
@@ -369,6 +414,7 @@ onMounted(load)
 
       <BankPdfPages
         v-if="preview.pdf"
+        ref="pdfPages"
         :pdf="preview.pdf"
         :editable="editable"
         :actions-disabled="!reviewActionsEnabled"
@@ -400,8 +446,13 @@ onMounted(load)
         </div>
       </n-card>
 
+      <n-alert v-if="sourcesFailed && editable && !csvOpen" type="warning">
+        {{ t('bankImport.sourcesFailed') }}
+        <n-button text @click="loadSources">{{ t('common.retry') }}</n-button>
+      </n-alert>
+
       <n-card v-if="draft" size="small">
-        <form class="import-form" @submit.prevent="save">
+        <n-form class="import-form" @submit.prevent="save">
           <h2 id="bank-import-editor" tabindex="-1">
             {{ t(draft.kind === 'statement' ? 'bankImport.editStatement' : 'bankImport.editCandidate') }}
           </h2>
@@ -414,10 +465,6 @@ onMounted(load)
           <p v-if="preview.file.format === 'PDF' && draft.kind === 'statement'" class="import-form-feedback">
             {{ t('bankImport.pdf.statementHelp') }}
           </p>
-          <n-alert v-if="sourcesFailed && draft.kind === 'statement'" type="warning" class="import-form-feedback">
-            {{ t('bankImport.sourcesFailed') }}
-            <n-button text @click="loadSources">{{ t('common.retry') }}</n-button>
-          </n-alert>
           <n-form-item
             v-for="key in draftFields"
             :key="key"
@@ -430,7 +477,7 @@ onMounted(load)
               :input-props="{ id: `bank-import-field-${key}` }"
               :options="sourceEditOptions"
               :loading="sourcesLoading"
-              :disabled="!!action || sourcesLoading || sourcesFailed"
+              :disabled="!!action || sourceUnavailable"
               :placeholder="t('bankImport.sourceUnassigned')"
               filterable
               clearable
@@ -461,6 +508,9 @@ onMounted(load)
             <template v-if="latestValue(key) !== null" #feedback>
               {{ t('bankImport.latestValue', { value: latestValue(key) }) }}
             </template>
+            <template v-else-if="key === 'opening_balance' || key === 'coverage_start'" #feedback>
+              {{ t(`bankImport.guidance.${key}`) }}
+            </template>
           </n-form-item>
           <n-form-item :label="t('bankImport.reason')" :label-props="{ for: 'bank-import-reason' }" required>
             <n-input
@@ -482,7 +532,7 @@ onMounted(load)
               {{ t('common.save') }}
             </n-button>
           </div>
-        </form>
+        </n-form>
       </n-card>
 
       <BankCsvMappingEditor
@@ -498,12 +548,16 @@ onMounted(load)
         @refresh="preview = $event"
         @confirmed="mappingConfirmed"
       >
-        <template #preview="{ result }">
+        <template #preview="{ result, canResolve: canResolveMapping, resolve: resolveMapping, disabled, sourceDisabled }">
           <BankImportReviewResults
             :preview="result"
             :source-name="sourceName"
             :evidence-location="evidenceLocation"
             :show-value="showValue"
+            :can-resolve="canResolveMapping"
+            :revision-disabled="disabled"
+            :source-disabled="sourceDisabled"
+            @resolve="resolveMapping"
           />
         </template>
       </BankCsvMappingEditor>
@@ -522,6 +576,7 @@ onMounted(load)
         @posted="filePosted"
         @refresh-preview="load"
         @edit="edit"
+        @guidance="postingIssues = $event"
       />
 
       <BankImportReviewResults
@@ -532,7 +587,11 @@ onMounted(load)
         :show-value="showValue"
         :show-revision="editable"
         :revision-disabled="!reviewActionsEnabled || !!acceptance"
+        :posting-issues="postingIssues"
+        :can-resolve="canResolve"
+        :source-disabled="sourceUnavailable"
         @edit="edit"
+        @resolve="resolve"
         @original="showOriginalPage"
       />
     </template>
@@ -541,3 +600,11 @@ onMounted(load)
 
 <style scoped src="./bankPage.css"></style>
 <style scoped src="./bankImport.css"></style>
+<style scoped>
+.bank-import {
+  grid-template-columns: minmax(0, 1fr);
+}
+.bank-import > * {
+  min-width: 0;
+}
+</style>

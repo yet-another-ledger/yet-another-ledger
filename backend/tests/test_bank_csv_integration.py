@@ -69,6 +69,63 @@ def _mapping_path(source_id: str) -> str:
     return f"{SOURCES}/{source_id}/csv-mapping"
 
 
+async def test_csv_posting_diagnostics_reference_missing_boundaries_and_each_row(
+    db_client: httpx.AsyncClient, statement_storage: TestBankFileStorage
+) -> None:
+    await _authenticate(db_client)
+    source_id = (await _register_source(db_client))["id"]
+    assert (await db_client.post(_confirm_path(source_id), json=OPENING)).status_code == 200
+    path = await _csv_path(
+        db_client,
+        b"VALUE_DATE,AMOUNT,CURRENCY\n2026-03-29,3.00,EUR\n2026-10-25,3.00,EUR\n",
+    )
+    body = {
+        "expected_review_version": 1,
+        "mapping": {
+            "columns": {"value_date": "VALUE_DATE", "amount": "AMOUNT", "currency": "CURRENCY"},
+            "row_order": "ASCENDING",
+        },
+        "source_id": source_id,
+    }
+    dry = await db_client.post(f"{path}/csv/preview", json=body)
+    assert dry.status_code == 200, dry.text
+    saved = await db_client.put(f"{path}/csv-mapping", json=body)
+    assert saved.status_code == 200, saved.text
+    preview = (await db_client.get(f"{path}/preview")).json()
+    (statement,) = preview["statements"]
+    assert dry.json()["statements"][0]["diagnostics"] == statement["diagnostics"]
+    targets = [
+        (
+            issue["missing_field"]["field"], issue["missing_field"]["candidate_id"],
+            issue["location"]["row"],
+        )
+        for issue in statement["diagnostics"] if issue["missing_field"] is not None
+    ]
+    assert {field for field, _, _ in targets} == {
+        "coverage_start", "coverage_end", "opening_balance", "closing_balance", "booking_date",
+    }
+    bookings = [
+        (candidate_id, row) for field, candidate_id, row in targets if field == "booking_date"
+    ]
+    assert bookings == [
+        (candidate["id"], row) for row, candidate in enumerate(statement["candidates"], 2)
+    ]
+    plan = (await db_client.get(f"{path}/confirmation-plan")).json()
+    assert plan["state"] == "BLOCKED"
+    (group,) = plan["groups"]
+    dates = [issue for issue in group["issues"] if issue["code"] == "UNRESOLVED_DATE"]
+    assert [issue["location"]["row"] for issue in dates] == [2, 3]
+    for issue in dates:
+        (occurrence,) = issue["review_diagnostics"]
+        assert occurrence in statement["diagnostics"]
+        assert occurrence["missing_field"]["candidate_id"] == issue["candidate_id"]
+    denied = await db_client.post(
+        f"{path}/confirm", json={"expected_review_version": plan["review_version"]}
+    )
+    assert denied.status_code == 409, denied.text
+    assert (await db_client.get(ENTRIES)).json()["entries"] == []
+
+
 async def test_reverse_mollie_preview_requires_explicit_source_and_coverage_and_replays(
     db_client: httpx.AsyncClient, statement_storage: TestBankFileStorage
 ) -> None:

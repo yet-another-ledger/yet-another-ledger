@@ -145,6 +145,7 @@ const openingModalProps = computed(() => ({
   style: { width: 'min(560px, calc(100vw - 28px))' },
   'aria-label': draftTitle.value,
   maskClosable: false,
+  autoFocus: false,
   closeOnEsc: !saving.value,
   closable: !saving.value,
   onAfterEnter: () => openingDatePicker.value?.focus(),
@@ -357,7 +358,6 @@ function startOpening(source: BankSource) {
     reason: '',
   }
   openingDetails.value = source.opening?.account_opened_on || source.opening?.account_closure ? ['evidence'] : []
-  void nextTick(() => openingDatePicker.value?.focus())
 }
 
 function dismissOpening(show: boolean) {
@@ -427,6 +427,7 @@ async function save() {
 }
 
 onMounted(load)
+watch(openingDatePicker, picker => picker?.focus(), { flush: 'post' })
 watch([accountOpenedAfterBaseline, closureNeedsEvidence], ([invalidOpening, incompleteClosure]) => {
   if (invalidOpening || incompleteClosure) openingDetails.value = ['evidence']
 })
@@ -448,7 +449,9 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
       focusField('bank-accounts')
     } else if (!entry && account && !movement && !fundingYear) {
       sections.value = [...new Set([...sections.value, 'accounts'])]
-      focusField(`bank-account-${account}`)
+      const source = sourcesById.value.get(account)
+      if (hash === '#bank-account-opening' && source && !source.opening && canStart.value) startOpening(source)
+      else focusField(`bank-account-${account}`)
     }
     if (movement || fundingYear) sections.value = [...new Set([...sections.value, 'movements'])]
     if (!sources.value.length) sections.value = [...new Set([...sections.value, 'accounts'])]

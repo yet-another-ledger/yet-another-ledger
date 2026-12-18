@@ -212,6 +212,286 @@ afterEach(() => {
 })
 
 describe('Whole-file bank confirmation', () => {
+  it('waits for the account list before enabling linked source guidance and keeps retry accessible', async () => {
+    const list = Promise.withResolvers<Response>()
+    const retry = Promise.withResolvers<Response>()
+    const sourcesPath = '/api/v1/bank/sources'
+    const implementation = fetchMock.getMockImplementation()!
+    const sourceResponse = vi.fn().mockReturnValueOnce(list.promise).mockReturnValueOnce(retry.promise)
+    fetchMock.mockImplementation((url, init) => url === sourcesPath ? sourceResponse() : implementation(url, init))
+    const statement = snapshot.statements[0]!
+    statement.source_id = null
+    statement.opening_balance = null
+    statement.diagnostics = (['source_id', 'opening_balance'] as const).map(field => ({
+      code: 'BANK_IMPORT_MISSING_INPUT', severity: 'BLOCKING',
+      message: 'A statement field is missing.',
+      missing_field: { statement_id: statement.id, field },
+    }))
+    snapshot.status = 'NEEDS_REVIEW'
+    checks = {
+      ...plan([{
+        ...groupA, source_id: null, opening_balance: null, state: 'BLOCKED',
+        issues: [{
+          code: 'SOURCE_REQUIRED', message: 'Choose a source.', review_diagnostics: statement.diagnostics.slice(0, 1),
+        }],
+      }], 'BLOCKED'),
+      status: 'NEEDS_REVIEW',
+    }
+
+    const view = await open()
+    const sourceAction = view.get<HTMLButtonElement>('[data-import-resolve="source_id"]')
+    const balanceAction = view.get<HTMLButtonElement>('[data-import-resolve="opening_balance"]')
+    expect(confirm(view).element.disabled).toBe(true)
+    expect(view.find('[data-posting-issue="SOURCE_REQUIRED"]').exists()).toBe(false)
+    expect(sourceAction.element.disabled).toBe(true)
+    sourceAction.element.click()
+    expect(view.find('#bank-import-editor').exists()).toBe(false)
+    expect(balanceAction.element.disabled).toBe(false)
+
+    list.resolve(response({ detail: 'Unavailable' }, 503))
+    await flushPromises()
+    expect(sourceAction.element.disabled).toBe(true)
+    expect(view.text()).toContain(en.bankImport.sourcesFailed)
+    await button(view, en.common.retry).trigger('click')
+    expect(sourceResponse).toHaveBeenCalledTimes(2)
+    expect(sourceAction.element.disabled).toBe(true)
+    await balanceAction.trigger('click')
+    const balanceInput = view.get('#bank-import-field-opening_balance').element
+    expect(document.activeElement).toBe(balanceInput)
+    retry.resolve(response({ items: [accountA] }))
+    await flushPromises()
+    expect(document.activeElement).toBe(balanceInput)
+    await button(view, en.common.cancel).trigger('click')
+    expect(document.activeElement).toBe(balanceAction.element)
+
+    expect(sourceAction.element.disabled).toBe(false)
+    sourceAction.element.focus()
+    await sourceAction.trigger('click')
+    const accountInput = view.get<HTMLInputElement>('#bank-import-field-source_id').element
+    expect(accountInput.disabled).toBe(false)
+    expect(document.activeElement).toBe(accountInput)
+    await button(view, en.common.cancel).trigger('click')
+    expect(document.activeElement).toBe(sourceAction.element)
+  })
+
+  it('groups the shared cause within each statement and focuses the selected missing row', async () => {
+    const first = snapshot.statements[0]!
+    const second = snapshot.statements[1]!
+    const rows = first.candidates.slice(0, 1)
+    rows.push({ ...rows[0]!, id: otherRowId, source_location: { kind: 'XML', xml_path: '/Stmt/Ntry[2]' } })
+    first.candidates = rows.map(row => ({ ...row, booking_date: null }))
+    first.diagnostics = first.candidates.map((row, index) => ({
+      code: 'BANK_IMPORT_MISSING_INPUT', severity: index ? 'BLOCKING' : 'WARNING',
+      message: 'A date is missing', location: row.source_location,
+      missing_field: { statement_id: first.id, field: 'booking_date', candidate_id: row.id },
+    }))
+    second.diagnostics = [{
+      code: 'BANK_IMPORT_MISSING_INPUT', severity: 'BLOCKING', message: 'Opening balance missing',
+      location: { kind: 'XML', xml_path: '/Stmt[2]/Bal[1]' },
+      missing_field: { statement_id: second.id, field: 'opening_balance' },
+    }]
+    snapshot.status = 'NEEDS_REVIEW'
+    checks = {
+      ...plan([
+        { ...groupA, state: 'BLOCKED', issues: [{
+          code: 'UNRESOLVED_DATE', message: 'Check the booking date', review_diagnostics: first.diagnostics,
+        }] },
+        { ...groupB, state: 'BLOCKED', issues: [{
+          code: 'REVIEW_INCOMPLETE', message: 'Check the statement balance', review_diagnostics: second.diagnostics,
+        }, { code: 'OPENING_REQUIRED', message: 'Register the account baseline' }] },
+      ], 'BLOCKED'),
+      status: 'NEEDS_REVIEW',
+    }
+    const view = await open('zh')
+    const guidance = view.findAll('[data-diagnostic-code="BANK_IMPORT_MISSING_INPUT"]')
+    expect(guidance).toHaveLength(2)
+    const messages = guidance[0]!
+    expect(messages.text()).toContain('展开凭证位置（2）')
+    expect(messages.findAll('li').map(item => item.text())).toEqual([
+      expect.stringContaining(first.candidates[0]!.source_location.xml_path!),
+      expect.stringContaining('/Stmt/Ntry[2]'),
+    ])
+    expect(messages.findAll('li')[0]!.text()).toContain(zh.bankImport.severity.WARNING)
+    expect(messages.findAll('li')[1]!.text()).toContain(zh.bankImport.severity.BLOCKING)
+    expect(messages.text()).toContain('UNRESOLVED_DATE')
+    expect(view.find('[data-posting-issue="UNRESOLVED_DATE"]').exists()).toBe(false)
+    expect(view.find('[data-posting-issue="OPENING_REQUIRED"]').exists()).toBe(true)
+    expect(confirm(view).element.disabled).toBe(true)
+    messages.get<HTMLDetailsElement>('details').element.open = true
+    const target = messages.findAll<HTMLButtonElement>('[data-import-resolve="booking_date"]')[1]!
+    target.element.focus()
+    await target.trigger('click')
+    const date = view.get<HTMLInputElement>('#bank-import-field-booking_date input')
+    expect(document.activeElement).toBe(date.element)
+    expect(view.text()).toContain('/Stmt/Ntry[2]')
+    await button(view, zh.common.cancel).trigger('click')
+    expect(document.activeElement).toBe(target.element)
+    await guidance[1]!.get('[data-import-resolve="opening_balance"]').trigger('click')
+    expect(document.activeElement).toBe(view.get('#bank-import-field-opening_balance').element)
+    expect(view.text()).toContain(zh.bankImport.guidance.opening_balance)
+    expect(postedBodies()).toEqual([])
+  })
+
+  it('links nonempty booking dates and preserves closing arithmetic and independent conflicts', async () => {
+    const first = snapshot.statements[0]!
+    const second = snapshot.statements[1]!
+    const firstRow = first.candidates[0]!
+    first.candidates = [
+      { ...firstRow, booking_date: '2026-02-01' },
+      {
+        ...firstRow, id: otherRowId, booking_date: '2026-02-01',
+        source_location: { kind: 'XML', xml_path: '/Stmt/Ntry[2]' },
+      },
+    ]
+    first.diagnostics = first.candidates.map((row, index) => ({
+      code: 'BANK_CAMT_BOOKING_OUTSIDE_COVERAGE',
+      severity: 'BLOCKING',
+      message: 'A booking date falls outside coverage.',
+      location: { kind: 'XML', xml_path: `/Stmt/Ntry[${index + 1}]/BookgDt/Dt` },
+      review_target: { statement_id: first.id, field: 'booking_date', candidate_id: row.id },
+    }))
+    second.diagnostics = [{
+      code: 'BANK_CAMT_BALANCE_MISMATCH', severity: 'BLOCKING',
+      message: 'The statement closing differs.', location: { kind: 'XML', xml_path: '/Stmt[2]' },
+    }]
+    snapshot.status = 'NEEDS_REVIEW'
+    checks = {
+      ...plan([
+        {
+          ...groupA,
+          state: 'BLOCKED',
+          issues: first.diagnostics.map(item => ({
+            code: 'UNRESOLVED_DATE' as const, candidate_id: item.review_target?.candidate_id,
+            message: 'Verify the booking date', review_diagnostics: [item],
+          })),
+        },
+        {
+          ...groupB,
+          state: 'BLOCKED',
+          issues: [{
+            code: 'BALANCE_MISMATCH', message: 'Verify the closing arithmetic',
+            expected_balance: '120.00', reported_balance: '121.00',
+            review_diagnostics: second.diagnostics,
+          }, {
+            code: 'BALANCE_MISMATCH', message: 'The reviewed balance contradicts the original.',
+            expected_balance: '100.00', reported_balance: '101.00',
+          }],
+        },
+      ], 'BLOCKED'),
+      status: 'NEEDS_REVIEW',
+    }
+
+    const view = await open()
+    const dates = view.get('[data-diagnostic-code="BANK_CAMT_BOOKING_OUTSIDE_COVERAGE"]')
+    const details = dates.get<HTMLDetailsElement>('details')
+    details.element.open = true
+    expect(dates.findAll('li')).toHaveLength(2)
+    expect(dates.text()).toContain('/Stmt/Ntry[1]/BookgDt/Dt')
+    expect(dates.text()).toContain('/Stmt/Ntry[2]/BookgDt/Dt')
+    expect(dates.findAll('code').map(node => node.text())).toEqual([
+      'BANK_CAMT_BOOKING_OUTSIDE_COVERAGE', 'UNRESOLVED_DATE',
+      'BANK_CAMT_BOOKING_OUTSIDE_COVERAGE', 'UNRESOLVED_DATE',
+    ])
+    expect(view.find('[data-posting-issue="UNRESOLVED_DATE"]').exists()).toBe(false)
+    const balance = view.get('[data-diagnostic-code="BANK_CAMT_BALANCE_MISMATCH"]')
+    expect(balance.get('details dl').text()).toContain('Expected balance120.00 EUR')
+    expect(balance.get('details dl').text()).toContain('Reported balance121.00 EUR')
+    const independent = view.findAll('[data-posting-issue="BALANCE_MISMATCH"]')
+    expect(independent).toHaveLength(1)
+    expect(independent[0]!.text()).toContain('Reported balance101.00 EUR')
+    expect(confirm(view).element.disabled).toBe(true)
+
+    const secondDate = dates.findAll<HTMLButtonElement>('[data-import-resolve="booking_date"]')[1]!
+    secondDate.element.focus()
+    await secondDate.trigger('click')
+    const input = view.get<HTMLInputElement>('#bank-import-field-booking_date input')
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.value).toBe('2026-02-01')
+    expect(view.text()).toContain('/Stmt/Ntry[2]')
+    await button(view, en.common.cancel).trigger('click')
+    expect(document.activeElement).toBe(secondDate.element)
+  })
+
+  it.each([
+    ['en', en],
+    ['zh', zh],
+  ] as const)('groups explicit CAMT currency evidence and explains other currency problems in %s', async (locale, messages) => {
+    const [first, second] = snapshot.statements
+    const locations = ['/Stmt[1]/Acct/Ccy', '/Stmt[1]/Bal[1]', '/Stmt[1]/Ntry[1]']
+    first!.diagnostics = locations.map(xml_path => ({
+      code: 'BANK_CAMT_UNSUPPORTED_CURRENCY', severity: 'BLOCKING',
+      message: 'A currency is unsupported.', location: { kind: 'XML', xml_path },
+    }))
+    first!.source_id = second!.source_id = null
+    first!.currency = 'USD'
+    second!.currency = null
+    snapshot.status = 'NEEDS_REVIEW'
+    checks = {
+      ...plan([
+        {
+          ...groupA, source_id: null, currency: 'USD', state: 'BLOCKED',
+          issues: [{
+            code: 'CURRENCY_MISMATCH', message: 'Imports require EUR.',
+            review_diagnostics: first!.diagnostics.slice(0, 1),
+          }, { code: 'SOURCE_REQUIRED', message: 'Choose a source.' }],
+        },
+        {
+          ...groupB, source_id: null, currency: null, state: 'BLOCKED',
+          issues: [{ code: 'CURRENCY_MISMATCH', message: 'Imports require EUR.' }],
+        },
+      ], 'BLOCKED'),
+      status: 'NEEDS_REVIEW',
+    }
+
+    const view = await open(locale)
+    const guidance = view.get('[data-diagnostic-code="BANK_CAMT_UNSUPPORTED_CURRENCY"]')
+    expect(view.findAll('[data-diagnostic-code="BANK_CAMT_UNSUPPORTED_CURRENCY"]')).toHaveLength(1)
+    guidance.get<HTMLDetailsElement>('details').element.open = true
+    expect(guidance.findAll('li')).toHaveLength(locations.length)
+    for (const [index, item] of guidance.findAll('li').entries()) {
+      expect(item.text()).toContain(locations[index])
+      expect(item.text()).toContain(messages.bankImport.severity.BLOCKING)
+    }
+    expect(guidance.findAll('code').filter(item => item.text() === 'CURRENCY_MISMATCH')).toHaveLength(1)
+    const currencyIssues = view.findAll('[data-posting-issue="CURRENCY_MISMATCH"]')
+    expect(currencyIssues).toHaveLength(1)
+    expect(currencyIssues[0]!.text()).toBe(messages.bankImport.posting.issue.CURRENCY_MISMATCH)
+    expect(view.find('[data-posting-issue="SOURCE_REQUIRED"]').exists()).toBe(true)
+    expect(confirm(view).element.disabled).toBe(true)
+  })
+
+  it('keeps the complete XML path and returns focus to the independent candidate action', async () => {
+    const statement = snapshot.statements[0]!
+    const row = statement.candidates[0]!
+    const xmlPath = '/Document[1]/BkToCstmrStmt[1]/Stmt[1]/Ntry[1]'
+    row.source_location = { kind: 'XML', xml_path: xmlPath }
+    row.booking_date = '2026-01-21'
+    snapshot.status = 'NEEDS_REVIEW'
+    checks = {
+      ...plan([{
+        ...groupA, state: 'BLOCKED', issues: [{
+          code: 'UNRESOLVED_DATE', candidate_id: row.id,
+          message: 'The date contradicts the original.',
+        }],
+      }], 'BLOCKED'),
+      status: 'NEEDS_REVIEW',
+    }
+
+    const view = await open()
+    const issue = view.get('[data-posting-issue="UNRESOLVED_DATE"]')
+    const action = issue.get<HTMLButtonElement>('button.posting-candidate-action')
+    expect(action.get('.n-button__content').text()).toBe(`${en.bankImport.editCandidate} · XML ${xmlPath}`)
+    expect(action.element.disabled).toBe(false)
+    action.element.focus()
+    expect(document.activeElement).toBe(action.element)
+    await action.trigger('click')
+    expect(document.activeElement).toBe(view.get('#bank-import-editor').element)
+    expect(view.get<HTMLInputElement>('#bank-import-field-booking_date input').element.value).toBe('2026-01-21')
+    await button(view, en.common.cancel).trigger('click')
+    expect(document.activeElement).toBe(action.element)
+    expect(confirm(view).element.disabled).toBe(true)
+  })
+
   it('posts a typed plan, refreshes the ledger and reopens the durable result', async () => {
     snapshot.statements = [snapshot.statements[0]!]
     submit = () => finish()

@@ -12,6 +12,7 @@ from jai.schemas.bank_import import (
     BankEvidenceLocation,
     BankImportStatus,
     BankImportVersionRequest,
+    BankReviewDiagnostic,
     BankStatementFormat,
 )
 from jai.schemas.book_guard import ClosedBookYearConflictDetail
@@ -112,6 +113,14 @@ class BankPostingIssue(BaseModel):
     ]
     message: str
     candidate_id: UUID | None = None
+    location: BankEvidenceLocation | None = None
+    review_diagnostics: list[BankReviewDiagnostic] = Field(
+        default_factory=list,
+        description=(
+            "Active preview occurrences that fully explain this posting issue. "
+            "An empty list means the posting issue needs its own guidance."
+        ),
+    )
     expected_balance: Decimal | None = None
     reported_balance: Decimal | None = None
     account_opened_on: date | None = None

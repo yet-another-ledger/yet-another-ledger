@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NCheckbox, NFormItem, NInput, NTag } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import type { BankEvidenceLocation, BankPdfPage, BankPdfPreview } from '../../api/bank'
@@ -32,6 +32,7 @@ const { t, locale } = useI18n()
 const { open: openSettings } = useSettingsPanel()
 const outstandingOnly = ref(false)
 const reason = ref('')
+const pageList = ref<HTMLElement | null>(null)
 const visiblePages = computed(() => outstandingOnly.value
   ? props.pdf.pages.filter(page => isBankPdfPageOutstanding(page.status))
   : props.pdf.pages,
@@ -50,6 +51,19 @@ watch(() => props.acceptingPage, page => {
   reason.value = ''
   if (page !== null) document.getElementById(`bank-pdf-reason-${page}`)?.focus()
 }, { flush: 'post' })
+
+async function focusPage(page: number) {
+  outstandingOnly.value = false
+  await nextTick()
+  const section = pageList.value?.querySelector<HTMLDetailsElement>(`[data-pdf-page="${page}"]`)
+  if (!section) return
+  section.open = true
+  const target = section.querySelector<HTMLElement>('[data-pdf-resolution]:not(:disabled)') ??
+    section.querySelector('summary')
+  target?.focus()
+}
+
+defineExpose({ focusPage })
 </script>
 
 <template>
@@ -57,7 +71,7 @@ watch(() => props.acceptingPage, page => {
     <template #header>
       <h2 class="pdf-pages-title">{{ t('bankImport.pdf.title') }}</h2>
     </template>
-    <div class="import-list">
+    <div ref="pageList" class="import-list">
       <div class="import-actions">
         <span role="status">{{ t('bankImport.pdf.progress', { completed: pdf.completed_pages, total: pdf.total_pages }) }}</span>
         <progress
@@ -100,6 +114,7 @@ watch(() => props.acceptingPage, page => {
               size="small"
               :disabled="actionsDisabled || acceptingPage !== null"
               :loading="retryingPage === page.page_number"
+              :data-pdf-resolution="page.status === 'FAILED' ? '' : undefined"
               @click="emit('retry', page.page_number)"
             >
               {{ t('bankImport.pdf.retryPage') }}
@@ -201,6 +216,7 @@ watch(() => props.acceptingPage, page => {
                 <n-button
                   size="small"
                   :disabled="actionsDisabled || acceptingPage !== null"
+                  data-pdf-resolution
                   @click="emit('beginAcceptance', page.page_number)"
                 >
                   {{ t(page.suggestions.length ? 'bankImport.pdf.reviewPage' : 'bankImport.pdf.reviewCoverage') }}

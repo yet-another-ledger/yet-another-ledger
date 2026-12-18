@@ -10,6 +10,7 @@ from jai.schemas.bank_import import (
     BankCamtEntryRead,
     BankCandidateRead,
     BankImportPreviewRead,
+    BankReviewDiagnostic,
     BankStatementFormat,
     BankStatementGroupRead,
 )
@@ -208,11 +209,13 @@ def _camt_finance(
                     reported_balance=selected,
                 )
             ]
-    if any(issue.code == "BANK_CAMT_SUMMARY_TOTAL" for issue in raw.diagnostics):
+    summary = [issue for issue in raw.diagnostics if issue.code == "BANK_CAMT_SUMMARY_TOTAL"]
+    if summary:
         return [
             BankPostingIssue(
                 code="BALANCE_MISMATCH",
                 message="The XML transaction totals do not reconcile.",
+                review_diagnostics=summary,
             )
         ]
     if group.camt.balance_check != "MATCHED":
@@ -220,6 +223,12 @@ def _camt_finance(
             BankPostingIssue(
                 code="REVIEW_INCOMPLETE",
                 message="The reviewed XML boundaries are unverified.",
+                review_diagnostics=[
+                    issue for issue in group.diagnostics
+                    if issue.code in {
+                        "BANK_CAMT_UNVERIFIED_BALANCES", "BANK_CAMT_BALANCE_MISMATCH",
+                    }
+                ],
             )
         ]
     return []
@@ -236,15 +245,34 @@ def _period_money(
             BankPostingIssue(
                 code="REVIEW_INCOMPLETE",
                 message="Verify the opening, movements and closing balance.",
+                review_diagnostics=[
+                    issue for issue in group.diagnostics
+                    if issue.missing_field is not None
+                    and issue.missing_field.field in {
+                        "opening_balance", "closing_balance", "amount",
+                    }
+                ],
             )
         ]
     if opening + movement != closing:
+        if preview.pdf is not None:
+            diagnostics = bank_pdf.statement_closing_diagnostics(preview.pdf, group, movement)
+        else:
+            balance_code = {
+                "CAMT": "BANK_CAMT_BALANCE_MISMATCH",
+                "CSV": "BANK_CSV_STATEMENT_BALANCE",
+            }.get(preview.file.format)
+            diagnostics = [
+                issue for issue in group.diagnostics
+                if issue.code == balance_code and issue.location == group.source_location
+            ]
         return [
             BankPostingIssue(
                 code="BALANCE_MISMATCH",
                 message="Opening plus signed movements differs from the statement closing.",
                 expected_balance=opening + movement,
                 reported_balance=closing,
+                review_diagnostics=diagnostics,
             )
         ]
     if preview.file.format == "PDF" and not any(
@@ -285,7 +313,7 @@ def validation_issues(
     issues = _period_money(group, preview, movement)
     if group.camt is not None:
         issues.extend(_camt_finance(group, raw_camt))
-    issues.extend(_reviewed_fields_issues(group, preview))
+    issues.extend(_reviewed_fields_issues(group, preview, raw_camt=raw_camt))
     return issues
 
 
@@ -309,8 +337,17 @@ def reviewed_bookings_reconcile(
 
 def _reviewed_fields_issues(
     group: BankStatementGroupRead, preview: BankImportPreviewRead,
+    *, raw_camt: BankStatementGroupRead | None = None,
 ) -> list[BankPostingIssue]:
     issues = []
+    booking_diagnostics: dict[UUID, list[BankReviewDiagnostic]] = {}
+    for issue in group.diagnostics:
+        target = issue.missing_field or issue.review_target
+        if (
+            target is not None and target.field == "booking_date"
+            and target.statement_id == group.id and target.candidate_id is not None
+        ):
+            booking_diagnostics.setdefault(target.candidate_id, []).append(issue)
     if (
         group.completeness != "COMPLETE"
         or group.extraction_complete is False
@@ -318,17 +355,47 @@ def _reviewed_fields_issues(
         or group.coverage_end is None
         or group.coverage_start > group.coverage_end
     ):
+        ordered = (
+            group.coverage_start is None or group.coverage_end is None
+            or group.coverage_start <= group.coverage_end
+        )
+        diagnostics = [
+            issue for issue in group.diagnostics if issue.severity == "BLOCKING"
+        ]
         issues.append(
             BankPostingIssue(
                 code="REVIEW_INCOMPLETE",
                 message="Resolve the findings in this account review.",
+                review_diagnostics=diagnostics if (
+                    ordered and group.completeness != "PENDING" and (
+                        group.extraction_complete is not False
+                        or any(issue.missing_field is None for issue in diagnostics)
+                    )
+                ) else [],
             )
         )
     if group.currency != "EUR":
+        account_currency_paths = set()
+        if (
+            group.currency is not None and raw_camt is not None
+            and raw_camt.currency == group.currency and raw_camt.camt is not None
+        ):
+            # Assembled CAMT pages agree on currency. Row and balance locations
+            # do not independently establish the currency stated by the account.
+            account_currency_paths = {
+                f"{page.source_location.xml_path}/Acct/Ccy"
+                for page in raw_camt.camt.pages if page.source_location.xml_path is not None
+            }
         issues.append(
             BankPostingIssue(
                 code="CURRENCY_MISMATCH",
-                message="Verify the statement is for the EUR account.",
+                message="Check the currency in the original statement. Bank imports require EUR.",
+                review_diagnostics=[
+                    issue for issue in group.diagnostics
+                    if issue.code == "BANK_CAMT_UNSUPPORTED_CURRENCY"
+                    and issue.location is not None
+                    and issue.location.xml_path in account_currency_paths
+                ],
             )
         )
     for row in group.candidates:
@@ -340,16 +407,22 @@ def _reviewed_fields_issues(
                     candidate_id=row.id,
                 )
             )
-        if (
-            not _same_reported_dates(row)
-            or (row.booking_date is None and preview.file.format != "PDF")
-            or _booking_outside(row.booking_date, group.coverage_start, group.coverage_end)
-        ):
+        dates_agree = _same_reported_dates(row)
+        missing_booking = row.booking_date is None and preview.file.format != "PDF"
+        outside = _booking_outside(row.booking_date, group.coverage_start, group.coverage_end)
+        if not dates_agree or missing_booking or outside:
             issues.append(
                 BankPostingIssue(
                     code="UNRESOLVED_DATE",
                     message="Verify the booking date and the separate observed date meanings.",
                     candidate_id=row.id,
+                    review_diagnostics=[
+                        item for item in booking_diagnostics.get(row.id, [])
+                        if dates_agree and (
+                            (missing_booking and item.missing_field is not None)
+                            or (outside and item.review_target is not None)
+                        )
+                    ],
                 )
             )
     return issues

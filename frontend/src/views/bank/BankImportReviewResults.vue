@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import type { LinkedPostingIssues } from './bankImportDiagnostics'
 import { useI18n } from 'vue-i18n'
 import { NButton, NCard } from 'naive-ui'
-import type { BankCandidate, BankEvidenceLocation, BankImportPreview, BankStatementGroup } from '../../api/bank'
+import type {
+  BankCandidate, BankEvidenceLocation, BankImportPreview, BankReviewDiagnostic, BankStatementGroup,
+} from '../../api/bank'
 import BankCamtBalanceEvidence from './BankCamtBalanceEvidence.vue'
 import BankCamtEntryEvidence from './BankCamtEntryEvidence.vue'
 import BankImportDateObservations from './BankImportDateObservations.vue'
@@ -16,17 +19,23 @@ defineProps<{
   showValue: (value: string | null) => string
   showRevision?: boolean
   revisionDisabled?: boolean
+  sourceDisabled?: boolean
+  postingIssues?: LinkedPostingIssues
+  canResolve?: (diagnostic: BankReviewDiagnostic) => boolean
 }>()
 const emit = defineEmits<{
   edit: [statement: BankStatementGroup, candidate?: BankCandidate]
   original: [page: number]
+  resolve: [diagnostic: BankReviewDiagnostic, origin: HTMLElement | null]
 }>()
 const { t } = useI18n()
 const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
 </script>
 
 <template>
-  <BankImportDiagnostics :diagnostics="preview.diagnostics" :evidence-location="evidenceLocation" />
+  <BankImportDiagnostics :diagnostics="preview.diagnostics" :evidence-location="evidenceLocation"
+    :posting-issues="postingIssues" :can-resolve="canResolve" :disabled="revisionDisabled" :source-disabled="sourceDisabled"
+    @resolve="(diagnostic, origin) => emit('resolve', diagnostic, origin)" />
   <p v-if="!preview.statements.length">
     {{ t(preview.file.format === 'CAMT' && preview.status !== 'PENDING_EXTRACTION' && preview.diagnostics.length
       ? 'bankImport.camt.noStatements' : 'bankImport.noStatements') }}
@@ -38,7 +47,7 @@ const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
     size="small"
   >
     <template #header>
-      <h2 class="import-statement-title">
+      <h2 :id="`bank-import-statement-${statement.id}`" class="import-statement-title" tabindex="-1">
         {{ (statement.camt && statement.account_identifier) || t('bankImport.statement', { number: index + 1 }) }}
       </h2>
     </template>
@@ -109,7 +118,9 @@ const camtCandidateFields = candidateFields.filter(key => key !== 'amount')
     <n-button v-if="showRevision" size="small" :disabled="revisionDisabled" @click="emit('edit', statement)">
       {{ t('bankImport.editStatement') }}
     </n-button>
-    <BankImportDiagnostics :diagnostics="statement.diagnostics" :evidence-location="evidenceLocation" />
+    <BankImportDiagnostics :diagnostics="statement.diagnostics" :currency="statement.currency" :evidence-location="evidenceLocation"
+      :posting-issues="postingIssues" :can-resolve="canResolve" :disabled="revisionDisabled" :source-disabled="sourceDisabled"
+      @resolve="(diagnostic, origin) => emit('resolve', diagnostic, origin)" />
     <BankCamtBalanceEvidence
       v-if="statement.camt"
       :statement="statement.camt"

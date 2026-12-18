@@ -503,6 +503,15 @@
     "originalLocation": "原件位置",
     "noLocation": "暂无位置记录",
     "diagnostics": "诊断信息",
+    "guidance": {
+      "evidence": "展开凭证位置（{count}）",
+      "editField": "编辑「{field}」",
+      "atLocation": "{action}（{location}）",
+      "reviewPage": "复核第 {page} 页",
+      "noLocation": "整份文件或对账单",
+      "opening_balance": "填写本份对账单期初的已入账余额。",
+      "coverage_start": "填写本份对账单覆盖的首日。"
+    },
     "noStatements": "尚无提取的对账单分组。",
     "candidates": "候选流水",
     "noCandidates": "此分组暂无候选流水。",
@@ -619,7 +628,7 @@
       "state": {
         "READY": "所有账户组均已通过核对。确认后整份文件将入账。",
         "REVIEW_REQUIRED": "请为每笔重叠流水选择处理方式并填写原因，再确认整份文件。",
-        "BLOCKED": "请先处理下方的阻塞项，再确认整份文件。",
+        "BLOCKED": "请处理待解决的问题，再确认整份文件。",
         "CONFIRMED": "整份文件已确认"
       },
       "groupState": {
@@ -632,8 +641,8 @@
         "NOT_REVIEWABLE": "此导入当前无法确认。",
         "REVIEW_INCOMPLETE": "请完成对账单审核，检查提取的流水、缺失字段和各页结果。",
         "SOURCE_REQUIRED": "请为此对账单指定正确的已登记银行账户。",
-        "OPENING_REQUIRED": "请在银行台账中确认该账户的期初余额。",
-        "CURRENCY_MISMATCH": "对账单与银行账户币种不一致。请核对指定账户和原件。",
+        "OPENING_REQUIRED": "请确认此账户的台账期初日期及余额。",
+        "CURRENCY_MISMATCH": "请核对对账单原件上的币种。银行导入仅支持欧元。",
         "BALANCE_MISMATCH": "流水与余额无法对平。请比对对账单原件。",
         "BALANCE_CHAIN_CONFLICT": "余额与已核对的账户历史不符。请根据原件核对覆盖期间和余额。",
         "ACCOUNT_OPENING_DATE_CONFLICT": "对账单期间的起始日早于已确认的开户日期。请按对账单原件核对期间，并复核账户开户日期。",
@@ -837,6 +846,7 @@
       }
     },
     "diagnostic": {
+      "BANK_IMPORT_MISSING_INPUT": "请核实缺失的字段「{field}」。",
       "BANK_PDF_REPORTED_PERIOD": "PDF 中的对账单期间相互冲突或无法读取。",
       "BANK_PDF_REPORTED_OPENING": "PDF 中的期初余额相互冲突或无法读取。",
       "BANK_PDF_REPORTED_CLOSING": "PDF 中的期末余额相互冲突或无法读取。",
@@ -939,7 +949,7 @@
       "source_id": "已登记账户",
       "coverage_start": "覆盖开始日",
       "coverage_end": "覆盖结束日",
-      "opening_balance": "期初余额",
+      "opening_balance": "对账单期初余额",
       "closing_balance": "期末余额",
       "booking_date": "记账日",
       "value_date": "起息日",

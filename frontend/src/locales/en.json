@@ -503,6 +503,15 @@
     "originalLocation": "Original location",
     "noLocation": "No location recorded",
     "diagnostics": "Diagnostics",
+    "guidance": {
+      "evidence": "Show evidence ({count})",
+      "editField": "Edit {field}",
+      "atLocation": "{action} at {location}",
+      "reviewPage": "Review page {page}",
+      "noLocation": "Whole file or statement",
+      "opening_balance": "Use the booked balance at the start of this statement.",
+      "coverage_start": "Use the first day covered by this statement."
+    },
     "noStatements": "No statement groups extracted yet.",
     "candidates": "Candidate entries",
     "noCandidates": "No candidate entries in this group.",
@@ -619,7 +628,7 @@
       "state": {
         "READY": "All groups passed. Confirm to post the whole file.",
         "REVIEW_REQUIRED": "Resolve each overlap with a choice and a reason before confirming the whole file.",
-        "BLOCKED": "Resolve the blockers below before the whole file can be confirmed.",
+        "BLOCKED": "Resolve the outstanding issues before confirming the whole file.",
         "CONFIRMED": "Whole file confirmed"
       },
       "groupState": {
@@ -632,8 +641,8 @@
         "NOT_REVIEWABLE": "This import cannot be confirmed in its current state.",
         "REVIEW_INCOMPLETE": "Complete the statement review. Check the extracted entries, missing fields, and page results.",
         "SOURCE_REQUIRED": "Assign the correct registered bank account to this statement.",
-        "OPENING_REQUIRED": "Confirm the account opening in the bank ledger.",
-        "CURRENCY_MISMATCH": "The statement and bank account currencies differ. Check the assigned account and the original.",
+        "OPENING_REQUIRED": "Confirm the date and balance from which this account’s ledger starts.",
+        "CURRENCY_MISMATCH": "Check the currency in the original statement. Bank imports require EUR.",
         "BALANCE_MISMATCH": "The movements and balances do not reconcile. Compare them with the original statement.",
         "BALANCE_CHAIN_CONFLICT": "The balances disagree with the verified account history. Compare the coverage and balances with the original.",
         "ACCOUNT_OPENING_DATE_CONFLICT": "The statement period starts before the confirmed account opening date. Compare the period with the original statement and review the account opening date.",
@@ -837,6 +846,7 @@
       }
     },
     "diagnostic": {
+      "BANK_IMPORT_MISSING_INPUT": "Verify the missing field {field}.",
       "BANK_PDF_REPORTED_PERIOD": "The PDF reports conflicting or unreadable statement periods.",
       "BANK_PDF_REPORTED_OPENING": "The PDF reports conflicting or unreadable opening balances.",
       "BANK_PDF_REPORTED_CLOSING": "The PDF reports conflicting or unreadable closing balances.",
@@ -939,7 +949,7 @@
       "source_id": "Registered account",
       "coverage_start": "Coverage start",
       "coverage_end": "Coverage end",
-      "opening_balance": "Opening balance",
+      "opening_balance": "Statement opening balance",
       "closing_balance": "Closing balance",
       "booking_date": "Booking date",
       "value_date": "Value date",

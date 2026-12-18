@@ -118,7 +118,12 @@ describe('Bank PDF statement', () => {
     await flushPromises()
     expect(revokeUrl).toHaveBeenCalledWith('blob:synthetic-document')
 
-    const row = view.get(`[data-candidate-id="${rowId}"]`)
+    const row = view.get<HTMLDetailsElement>(`[data-candidate-id="${rowId}"]`)
+    row.element.open = true
+    const dateEvidence = row.get<HTMLElement>('.import-observations[role="region"]')
+    dateEvidence.element.focus()
+    expect(document.activeElement).toBe(dateEvidence.element)
+    expect(dateEvidence.get('table caption').text()).toBe(en.bankImport.dateObservations)
     expect(row.get('[data-field="booking_date"] dd').text()).toBe('Unknown')
     expect(row.get('[data-field="transaction_date"] dd').text()).toBe('2025-12-31')
     expect(row.text()).toContain('€ 4,20')
@@ -131,11 +136,20 @@ describe('Bank PDF statement', () => {
       ...Array.from({ length: 40 }, (_, index) => pdfPage(index + 2, 'TEXT_EXTRACTED')),
       pdfPage(42, 'FAILED', { failure: 'FALLBACK_DISABLED' }),
     ]
-    const view = await show(pdfPreview(pages, 41), 'zh')
+    const snapshot = pdfPreview(pages, 41)
+    snapshot.statements[0]!.diagnostics = [{
+      code: 'BANK_PDF_PAGE_UNRESOLVED', severity: 'BLOCKING',
+      message: 'Page needs review', location: pages[41]!.source_location,
+    }]
+    const view = await show(snapshot, 'zh')
     expect(view.text()).toContain('已完成 41 / 42 页')
     expect(view.text()).toContain('01-01-2026 to 31-12-2026')
     expect(view.text()).toContain('不完整')
     expect(view.findAll('[data-pdf-page]')).toHaveLength(42)
+    await view.get('[data-import-resolve="page"]').trigger('click')
+    const target = view.get<HTMLDetailsElement>('[data-pdf-page="42"]')
+    expect(target.element.open).toBe(true)
+    expect(document.activeElement).toBe(target.get('[data-pdf-resolution]').element)
     await view.get('[role="checkbox"]').trigger('click')
     expect(view.findAll('[data-pdf-page]').map(page => page.attributes('data-pdf-page'))).toEqual(['42'])
     const page = view.get('[data-pdf-page="42"]')

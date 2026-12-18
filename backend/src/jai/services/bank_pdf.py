@@ -2647,29 +2647,62 @@ def _coverage_totals(
     return _reported_totals(observations, amounts)
 
 
+def _closing_total_issues(
+    closing: list[BankPdfObservation], expected: Decimal,
+) -> list[BankReviewDiagnostic]:
+    return [
+        issue("BANK_PDF_PAGE_TOTALS", _TOTALS_MESSAGE, item.source_location)
+        for item in closing
+        if (reported := _printed_amount(item.raw_value)) is not None and reported != expected
+    ]
+
+
+_TOTALS_MESSAGE = (
+    "The extracted transaction amounts disagree with the balances or totals printed in the PDF."
+)
+
+
+def statement_closing_diagnostics(
+    preview: BankPdfPreviewRead, group: BankStatementGroupRead, movement: Decimal,
+) -> list[BankReviewDiagnostic]:
+    """Find printed closing discrepancies for the same boundaries used by the posting check."""
+    opening, closing = group.opening_balance, group.closing_balance
+    if opening is None or closing is None:
+        return []
+    observations = [item for page in preview.pages for item in page.observations]
+    printed_closing = _collected(observations, _CLOSING)
+    if (
+        {_printed_amount(item.raw_value) for item in _collected(observations, _OPENING)}
+        != {opening}
+        or {_printed_amount(item.raw_value) for item in printed_closing} != {closing}
+    ):
+        return []
+    matches = _closing_total_issues(printed_closing, opening + movement)
+    # Older snapshots also use this code for inflows and outflows. A collision
+    # at the same source location cannot identify a closing occurrence.
+    return [
+        item for item in matches if group.diagnostics.count(item) == matches.count(item)
+    ]
+
+
 def _reported_totals(
     observations: list[BankPdfObservation], amounts: list[Decimal],
 ) -> list[BankReviewDiagnostic]:
     diagnostics: list[BankReviewDiagnostic] = []
-    message = (
-        "The extracted transaction amounts disagree with the balances or totals printed in the PDF."
-    )
     credits = sum((amount for amount in amounts if amount > 0), Decimal(0))
     debits = -sum((amount for amount in amounts if amount < 0), Decimal(0))
     closing = _collected(observations, _CLOSING)
     opening = {_printed_amount(item.raw_value) for item in _collected(observations, _OPENING)}
     if len(opening) == 1 and (initial := next(iter(opening))) is not None:
-        for item in closing:
-            if (reported := _printed_amount(item.raw_value)) is not None and reported != (
-                initial + credits - debits
-            ):
-                diagnostics.append(issue("BANK_PDF_PAGE_TOTALS", message, item.source_location))
+        diagnostics.extend(_closing_total_issues(closing, initial + credits - debits))
     for labels, expected in ((_IN, credits), (_OUT, debits)):
         for item in _collected(observations, labels):
             if (reported := _printed_amount(item.raw_value)) is not None and abs(
                 reported
             ) != expected:
-                diagnostics.append(issue("BANK_PDF_PAGE_TOTALS", message, item.source_location))
+                diagnostics.append(
+                    issue("BANK_PDF_PAGE_TOTALS", _TOTALS_MESSAGE, item.source_location)
+                )
     return diagnostics
 
 

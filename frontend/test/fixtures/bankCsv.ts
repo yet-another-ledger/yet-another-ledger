@@ -157,7 +157,11 @@ export const csvMissingReview = {
     coverage_end: null,
     completeness: 'INCOMPLETE',
     diagnostics: [
-      { code: 'BANK_CSV_SOURCE_REQUIRED', severity: 'BLOCKING', message: 'Confirm the statement source.' },
+      {
+        code: 'BANK_CSV_SOURCE_REQUIRED', severity: 'BLOCKING', message: 'Confirm the statement source.',
+        missing_field: { statement_id: statementId, field: 'source_id' },
+        location: { kind: 'ROW', row: 1 },
+      },
       {
         code: 'BANK_CSV_COVERAGE_REQUIRED', severity: 'BLOCKING', message: 'Confirm the coverage start.',
         missing_field: { statement_id: statementId, field: 'coverage_start' },

@@ -42,8 +42,16 @@ async function open(
   inspection: S['BankCsvInspectionRead'] = csvInspection,
   locale = 'en',
   snapshot: S['BankImportPreviewRead'] = pending,
+  sourceResponse?: Promise<Response>,
 ) {
-  reply(sourcesPath, 'GET', { items: [source, draftSource, reviewedSource] } satisfies S['BankSourceListRead'])
+  if (sourceResponse) {
+    fetchMock.mockImplementationOnce((url) => {
+      expect(url).toBe(sourcesPath)
+      return sourceResponse
+    })
+  } else {
+    reply(sourcesPath, 'GET', { items: [source, draftSource, reviewedSource] } satisfies S['BankSourceListRead'])
+  }
   reply(`${importPath}/preview`, 'GET', snapshot)
   wrapper = mount(BankImportPreview, {
     attachTo: document.body,
@@ -187,10 +195,13 @@ describe('CSV mapping in the statement review', () => {
     const view = await open(csvInspection, 'zh')
     reply(previewPath, 'POST', csvMissingReview)
     await click(view, 'dry-preview')
-    expect(view.text()).toContain('尚未选择对账单账户')
-    expect(view.text()).toContain('覆盖区间不完整')
+    expect(view.text()).toContain('请选择此对账单对应的已登记账户')
     expect(view.text()).toContain('请根据佐证材料确认覆盖开始日')
     expect(view.text()).toContain('请根据佐证材料确认覆盖结束日')
+    await view.get('[data-import-resolve="coverage_start"]').trigger('click')
+    expect(document.activeElement).toBe(view.get('#bank-import-csv-coverage_start input').element)
+    await view.get('[data-import-resolve="source_id"]').trigger('click')
+    expect(document.activeElement).toBe(view.get('#bank-import-csv-source').element)
     expect(view.find('#bank-import-csv-save-for-source').exists()).toBe(false)
     expect(confirmButton(view).disabled).toBe(false)
 
@@ -214,6 +225,46 @@ describe('CSV mapping in the statement review', () => {
     expect(view.text()).toContain('已确认供复核')
     expect(view.text()).toContain('待复核')
     expect(view.text()).toContain('请根据佐证材料确认覆盖结束日')
+  })
+
+  it('keeps dry-run source guidance disabled while accounts load or fail, and restores it after retry', async () => {
+    const list = Promise.withResolvers<Response>()
+    const view = await open(csvInspection, 'zh', pending, list.promise)
+    reply(previewPath, 'POST', csvMissingReview)
+    await click(view, 'dry-preview')
+    const sourceAction = view.get<HTMLButtonElement>('[data-import-resolve="source_id"]')
+    const coverageAction = view.get<HTMLButtonElement>('[data-import-resolve="coverage_start"]')
+    const accountInput = view.get<HTMLInputElement>('#bank-import-csv-source').element
+    expect(sourceAction.element.disabled).toBe(true)
+    expect(accountInput.disabled).toBe(true)
+    expect(coverageAction.element.disabled).toBe(false)
+
+    list.resolve(new Response('{}', { status: 503 }))
+    await flushPromises()
+    expect(view.text()).toContain(zh.bankImport.sourcesFailed)
+    expect(sourceAction.element.disabled).toBe(true)
+    const retryButton = view.findAll<HTMLButtonElement>('button').find(item => item.text() === zh.common.retry)!
+    expect(retryButton.element.disabled).toBe(false)
+    const retry = Promise.withResolvers<Response>()
+    fetchMock.mockImplementationOnce((url) => {
+      expect(url).toBe(sourcesPath)
+      return retry.promise
+    })
+    await retryButton.trigger('click')
+    expect(sourceAction.element.disabled).toBe(true)
+    await coverageAction.trigger('click')
+    const coverageInput = view.get('#bank-import-csv-coverage_start input').element
+    expect(document.activeElement).toBe(coverageInput)
+    retry.resolve(new Response(JSON.stringify({ items: [source] } satisfies S['BankSourceListRead'])))
+    await flushPromises()
+    expect(document.activeElement).toBe(coverageInput)
+    expect(sourceAction.element.disabled).toBe(false)
+    expect(accountInput.disabled).toBe(false)
+    await sourceAction.trigger('click')
+    expect(document.activeElement).toBe(accountInput)
+    const cancelButton = view.findAll('button').find(item => item.text() === zh.common.cancel)!
+    await cancelButton.trigger('click')
+    expect(document.activeElement).toBe(view.get('#bank-import-open-csv').element)
   })
 
   it('blocks a broken running balance, and requires a new dry run after changing the mapping', async () => {

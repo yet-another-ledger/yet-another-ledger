@@ -40,7 +40,15 @@ const emit = defineEmits<{
   refresh: [snapshot: BankImportPreview]
   confirmed: [result: BankCsvConfirmation]
 }>()
-defineSlots<{ preview: (props: { result: BankImportPreview }) => unknown }>()
+defineSlots<{
+  preview: (props: {
+    result: BankImportPreview
+    canResolve: (diagnostic: BankReviewDiagnostic) => boolean
+    resolve: (diagnostic: BankReviewDiagnostic) => void
+    disabled: boolean
+    sourceDisabled: boolean
+  }) => unknown
+}>()
 const { t } = useI18n()
 
 type Columns = BankCsvMapping['columns']
@@ -64,7 +72,23 @@ const reviewFields = ['source_id', ...coverageFields, 'mapping'] as const
 const reviewableDiagnostics = new Set([
   'BANK_CSV_SOURCE_REQUIRED', 'BANK_CSV_COVERAGE_REQUIRED',
   'BANK_CSV_BOOKING_DATE_REQUIRED', 'BANK_CSV_BOUNDARY_REQUIRED',
+  'BANK_IMPORT_MISSING_INPUT',
 ])
+
+function canResolve(diagnostic: BankReviewDiagnostic) {
+  const field = diagnostic.missing_field?.field
+  return field === 'source_id' || field === 'coverage_start' || field === 'coverage_end'
+}
+
+function resolve(diagnostic: BankReviewDiagnostic) {
+  if (formDisabled.value || !canResolve(diagnostic)) return
+  const field = diagnostic.missing_field?.field
+  if (field === 'source_id' && sourceUnavailable.value) return
+  const id = field === 'source_id' ? 'bank-import-csv-source' : `bank-import-csv-${field}`
+  const control = document.getElementById(id)
+  const input = control instanceof HTMLInputElement ? control : control?.querySelector('input')
+  input?.focus()
+}
 
 function mappingDraft(mapping?: BankCsvMapping | null): MappingDraft {
   return {
@@ -158,6 +182,7 @@ const amountOptions = computed(() => ['SIGNED', 'DIRECTION'].map(value => ({
 const formDisabled = computed(() =>
   !props.editable || !!action.value || reviewConflict.value !== null || unresolvedFields.value.length > 0,
 )
+const sourceUnavailable = computed(() => props.sourcesLoading || props.sourcesFailed || loadingMapping.value)
 const sourceOptions = computed(() => {
   const id = sourceId.value
   return id && !props.sourceOptions.some(option => option.value === id)
@@ -516,7 +541,7 @@ onMounted(() => {
         <section class="csv-section" aria-labelledby="bank-import-csv-context">
           <h3 id="bank-import-csv-context">{{ t('bankImport.csv.context') }}</h3>
           <p>{{ t('bankImport.csv.contextHelp') }}</p>
-          <n-alert v-if="!sourceId || !coverage.coverage_start || !coverage.coverage_end" type="warning">
+          <n-alert v-if="!dryPreview && (!sourceId || !coverage.coverage_start || !coverage.coverage_end)" type="warning">
             <p v-if="!sourceId">{{ t('bankImport.csv.sourceMissing') }}</p>
             <p v-if="!coverage.coverage_start || !coverage.coverage_end">{{ t('bankImport.csv.coverageMissing') }}</p>
           </n-alert>
@@ -530,7 +555,7 @@ onMounted(() => {
               :value="sourceId"
               :options="sourceOptions"
               :input-props="{ id: 'bank-import-csv-source' }"
-              :disabled="formDisabled || sourcesLoading || sourcesFailed || loadingMapping"
+              :disabled="formDisabled || sourceUnavailable"
               :loading="sourcesLoading"
               :placeholder="t('bankImport.sourceUnassigned')"
               filterable
@@ -714,7 +739,8 @@ onMounted(() => {
         <h3 ref="previewTitle" tabindex="-1">{{ t('bankImport.csv.dryTitle') }}</h3>
         <n-tag size="small" :type="statusTag[dryPreview.status]">{{ t(`bankImport.status.${dryPreview.status}`) }}</n-tag>
       </div>
-      <slot name="preview" :result="dryPreview" />
+      <slot name="preview" :result="dryPreview" :can-resolve="canResolve" :resolve="resolve" :disabled="formDisabled"
+        :source-disabled="sourceUnavailable" />
       <n-card class="csv-confirm" size="small">
         <p>{{ t(previewBlocked ? 'bankImport.csv.fixErrors' : 'bankImport.csv.confirmHelp') }}</p>
         <n-checkbox

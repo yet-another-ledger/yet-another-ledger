@@ -6885,7 +6885,7 @@ export interface components {
         };
         /**
          * BankMissingReviewField
-         * @description A missing value the owner can substantiate from the available evidence.
+         * @description A field the owner can substantiate from the available evidence.
          */
         BankMissingReviewField: {
             /**
@@ -6897,7 +6897,7 @@ export interface components {
              * Field
              * @enum {string}
              */
-            field: "source_id" | "coverage_start" | "coverage_end" | "opening_balance" | "closing_balance" | "amount";
+            field: "source_id" | "coverage_start" | "coverage_end" | "opening_balance" | "closing_balance" | "amount" | "booking_date";
             /** Candidate Id */
             candidate_id?: string | null;
         };
@@ -7403,6 +7403,12 @@ export interface components {
             message: string;
             /** Candidate Id */
             candidate_id?: string | null;
+            location?: components["schemas"]["BankEvidenceLocation"] | null;
+            /**
+             * Review Diagnostics
+             * @description Active preview occurrences that fully explain this posting issue. An empty list means the posting issue needs its own guidance.
+             */
+            review_diagnostics?: components["schemas"]["BankReviewDiagnostic"][];
             /** Expected Balance */
             expected_balance?: string | null;
             /** Reported Balance */
@@ -7782,6 +7788,8 @@ export interface components {
             message: string;
             location?: components["schemas"]["BankEvidenceLocation"] | null;
             missing_field?: components["schemas"]["BankMissingReviewField"] | null;
+            /** @description A field to revisit even when it already has a value. */
+            review_target?: components["schemas"]["BankMissingReviewField"] | null;
         };
         /** @enum {string} */
         BankReviewDirection: "inflow" | "outflow" | "zero";

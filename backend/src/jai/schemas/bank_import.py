@@ -247,7 +247,7 @@ class BankCamtStatementRead(BaseModel):
 
 
 class BankMissingReviewField(BaseModel):
-    """A missing value the owner can substantiate from the available evidence."""
+    """A field the owner can substantiate from the available evidence."""
 
     statement_id: UUID
     field: Literal[
@@ -257,13 +257,14 @@ class BankMissingReviewField(BaseModel):
         "opening_balance",
         "closing_balance",
         "amount",
+        "booking_date",
     ]
     candidate_id: UUID | None = None
 
     @model_validator(mode="after")
     def require_matching_target(self) -> Self:
-        if (self.field == "amount") != (self.candidate_id is not None):
-            raise ValueError("An amount diagnostic must identify a candidate.")
+        if (self.field in {"amount", "booking_date"}) != (self.candidate_id is not None):
+            raise ValueError("A row diagnostic must identify a candidate.")
         return self
 
 
@@ -273,6 +274,9 @@ class BankReviewDiagnostic(BaseModel):
     message: str
     location: BankEvidenceLocation | None = None
     missing_field: BankMissingReviewField | None = None
+    review_target: BankMissingReviewField | None = Field(
+        default=None, description="A field to revisit even when it already has a value."
+    )
 
 
 type BankCsvDelimiter = Literal[",", ";", "\t", "|"]

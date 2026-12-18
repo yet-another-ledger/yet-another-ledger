@@ -51,6 +51,7 @@ from jai.schemas.bank_import import (
     BankImportStatus,
     BankImportSummaryRead,
     BankImportUploadRead,
+    BankMissingReviewField,
     BankPdfPageAttemptRead,
     BankPdfPageFailure,
     BankPdfPageRead,
@@ -379,7 +380,7 @@ def _review_evidence(
             ):
                 if target.candidate_id is not None:
                     row = candidates.get((target.statement_id, target.candidate_id))
-                    has_value = row is not None and row.amount is not None
+                    has_value = row is not None and getattr(row, target.field) is not None
                 else:
                     group = groups.get(target.statement_id)
                     has_value = group is not None and getattr(group, target.field) is not None
@@ -438,16 +439,94 @@ async def _stored_statements(
     ]
 
 
+def _with_input_guidance(group: BankStatementGroupRead) -> BankStatementGroupRead:
+    issues = list(group.diagnostics)
+    targets = {
+        (issue.missing_field.field, issue.missing_field.candidate_id)
+        for issue in issues
+        if issue.missing_field is not None and issue.missing_field.statement_id == group.id
+    }
+    csv_dates = {
+        issue.location.row: index
+        for index, issue in enumerate(issues)
+        if issue.code == "BANK_CSV_BOOKING_DATE_REQUIRED" and issue.location is not None
+    }
+    booking_targets = {
+        (location.kind, location.row, location.xml_path): row.id
+        for row in group.candidates
+        for location in (
+            row.source_location,
+            *(
+                observation.source_location
+                for observation in row.date_observations
+                if observation.meaning == "BOOKING" and observation.source_location is not None
+            ),
+        )
+    }
+    for index, issue in enumerate(issues):
+        if issue.code not in {
+            "BANK_CAMT_BOOKING_OUTSIDE_COVERAGE", "BANK_CSV_BOOKING_OUTSIDE_COVERAGE",
+        } or issue.location is None:
+            continue
+        location = issue.location
+        candidate_id = booking_targets.get((location.kind, location.row, location.xml_path))
+        if candidate_id is not None:
+            issues[index] = issue.model_copy(update={"review_target": BankMissingReviewField(
+                statement_id=group.id, field="booking_date", candidate_id=candidate_id,
+            )})
+
+    def missing(
+        field: Literal[
+            "source_id", "coverage_start", "coverage_end", "opening_balance", "closing_balance",
+            "amount", "booking_date",
+        ],
+        row: BankCandidateRead | None = None,
+    ) -> None:
+        candidate_id = row.id if row else None
+        if getattr(row or group, field) is not None or (field, candidate_id) in targets:
+            return
+        location = row.source_location if row else group.source_location
+        target = BankMissingReviewField(
+            statement_id=group.id, field=field, candidate_id=candidate_id,
+        )
+        if field == "booking_date" and location is not None:
+            if (index := csv_dates.get(location.row)) is not None:
+                issues[index] = issues[index].model_copy(update={"missing_field": target})
+                return
+        issues.append(BankReviewDiagnostic(
+            code="BANK_IMPORT_MISSING_INPUT",
+            severity="BLOCKING",
+            message=f"Verify the missing statement field {field}.",
+            location=location,
+            missing_field=target,
+        ))
+
+    for field in (
+        "source_id", "coverage_start", "coverage_end", "opening_balance", "closing_balance",
+    ):
+        missing(field)
+    for row in group.candidates:
+        missing("amount", row)
+        if group.csv is not None or group.camt is not None:
+            missing("booking_date", row)
+    return group.model_copy(update={"diagnostics": issues})
+
+
 def _preview(
     record: _Record,
     diagnostics: list[BankReviewDiagnostic],
     statements: list[BankStatementGroupRead],
 ) -> BankImportPreviewRead:
+    pdf = _stored_pdf(record[2])
     return BankImportPreviewRead(
         **_summary(record).model_dump(),
         diagnostics=diagnostics,
-        statements=statements,
-        pdf=_stored_pdf(record[2]),
+        statements=(
+            statements if pdf is not None and pdf.summary_only else [
+                _with_input_guidance(group) for group in statements
+            ]
+        ),
+        pdf=pdf,
     )
 
 

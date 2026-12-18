@@ -207,7 +207,10 @@ async def _original_camt(
         return {}, []
     parsed = await asyncio.to_thread(bank_camt.extract, raw)
     issues = [
-        BankPostingIssue(code="REVIEW_INCOMPLETE", message=issue.message)
+        BankPostingIssue(
+            code="REVIEW_INCOMPLETE", message=issue.message, location=issue.location,
+            review_diagnostics=[issue],
+        )
         for issue in parsed.diagnostics
         if issue.severity == "BLOCKING"
     ]
@@ -267,6 +270,10 @@ def _plan_group(
             BankPostingIssue(
                 code="SOURCE_REQUIRED",
                 message="Choose the source for this statement group.",
+                review_diagnostics=[
+                    issue for issue in group.diagnostics
+                    if issue.missing_field is not None and issue.missing_field.field == "source_id"
+                ],
             )
         )
     elif not matches_account(group, source.iban):
@@ -368,11 +375,15 @@ async def _build_plan(
         issues.append(
             BankPostingIssue(code="NO_GROUPS", message="There is no statement group to post.")
         )
-    if any(diagnostic.severity == "BLOCKING" for diagnostic in preview.diagnostics):
+    preview_blockers = [
+        diagnostic for diagnostic in preview.diagnostics if diagnostic.severity == "BLOCKING"
+    ]
+    if preview_blockers:
         issues.append(
             BankPostingIssue(
                 code="REVIEW_INCOMPLETE",
                 message="Resolve the findings for this whole statement file.",
+                review_diagnostics=preview_blockers,
             )
         )
     raw_groups, original_issues = (
@@ -422,6 +433,12 @@ async def _build_plan(
             if entry.booking_date is not None
         }
         display, valid = _plan_group(preview, group, source, account, raw, printed_rows, choices)
+        candidate_locations = {row.id: row.source_location for row in group.candidates}
+        for issue in display.issues:
+            if issue.location is None:
+                issue.location = candidate_locations.get(issue.candidate_id) if (
+                    issue.candidate_id is not None
+                ) else group.source_location
         if (
             source is not None and group.coverage_start is not None
             and preview.pdf is not None and preview.pdf.summary_only

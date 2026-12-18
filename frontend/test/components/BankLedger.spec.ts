@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia } from 'pinia'
 import { NSelect } from 'naive-ui'
 import en from '../../src/locales/en.json'
@@ -72,13 +73,20 @@ function reads(sources: Source[]) {
   reply(entriesPath, 'GET', ledgerSnapshot(sources))
 }
 
-async function setup(locale = 'en', linkedAccountId?: string) {
+async function setup(locale = 'en', linkedAccountId?: string, hash = '') {
+  const router = hash ? createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/', name: 'bank-ledger', component: BankLedger }],
+  }) : null
+  await router?.push({ path: '/', hash })
   wrapper = mount(BankLedger, {
     attachTo: document.body,
     props: { linkedAccountId },
     global: {
-      plugins: [createPinia(), createI18n({ legacy: false, locale, messages: { en, zh } })],
-      stubs: { RouterLink: RouterLinkStub, BankOwnerMovements: true, teleport: true },
+      plugins: [
+        ...(router ? [router] : []), createPinia(), createI18n({ legacy: false, locale, messages: { en, zh } }),
+      ],
+      stubs: { RouterLink: RouterLinkStub, BankOwnerMovements: true, teleport: !hash },
     },
   })
   await flushPromises()
@@ -119,6 +127,18 @@ afterEach(() => {
 })
 
 describe('Bank ledger account setup', () => {
+  it('opens the baseline editor for the registered account missing its opening', async () => {
+    reads([first, second])
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    await setup('en', second.id, '#bank-account-opening')
+    const date = document.querySelector('#bank-opening-date')
+    expect(date?.querySelector('input')).not.toBeNull()
+    expect(focus.mock.instances.some(element => element instanceof HTMLElement && date?.contains(element))).toBe(true)
+    focus.mockRestore()
+    expect(document.querySelector('.bank-opening-account')?.textContent).toBe(`${second.label} · ${second.iban}`)
+    expect(document.body.textContent).toContain(en.bankLedger.openingDateHint)
+  })
+
   it('focuses the specific account linked from book evidence after loading', async () => {
     reads([first, second])
     const view = await setup('en', second.id)

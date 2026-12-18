@@ -14,7 +14,8 @@ const hasLocation = computed(() => props.observations.some(observation => observ
 </script>
 
 <template>
-  <div v-if="observations.length" class="import-observations">
+  <div v-if="observations.length" class="import-observations" tabindex="0"
+    role="region" :aria-label="t('bankImport.dateObservations')">
     <n-table size="small">
       <caption>{{ t('bankImport.dateObservations') }}</caption>
       <thead>
@@ -42,6 +43,8 @@ const hasLocation = computed(() => props.observations.some(observation => observ
 
 <style scoped>
 .import-observations {
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   margin-block: 0.75rem;
 }

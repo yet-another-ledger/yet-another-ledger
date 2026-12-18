@@ -28,6 +28,7 @@ import BankPostingObservation from './BankPostingObservation.vue'
 import BankPostingOverlapReview from './BankPostingOverlapReview.vue'
 import BankRouteButton from '../../components/RouteButton.vue'
 import { overlapChoices, overlapEvidence, postingDecision, selectedChoice, type PostingDraft } from './bankPostingReview'
+import { sharedDiagnostics, type LinkedPostingIssues } from './bankImportDiagnostics'
 
 const props = defineProps<{
   preview: BankImportPreview
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   posted: [result: BankPostingResult]
   refreshPreview: []
   edit: [statement: BankStatementGroup, candidate?: BankCandidate]
+  guidance: [linked: LinkedPostingIssues]
 }>()
 const { t, locale } = useI18n()
 const plan = ref<BankPostingPlan | null>(null)
@@ -69,12 +71,15 @@ const evaluatedPlan = computed(() => decisionPlan.value ?? plan.value)
 const closedYearConflict = computed(() => rejectedClosedYear.value ?? evaluatedPlan.value?.closed_year_conflict)
 const evidenceYears = computed(() => evaluatedPlan.value?.state === 'READY' ? evaluatedPlan.value.evidence_years ?? [] : [])
 const evidenceYearList = computed(() => new Intl.ListFormat(locale.value).format(evidenceYears.value.map(String)))
-const displayedGroups = computed(() => {
+const groupGuidance = computed(() => {
   const evaluated = new Map(decisionPlan.value?.groups.map(group => [group.statement_id, group]))
-  return (plan.value?.groups ?? []).map(group => ({
-    ...(evaluated.get(group.statement_id) ?? group),
-    overlaps: group.overlaps,
-  }))
+  return (plan.value?.groups ?? []).map(group => {
+    const current = evaluated.get(group.statement_id) ?? group
+    const { separateIssues, postingIssues } = sharedDiagnostics(
+      current.issues, previewMatches.value ? previewGroups.value.get(group.statement_id)?.diagnostics ?? [] : [],
+    )
+    return { ...current, issues: separateIssues, overlaps: group.overlaps, postingIssues }
+  })
 })
 const previewMatches = computed(() =>
   plan.value?.review_version === props.preview.review_version && plan.value.status === props.preview.status,
@@ -119,7 +124,14 @@ const unavailableDrafts = computed(() => {
   return [...drafts.value].filter(([id, draft]) => !currentIds.has(id) && draft.reason.trim())
 })
 const previewGroups = computed(() => new Map(props.preview.statements.map(group => [group.id, group])))
+const fileGuidance = computed(() => sharedDiagnostics(
+  evaluatedPlan.value?.issues ?? [], previewMatches.value ? props.preview.diagnostics : [],
+))
 const ledgerBalances = computed(() => new Map(ledger.value?.balances.map(balance => [balance.source_id, balance])))
+
+watch([fileGuidance, groupGuidance], ([file, groups]) => {
+  emit('guidance', new Map([...file.postingIssues, ...groups.flatMap(group => [...group.postingIssues])]))
+}, { immediate: true })
 
 function money(value: string | null | undefined, currency: string | null): string {
   return value == null || !currency ? props.showValue(value ?? null) : `${value} ${currency}`
@@ -409,10 +421,10 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
             {{ t(`bankImport.posting.state.${closedYearConflict ? 'BLOCKED' : evaluatedPlan.state}`) }}
           </p>
           <p v-if="plan.groups.some(group => group.overlaps.length)">{{ t('bankImport.posting.dateHelp') }}</p>
-          <ul v-if="evaluatedPlan.issues.length" class="posting-issues">
-            <li v-for="(issue, index) in evaluatedPlan.issues" :key="index">{{ t(`bankImport.posting.issue.${issue.code}`) }}</li>
+          <ul v-if="fileGuidance.separateIssues.length" class="posting-issues">
+            <li v-for="(issue, index) in fileGuidance.separateIssues" :key="index">{{ t(`bankImport.posting.issue.${issue.code}`) }}</li>
           </ul>
-          <section v-for="(group, index) in displayedGroups" :key="group.statement_id" class="posting-group">
+          <section v-for="(group, index) in groupGuidance" :key="group.statement_id" class="posting-group">
             <div class="import-actions">
               <h3>{{ groupName(group, index) }}</h3>
               <n-tag size="small" :type="groupTag[group.state]">{{ t(`bankImport.posting.groupState.${group.state}`) }}</n-tag>
@@ -462,11 +474,17 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
                   {{ t(issue.code === 'ACCOUNT_OPENING_DATE_CONFLICT'
                     ? 'bankImport.posting.reviewAccountOpening' : 'bankImport.posting.reviewAccountClosure') }}
                 </BankRouteButton>
-                <BankRouteButton v-else-if="issue.code === 'SOURCE_REQUIRED' || issue.code === 'OPENING_REQUIRED'" size="small" :to="{ name: 'bank-ledger' }">
+                <BankRouteButton v-else-if="issue.code === 'OPENING_REQUIRED' && group.source_id" size="small" wrap
+                  :disabled="reviewDisabled"
+                  :to="{ name: 'bank-ledger', query: { account: group.source_id }, hash: '#bank-account-opening' }">
+                  {{ t('bankLedger.confirmOpening') }}
+                </BankRouteButton>
+                <BankRouteButton v-else-if="issue.code === 'SOURCE_REQUIRED'" size="small" :to="{ name: 'bank-ledger' }">
                   {{ t('bankImport.posting.viewLedger') }}
                 </BankRouteButton>
                 <n-button
                   v-if="candidateForIssue(group, issue) && issue.code !== 'OVERLAP_REVIEW_REQUIRED'"
+                  class="posting-candidate-action"
                   text
                   :disabled="reviewDisabled"
                   @click="editGroup(group, candidateForIssue(group, issue))"
@@ -476,7 +494,7 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
               </li>
             </ul>
             <n-button
-              v-if="group.state === 'BLOCKED' && previewGroups.has(group.statement_id) && preview.status !== 'CONFIRMED'"
+              v-if="group.state === 'BLOCKED' && group.issues.length && previewGroups.has(group.statement_id) && preview.status !== 'CONFIRMED'"
               size="small"
               :disabled="reviewDisabled"
               @click="editGroup(group)"
@@ -565,6 +583,7 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
 }
 .posting-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: 0.75rem;
   padding: 0.75rem;
@@ -578,11 +597,25 @@ watch(() => [props.preview.review_version, props.preview.status, props.active], 
   margin: 0;
 }
 .posting-issues {
+  box-sizing: border-box;
+  max-width: 100%;
   margin: 0;
   padding-inline-start: 1.25rem;
 }
 .posting-issues dl {
   margin-block: 0.5rem;
+}
+.posting-candidate-action {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--n-height);
+  text-align: start;
+}
+.posting-candidate-action :deep(.n-button__content) {
+  display: block;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .posting-note {
   white-space: pre-wrap;

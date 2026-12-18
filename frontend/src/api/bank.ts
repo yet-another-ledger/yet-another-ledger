@@ -23,6 +23,7 @@ export type BankCsvConfirmationRequest = BankSchemas['BankCsvConfirmationRequest
 export type BankDateObservation = BankSchemas['BankDateObservation']
 export type BankEvidenceLocation = BankSchemas['BankEvidenceLocation']
 export type BankReviewDiagnostic = BankSchemas['BankReviewDiagnostic']
+export type BankMissingReviewField = BankSchemas['BankMissingReviewField']
 export type BankPdfCandidate = BankSchemas['BankPdfCandidateRead']
 export type BankPdfPreview = BankSchemas['BankPdfPreviewRead']
 export type BankPdfPage = BankSchemas['BankPdfPageRead']

@@ -274,7 +274,13 @@ async def test_original_review_and_discard_leave_ledger_unchanged(
     assert current["status"] == "READY"
     first, second = current["statements"]
     assert second == untouched.model_dump(mode="json")
-    assert first["diagnostics"] == extracted.statements[0].model_dump(mode="json")["diagnostics"]
+    assert {
+        issue.missing_field.field for issue in extracted.statements[0].diagnostics
+        if issue.missing_field is not None
+    } == {"source_id", "coverage_start"}
+    assert first["diagnostics"] == [
+        issue.model_dump(mode="json") for issue in group.diagnostics
+    ]
     original_row = group.candidates[0].model_dump(mode="json")
     assert first["candidates"][0] == {
         **original_row,
@@ -1065,7 +1071,10 @@ async def test_fixing_a_candidate_leaves_unresolved_pages_and_other_account_cove
     assert corrected["completeness"] == "COMPLETE" and corrected["diagnostics"] == []
     assert pages["completeness"] == "INCOMPLETE"
     assert pages["diagnostics"] == [missing_page.model_dump(mode="json")]
-    assert period["completeness"] == "INCOMPLETE" and period["diagnostics"] == []
+    assert period["completeness"] == "INCOMPLETE"
+    assert {issue["missing_field"]["field"] for issue in period["diagnostics"]} == {
+        "source_id", "coverage_end",
+    }
     assert period["coverage_end"] is None and period["source_id"] is None
     assert (await db_client.get(f"{path}/preview")).json() == current
 
