@@ -314,6 +314,7 @@ def _bank_accounting_facts(entry: BookCloseBankEntryEvidence) -> tuple[object, .
         decision.recognized_date if decision else None,
         decision.manual_movement_id if decision else None,
         decision.counterpart_entry_id if decision else None,
+        decision.reimbursement if decision else None,
     )
 
 
@@ -771,6 +772,10 @@ def _basis(
         })
         for entry in bank.entries
     ]
+    for data, entry in zip(entries, bank.entries, strict=True):
+        decision = entry.classification_revision
+        if decision is not None and decision.reimbursement is not None:
+            data["reimbursement"] = decision.reimbursement.model_dump(mode="json")
     contributions = [
         (
             source.id, source.recognized_on.isoformat(), str(source.amount), source.currency,

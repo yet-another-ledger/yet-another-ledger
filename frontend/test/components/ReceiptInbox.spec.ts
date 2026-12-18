@@ -30,7 +30,8 @@ vi.mock('../../src/composables/usePurchaseExpenseDictionaries', async importOrig
     return { ...dicts, treatments: dicts.treatments }
   },
 }))
-vi.mock('naive-ui', () => {
+vi.mock('naive-ui', async importOriginal => {
+  const { NDatePicker } = await importOriginal<typeof import('naive-ui')>()
   const box = { inheritAttrs: false, template: '<div v-bind="$attrs"><slot /><slot name="icon" /></div>' }
   const button = { inheritAttrs: false, props: ['disabled', 'type', 'attrType', 'tag', 'href', 'download'], template: '<component :is="tag || \'button\'" v-bind="$attrs" :data-variant="type" :href="href" :download="download" :disabled="disabled" :type="attrType"><slot /></component>' }
   const input = { inheritAttrs: false, props: ['value'], emits: ['update:value'], template: '<input v-bind="$attrs" :value="value" @input="$emit(\'update:value\',$event.target.value)" />' }
@@ -43,7 +44,7 @@ vi.mock('naive-ui', () => {
     function choose(file: File) { fileList.value.push({ file }); emit('change', { fileList: fileList.value }) }
     return { choose, fileList }
   }, template: '<div><slot /></div>' })
-  return { NAlert: box, NButton: button, NCard: box, NCheckbox: checkbox, NDatePicker: box, NEmpty: box, NForm: form, NFormItem: box, NInput: input, NInputNumber: number, NSelect: select, NSpin: box, NSpace: box, NTag: box, NUpload: upload }
+  return { NAlert: box, NButton: button, NCard: box, NCheckbox: checkbox, NDatePicker, NEmpty: box, NForm: form, NFormItem: box, NInput: input, NInputNumber: number, NSelect: select, NSpin: box, NSpace: box, NTag: box, NUpload: upload }
 })
 
 import ReceiptInbox from '../../src/views/expenses/ReceiptInbox.vue'
@@ -84,12 +85,12 @@ describe('ReceiptInbox review workflow', () => {
     await app.router.push('/receipt-inbox/inbox-2')
     await flushPromises()
     expect(wrapper.text()).toContain('second.jpg')
-    await wrapper.findAll('input').find(x => x.attributes('type') !== 'date' && x.attributes('type') !== 'number')!.setValue('Old draft')
+    await wrapper.findAll('input').find(x => !x.element.closest('.n-date-picker') && x.attributes('type') !== 'number')!.setValue('Old draft')
     finishFirst(pending({ ai_state: 'READY', ai_suggestion: { supplier_name: 'Stale AI', net_amount: '99' } }))
     await flushPromises()
     expect(wrapper.text()).toContain('second.jpg')
     expect(wrapper.text()).not.toContain('receipt.jpg')
-    expect((wrapper.findAll('input').find(x => x.attributes('type') !== 'date' && x.attributes('type') !== 'number')!.element as HTMLInputElement).value).toBe('Old draft')
+    expect((wrapper.findAll('input').find(x => !x.element.closest('.n-date-picker') && x.attributes('type') !== 'number')!.element as HTMLInputElement).value).toBe('Old draft')
     expect((wrapper.find('input[type="number"]').element as HTMLInputElement).value).toBe('20')
     await app.router.push('/receipt-inbox')
     await app.router.push('/receipt-inbox/inbox-2')
@@ -664,7 +665,7 @@ describe('ReceiptInbox review workflow', () => {
     expect(wrapper.findAll('input').map(x => (x.element as HTMLInputElement).value)).not.toContain('Old supplier')
     await wrapper.findAll('select')[0].setValue('cat'); await wrapper.findAll('select')[1].setValue('treat'); await wrapper.findAll('select')[2].setValue('rate')
     await wrapper.findAll('input[type="number"]')[0].setValue('12'); await wrapper.findAll('input[type="number"]')[1].setValue('2.52')
-    await wrapper.findAll('input').find(x => (x.element as HTMLInputElement).type === 'text')?.setValue('Fresh supplier')
+    await wrapper.findAll('input').find(x => !x.element.closest('.n-date-picker') && (x.element as HTMLInputElement).type === 'text')?.setValue('Fresh supplier')
     await wrapper.find('form').trigger('submit')
     expect(inbox.confirm).toHaveBeenLastCalledWith('inbox-1', expect.objectContaining({ supplier_name: 'Fresh supplier', net_amount: 12, vat_amount: 2.52 }), 5)
     wrapper.unmount()
@@ -846,8 +847,9 @@ describe('ReceiptInbox review workflow', () => {
     expect(supplier).toBeTruthy()
     await supplier!.setValue('Owner correction')
     await wrapper.findAll('select')[1].setValue('treat')
-    const inputs = wrapper.findAll('input')
-    await inputs.find(x => (x.element as HTMLInputElement).type === 'date')!.setValue('2026-02-04')
+    const date = wrapper.get('[aria-labelledby="receipt-expense-date-label"] input')
+    await date.setValue('2026-02-04')
+    await date.trigger('blur')
     // The confirm action is explicit; merely applying AI never invokes it.
     expect(inbox.confirm).not.toHaveBeenCalled()
     await wrapper.find('form').trigger('submit')
@@ -872,9 +874,10 @@ describe('ReceiptInbox review workflow', () => {
     const wrapper = await setup('/receipt-inbox/inbox-1').mount()
     const selects = wrapper.findAll('select')
     await selects[0].setValue('cat'); await selects[1].setValue('treat'); await selects[2].setValue('rate')
-    const date = wrapper.find('input[type="date"]')
+    const date = wrapper.get('[aria-labelledby="receipt-expense-date-label"] input')
     await date.setValue('2026-03-01')
-    const supplier = wrapper.findAll('input').find(x => x.attributes('type') !== 'date' && x.attributes('type') !== 'number')!
+    await date.trigger('blur')
+    const supplier = wrapper.findAll('input').find(x => !x.element.closest('.n-date-picker') && x.attributes('type') !== 'number')!
     await supplier.setValue('Manual supplier')
     const numbers = wrapper.findAll('input[type="number"]')
     await numbers[0].setValue('15'); await numbers[1].setValue('3.15')
@@ -891,7 +894,7 @@ describe('ReceiptInbox review workflow', () => {
     const wrapper = await setup('/receipt-inbox/inbox-1').mount()
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(wrapper.text()).toContain('Choose a category, VAT treatment, VAT rate, and enter both amounts.')
+    expect(wrapper.text()).toContain('Enter the expense date, choose a category, VAT treatment and VAT rate, and enter both amounts.')
     expect(inbox.confirm).not.toHaveBeenCalled()
   })
 

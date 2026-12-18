@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import ExpenseFinalPayerField from '../../components/expenses/ExpenseFinalPayerField.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCard, NCheckbox, NEmpty, NForm, NFormItem, NInput, NInputNumber, NSelect, NSpin, NSpace, NTag, NUpload } from 'naive-ui'
+import { NAlert, NButton, NCard, NCheckbox, NDatePicker, NEmpty, NForm, NFormItem, NInput, NInputNumber, NSelect, NSpin, NSpace, NTag, NUpload } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { ApiError, post } from '../../api/http'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
@@ -474,7 +475,7 @@ async function confirmExpense() {
     error.value = t('receiptInbox.reloadBeforeConfirm')
     return
   }
-  if (!categoryId.value || !treatmentId.value || !rateId.value || net.value == null || vat.value == null) { error.value = t('receiptInbox.validation'); return }
+  if (!expenseDate.value || !categoryId.value || !treatmentId.value || !rateId.value || net.value == null || vat.value == null) { error.value = t('receiptInbox.validation'); return }
   if (registerAsset.value && assetUseType.value === 'MIXED_USE' && assetBusinessPercentage.value == null) { error.value = t('expenses.businessPercentage'); return }
   const targetId = id.value
   const version = routeVersion
@@ -645,7 +646,16 @@ function formatBytes(n: number) { return n < 1024 ? `${n} B` : `${(n / 1024).toF
         <div v-if="pending" class="append"><n-upload :key="uploadKey" multiple :max="Math.max(0, 5-item.files.length)" accept="image/png,image/jpeg,image/webp,application/pdf" @change="onFiles"><n-button :disabled="item.files.length>=5 || action==='confirm' || fileActionPending || fileGroupUnverified">{{ t('receiptInbox.addFiles') }}</n-button></n-upload><n-button type="primary" :disabled="!selectedFiles.length || action==='upload' || action==='confirm' || fileActionPending || fileGroupUnverified" @click="upload">{{ action==='upload' ? t('receiptInbox.uploading') : t('receiptInbox.append') }}</n-button></div>
         <n-card v-if="pending" :title="t('receiptInbox.reviewTitle')" class="review">
           <n-form label-placement="top" @submit.prevent="confirmExpense">
-            <n-form-item :label="t('expenses.expenseDate')"><input v-model="expenseDate" type="date" @input="markEdited('expenseDate')" /></n-form-item>
+            <n-form-item :label="t('expenses.expenseDate')" :label-props="{ id: 'receipt-expense-date-label' }" required>
+              <n-date-picker
+                :formatted-value="expenseDate || null"
+                type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd"
+                placeholder="YYYY-MM-DD" aria-labelledby="receipt-expense-date-label" role="group"
+                style="width: 100%"
+                @update:formatted-value="(value: string | null) => { expenseDate = value ?? ''; markEdited('expenseDate') }"
+                @keydown.enter.prevent
+              />
+            </n-form-item>
             <n-form-item :label="t('expenses.category')"><n-select v-model:value="categoryId" :options="dict.categoryOptions.value" filterable @update:value="(v) => { markEdited('categoryId'); onCategoryChange(v) }" /></n-form-item>
             <n-form-item :label="t('expenses.supplier')"><n-input v-model:value="supplier" @update:value="markEdited('supplier')" /></n-form-item>
             <n-form-item :label="t('expenses.vatTreatment')">
@@ -670,7 +680,7 @@ function formatBytes(n: number) { return n < 1024 ? `${n} B` : `${(n / 1024).toF
             <n-form-item :label="t('expenses.vatAmount')"><n-input-number v-model:value="vat" :min="0" :precision="2" @update:value="(v) => { markEdited('vat'); vat=v; onVatChange() }" /></n-form-item>
             <n-form-item :label="t('expenses.grossAmount')"><strong>{{ previewGross ?? t('expenses.grossHint') }}</strong></n-form-item>
             <n-form-item :label="t('expenses.deductible')"><n-checkbox :checked="deductible ?? true" @update:checked="($event) => { markEdited('deductible'); deductible=$event }">{{ t('expenses.deductibleLabel') }}</n-checkbox></n-form-item>
-            <n-form-item :label="t('expenses.paidBy')"><n-select v-model:value="paidBy" :options="[{label:t('expenses.paidByBusiness'),value:'BUSINESS'},{label:t('expenses.paidByPrivate'),value:'PRIVATE'}]" /></n-form-item>
+            <ExpenseFinalPayerField v-model:value="paidBy" />
             <n-form-item :label="t('expenses.businessPercentage')"><n-input-number v-model:value="businessPct" :min="0" :max="100" :precision="1" /></n-form-item>
             <n-form-item :label="t('expenses.depreciationYears')"><n-input-number v-model:value="years" :min="1" :precision="0" /></n-form-item>
             <n-form-item :label="t('expenses.includeInPl')"><n-checkbox v-model:checked="includeInPl">{{ t('expenses.includeInPl') }}</n-checkbox></n-form-item>

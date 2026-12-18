@@ -32,6 +32,7 @@ declare module 'vue' {
     DocumentWorkflowPanel: typeof import('./components/DocumentWorkflowPanel.vue')['default']
     EmailLogPanel: typeof import('./components/EmailLogPanel.vue')['default']
     EmailTemplatesSettings: typeof import('./components/settings/EmailTemplatesSettings.vue')['default']
+    ExpenseFinalPayerField: typeof import('./components/expenses/ExpenseFinalPayerField.vue')['default']
     ExternalSaleSnapshot: typeof import('./components/externalSales/ExternalSaleSnapshot.vue')['default']
     IncomeTaxAllocationEditor: typeof import('./components/reports/IncomeTaxAllocationEditor.vue')['default']
     IncomeTaxAmount: typeof import('./components/reports/IncomeTaxAmount.vue')['default']

@@ -39,7 +39,7 @@ const store = useBankWorklistStore()
 const { isDesktop } = useBreakpoint()
 const views = ['all', 'unclassified', 'high_confidence', 'no_match', 'needs_review', 'deferred', 'classified'] as const
 const classifications = [
-  'UNCLASSIFIED', 'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT',
+  'UNCLASSIFIED', 'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'REIMBURSEMENT_RETURN',
   'OWNER_CONTRIBUTION', 'OWNER_DRAWING', 'INTERNAL_TRANSFER',
 ] as const
 const directions = ['inflow', 'outflow', 'zero'] as const

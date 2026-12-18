@@ -6211,7 +6211,7 @@ export interface components {
             reference?: components["schemas"]["ReviewText"] | null;
         };
         /** @enum {string} */
-        BankClassification: "UNCLASSIFIED" | "OWNER_CONTRIBUTION" | "OWNER_DRAWING" | "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT" | "PRIVATE_REIMBURSEMENT" | "INTERNAL_TRANSFER";
+        BankClassification: "UNCLASSIFIED" | "OWNER_CONTRIBUTION" | "OWNER_DRAWING" | "BUSINESS_PAYMENT" | "PLATFORM_SETTLEMENT" | "PRIVATE_REIMBURSEMENT" | "REIMBURSEMENT_RETURN" | "INTERNAL_TRANSFER";
         /** BankClassificationObservation */
         BankClassificationObservation: {
             original: components["schemas"]["BankOriginalObservation"] | null;
@@ -6238,6 +6238,7 @@ export interface components {
             recognized_date: string | null;
             /** Opening Version */
             opening_version: number | null;
+            reimbursement?: components["schemas"]["BankReimbursementReference"] | null;
         };
         /** @enum {string} */
         BankClosureIssue: "date_before_opening" | "coverage_gap" | "nonzero_terminal_balance" | "statement_after_closure";
@@ -6465,8 +6466,16 @@ export interface components {
             source_location?: components["schemas"]["BankEvidenceLocation"] | null;
         };
         /** @enum {string} */
-        BankDecisionConflictCode: "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_INACTIVE" | "BANK_OWNER_SUBMISSION_CONFLICT" | "BANK_MANUAL_CANDIDATES_CONFLICT" | "BANK_OWNER_BANK_CANDIDATES_CONFLICT" | "BANK_MANUAL_HISTORY_MISMATCH" | "BANK_MANUAL_HISTORY_LINK_CONFLICT" | "BANK_TRANSFER_MISMATCH" | "BANK_TRANSFER_LINK_CONFLICT" | "BANK_CLASSIFICATION_MISMATCH" | "BANK_BOOKING_DATE_REQUIRED";
-        /** BankDecisionConflictDetail */
+        BankDecisionConflictCode: "BANK_ENTRY_CLASSIFICATION_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_VERSION_CONFLICT" | "BANK_OWNER_MOVEMENT_INACTIVE" | "BANK_OWNER_SUBMISSION_CONFLICT" | "BANK_MANUAL_CANDIDATES_CONFLICT" | "BANK_OWNER_BANK_CANDIDATES_CONFLICT" | "BANK_MANUAL_HISTORY_MISMATCH" | "BANK_MANUAL_HISTORY_LINK_CONFLICT" | "BANK_TRANSFER_MISMATCH" | "BANK_TRANSFER_LINK_CONFLICT" | "BANK_CLASSIFICATION_MISMATCH" | "BANK_BOOKING_DATE_REQUIRED" | "BANK_REIMBURSEMENT_VERSION_CONFLICT" | "BANK_REIMBURSEMENT_MISMATCH" | "BANK_REIMBURSEMENT_RETURN_EXCESS" | "BANK_REIMBURSEMENT_HAS_RETURNS";
+        /**
+         * BankDecisionConflictDetail
+         * @example {
+         *       "code": "BANK_REIMBURSEMENT_VERSION_CONFLICT",
+         *       "current_version": 0,
+         *       "reimbursement_entry_id": "00000000-0000-4000-8000-000000000001",
+         *       "reimbursement_version": 2
+         *     }
+         */
         BankDecisionConflictDetail: {
             code: components["schemas"]["BankDecisionConflictCode"];
             /** Current Version */
@@ -6477,6 +6486,10 @@ export interface components {
             current_counterpart_version?: number | null;
             /** Current Movement Id */
             current_movement_id?: string | null;
+            /** Reimbursement Version */
+            reimbursement_version?: number | null;
+            /** Reimbursement Entry Id */
+            reimbursement_entry_id?: string | null;
             /**
              * Bank Candidates
              * @description Current bank candidates for BANK_OWNER_BANK_CANDIDATES_CONFLICT.
@@ -6515,8 +6528,31 @@ export interface components {
             transfer_candidates: components["schemas"]["BankTransferCandidateRead"][];
             linked_manual_movement: components["schemas"]["BankOwnerMovementRead"] | null;
             transfer_counterpart: components["schemas"]["BankTransferCandidateRead"] | null;
+            /**
+             * Reimbursement Candidates
+             * @example []
+             */
+            reimbursement_candidates?: components["schemas"]["BankReimbursementCandidateRead"][];
+            /**
+             * Reimbursement Returns
+             * @example []
+             */
+            reimbursement_returns?: components["schemas"]["BankReimbursementCandidateRead"][];
+            /** Reimbursement Category */
+            reimbursement_category?: ("PRIVATE_REIMBURSEMENT" | "REIMBURSEMENT_RETURN") | null;
         };
-        /** BankEntryClassify */
+        /**
+         * BankEntryClassify
+         * @example {
+         *       "classification": "REIMBURSEMENT_RETURN",
+         *       "expected_version": 0,
+         *       "reason": "Owner returned the €9 excess",
+         *       "reimbursement": {
+         *         "entry_id": "00000000-0000-4000-8000-000000000001",
+         *         "version": 1
+         *       }
+         *     }
+         */
         BankEntryClassify: {
             /** Expected Version */
             expected_version: number;
@@ -6526,6 +6562,8 @@ export interface components {
             counterpart_entry_id?: string | null;
             /** Expected Counterpart Version */
             expected_counterpart_version?: number | null;
+            /** @description Optional original reimbursement for REIMBURSEMENT_RETURN. */
+            reimbursement?: components["schemas"]["BankReimbursementReference"] | null;
             /**
              * Distinct Manual Versions
              * @description For an owner classification, confirm that all current matching manual movements are separate from the bank entry, keyed by movement ID with its reviewed version.
@@ -7452,6 +7490,25 @@ export interface components {
             expected_review_version: number;
             /** Decisions */
             decisions?: components["schemas"]["BankPostingDecision"][];
+        };
+        /** BankReimbursementCandidateRead */
+        BankReimbursementCandidateRead: {
+            entry: components["schemas"]["BankEntryRead"];
+            /** Version */
+            version: number;
+        };
+        /**
+         * BankReimbursementReference
+         * @description Immutable version of the outgoing reimbursement under review.
+         */
+        BankReimbursementReference: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Version */
+            version: number;
         };
         BankReviewAction: components["schemas"]["BankReviewUserAction"] | "classified";
         /** @enum {string} */
@@ -15956,11 +16013,10 @@ export interface components {
         };
         /**
          * PaidBy
-         * @description Payment source indicator for an expense (D2 / M8.5).
+         * @description Final payer of a purchase, independent of business use and tax eligibility.
          *
-         *     Indicates whether the expense was paid from the private account or the
-         *     business account.  **Pure bookkeeping – does not affect any calculation.**
-         *     Default: ``BUSINESS``.
+         *     Company payments and fully reimbursed advances are BUSINESS. An expense
+         *     borne by the owner is PRIVATE. The default is BUSINESS.
          * @enum {string}
          */
         PaidBy: "PRIVATE" | "BUSINESS";

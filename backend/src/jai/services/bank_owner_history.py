@@ -1,5 +1,6 @@
 """Read current owner capital and classification decisions from their immutable histories."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -27,6 +28,8 @@ from jai.schemas.bank_owner import (
     BankOwnerMovementList,
     BankOwnerMovementRead,
     BankOwnerMovementRevisionRead,
+    BankReimbursementCandidateRead,
+    BankReimbursementReference,
     BankTransferCandidateRead,
 )
 from jai.services.bank import read_sources
@@ -245,6 +248,11 @@ async def classification_history(
 
 
 def classification_revision_read(row: BankClassificationRevision) -> BankClassificationRevisionRead:
+    reimbursement = None
+    if row.reimbursement_entry_id is not None and row.reimbursement_version is not None:
+        reimbursement = BankReimbursementReference(
+            entry_id=row.reimbursement_entry_id, version=row.reimbursement_version,
+        )
     return BankClassificationRevisionRead(
         version=row.version,
         classification=cast(BankClassification, row.classification),
@@ -256,6 +264,7 @@ def classification_revision_read(row: BankClassificationRevision) -> BankClassif
         counterpart_entry_id=row.counterpart_entry_id,
         recognized_date=row.recognized_date,
         opening_version=row.opening_version,
+        reimbursement=reimbursement,
     )
 
 
@@ -392,6 +401,61 @@ async def _transfer_versions(
     return {row.entry_id: row for row in await session.scalars(select(latest))}
 
 
+async def active_reimbursement_returns(
+    session: AsyncSession, reimbursement_id: UUID,
+) -> list[tuple[BankPostedEntry, int]]:
+    revision = BankClassificationRevision
+    newer = aliased(revision)
+    rows = await session.execute(
+        select(BankPostedEntry, revision.version)
+        .join(revision, and_(
+            revision.company_id == BankPostedEntry.company_id,
+            revision.entry_id == BankPostedEntry.id,
+        ))
+        .where(
+            revision.reimbursement_entry_id == reimbursement_id,
+            ~select(newer.version).where(
+                newer.company_id == revision.company_id,
+                newer.entry_id == revision.entry_id,
+                newer.version > revision.version,
+            ).exists(),
+        )
+    )
+    return list(rows.tuples())
+
+
+async def _reimbursement_context(
+    session: AsyncSession, selected: BankEntryRead,
+) -> tuple[list[BankReimbursementCandidateRead], list[BankReimbursementCandidateRead]]:
+    booking = selected.booking_date
+    rows: Sequence[tuple[BankPostedEntry, int]] = []
+    if selected.amount > 0 and booking is not None:
+        latest = _current_classification()
+        rows = (await session.execute(
+            select(BankPostedEntry, latest.version).join(latest, and_(
+                latest.company_id == BankPostedEntry.company_id,
+                latest.entry_id == BankPostedEntry.id,
+            ))
+            .where(latest.classification == "PRIVATE_REIMBURSEMENT", BankPostedEntry.amount < 0)
+        )).tuples().all()
+    elif selected.amount < 0:
+        rows = await active_reimbursement_returns(session, selected.id)
+    if not rows:
+        return [], []
+    facts = await entry_facts(session, [entry for entry, _ in rows])
+    related = [
+        BankReimbursementCandidateRead(entry=_display_entry(facts[entry.id].entry), version=version)
+        for entry, version in rows
+        if selected.amount < 0 or (
+            booking is not None
+            and (original_date := facts[entry.id].entry.booking_date) is not None
+            and original_date <= booking
+        )
+    ]
+    related.sort(key=lambda item: (item.entry.booking_date or date.max, item.entry.id))
+    return (related, []) if selected.amount > 0 else ([], related)
+
+
 async def classification_detail(
     session: AsyncSession, entry_id: UUID,
 ) -> BankEntryClassificationRead:
@@ -437,6 +501,7 @@ async def classification_detail(
     matching_manual = []
     if linked_manual is None and current.counterpart_entry_id is None:
         matching_manual = await manual_candidates(session, selected.entry, link_dates)
+    reimbursements, returns = await _reimbursement_context(session, selected.entry)
     return BankEntryClassificationRead(
         entry=_display_entry(selected.entry),
         bank_effect=bank_effect(selected.entry.booking_date, selected.opening),
@@ -448,6 +513,11 @@ async def classification_detail(
         transfer_candidates=transfer_candidates,
         linked_manual_movement=linked_manual,
         transfer_counterpart=counterpart,
+        reimbursement_candidates=reimbursements,
+        reimbursement_returns=returns,
+        reimbursement_category=(
+            "PRIVATE_REIMBURSEMENT" if row.amount < 0 else "REIMBURSEMENT_RETURN"
+        ) if row.amount else None,
     )
 
 

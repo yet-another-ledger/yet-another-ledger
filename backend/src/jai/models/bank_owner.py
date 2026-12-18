@@ -99,6 +99,16 @@ class BankClassificationRevision(Base):
             name="fk_bank_classification_counterpart",
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["company_id", "reimbursement_entry_id", "reimbursement_version"],
+            [
+                "bank_classification_revision.company_id",
+                "bank_classification_revision.entry_id",
+                "bank_classification_revision.version",
+            ],
+            name="fk_bank_classification_reimbursement",
+            ondelete="RESTRICT",
+        ),
     )
 
     company_id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -108,6 +118,8 @@ class BankClassificationRevision(Base):
     classification: Mapped[str] = mapped_column(Text)
     manual_movement_id: Mapped[UUID | None]
     counterpart_entry_id: Mapped[UUID | None]
+    reimbursement_entry_id: Mapped[UUID | None]
+    reimbursement_version: Mapped[int | None]
     recognized_date: Mapped[date | None]
     opening_version: Mapped[int | None]
     action: Mapped[str] = mapped_column(Text)

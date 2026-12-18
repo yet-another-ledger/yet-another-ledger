@@ -14,6 +14,9 @@ import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import { useAuthStore } from '../../src/stores/auth'
 import { useBankWorklistStore } from '../../src/stores/bankWorklist'
+import { bankReviewScope } from '../../src/router/bankReviewNavigation'
+import ExpenseEdit from '../../src/views/expenses/ExpenseEdit.vue'
+import ExpenseList from '../../src/views/expenses/ExpenseList.vue'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import BankEntryReview from '../../src/views/bank/BankEntryReview.vue'
 import { difference, empty, invoice, payment, removed, suggestions } from '../fixtures/bankBusinessLinks'
@@ -1359,6 +1362,106 @@ describe('review queue inside the real Naive UI drawer', () => {
     expect(panel.textContent).toContain(zh.bankBusinessLinks.openPayments)
   })
 
+  it('returns from a purchase save or cancel to the same bank review on page two', async () => {
+    const scope = {
+      year: '2026', view: 'classified', page: '2', return_close_year: '2026', return_close_group: 'notice',
+    }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/bank-ledger', name: 'bank-ledger', component: BankLedger,
+          props: ({ query }) => ({ ...bankReviewScope(query), linkedEntryId: query.entry }) },
+        { path: '/bank-ledger/imports', name: 'bank-imports', component: { template: '<div />' } },
+        { path: '/reports/:year/pre-close', name: 'report-book-year-preview', component: { template: '<div />' } },
+        { path: '/expenses', name: 'expense-list', component: ExpenseList },
+        { path: '/expenses/:id/edit', name: 'expense-edit', component: ExpenseEdit },
+      ],
+    })
+    await router.push({ name: 'bank-ledger', query: { ...scope, text: 'synthetic secret', reason: 'synthetic reason' } })
+    const entry = { ...summer, amount: '-130.00' }
+    const worklist = { ...worklistSnapshot([entry]), total: 26, page: 2, page_size: 25 }
+    const base = detail(entry)
+    const expense = {
+      id: 'purchase', expense_date: '2026-07-19', kind: 'PURCHASE', supplier_name: 'Synthetic tools',
+      net_amount: '100.000', vat_amount: '21.000', gross_amount: '121.000',
+      category_id: 'category', vat_treatment_id: 'treatment', vat_rate_id: 'vat',
+      paid_by: 'BUSINESS', include_in_pl: true, business_percentage: '100',
+    }
+    const fetchForNavigation = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/bank/entries?include_entries=false') return json({ sources: [source], entries: [], balances: [] })
+      if (url.startsWith(`${reviewPath}?`)) return json(worklist)
+      if (url.startsWith(`${reviewPath}/`)) return json({ ...worklist.items[0], observations: [] })
+      if (url.includes(entry.id) && url.endsWith('/classification')) return json({
+        ...base, reimbursement_category: 'PRIVATE_REIMBURSEMENT',
+        current: { ...base.current, classification: 'PRIVATE_REIMBURSEMENT', version: 1 },
+      })
+      if (url.startsWith('/api/v1/expenses?')) return json({ items: [expense], total: 1 })
+      if (url === '/api/v1/expenses/purchase') {
+        return json(init?.method === 'PUT' ? { ...expense, ...JSON.parse(String(init.body)) } : expense)
+      }
+      if (url === '/api/v1/expenses/purchase/cost-preview') return json({})
+      if (url === '/api/v1/expense-categories') return json({ items: [{ id: 'category', name: 'Tools' }] })
+      if (url === '/api/v1/vat-treatments') return json({ items: [
+        { id: 'treatment', label: 'Domestic', active: true, side: 'PURCHASE', effect: 'APPLY_RATE' },
+      ] })
+      if (url === '/api/v1/vat-rates') return json({ items: [{ id: 'vat', percent: '21', label: 'Standard' }] })
+      return json({ items: [], total: 0 })
+    })
+    vi.stubGlobal('fetch', fetchForNavigation)
+    view = mount({
+      render: () => h(NConfigProvider, { theme: darkTheme, locale: enUS, dateLocale: dateEnUS },
+        () => h(NMessageProvider, () => h(NDialogProvider, () => h(RouterView)))),
+    }, {
+      attachTo: document.body,
+      global: { plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'en', messages: { en, zh } })],
+        stubs: { transition: false } },
+    })
+    await flushPromises()
+    expect(router.currentRoute.value.query.entry).toBeUndefined()
+    await view.get(`#bank-review-${entry.id}`).trigger('click')
+    await flushPromises()
+    const returnContext = { ...scope, entry: entry.id }
+    const expenseContext = { ...returnContext, tab: 'purchase', return: 'bank-review' }
+    const link = (label: string, area: ParentNode) => {
+      const match = [...area.querySelectorAll<HTMLAnchorElement>('a')].find(item => item.textContent?.trim() === label)
+      expect(match).toBeDefined()
+      return match!
+    }
+    async function openPurchase() {
+      link(en.bankDecision.openPurchaseExpenses, drawer()).click()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual(expenseContext)
+      await view!.get(`button[aria-label="${en.expenses.editAction}"]`).trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.name).toBe('expense-edit')
+      expect(router.currentRoute.value.query).toEqual(expenseContext)
+    }
+    async function assertReturned() {
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual(returnContext)
+      expect(drawer().textContent).toContain(entry.id)
+      expect(drawer().textContent).toContain(entry.description)
+      expect(fetchForNavigation.mock.calls.some(([url]) => url.includes('page=2') && url.includes('view=classified'))).toBe(true)
+      expect(link(en.bankReview.returnToClose, view!.element).hash).toBe('#close-notice-heading')
+    }
+
+    await openPurchase()
+    button(en.expenses.cancel, view.element).click()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('expense-list')
+    expect(router.currentRoute.value.query).toEqual(expenseContext)
+    link(en.bankDecision.returnToBankReview, view.element).click()
+    await assertReturned()
+
+    await openPurchase()
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(view.text()).toContain(en.expenses.saveSuccess)
+    expect(router.currentRoute.value.query).toEqual(expenseContext)
+    link(en.bankDecision.returnToBankReview, view.element).click()
+    await assertReturned()
+  })
+
   it('blocks payment navigation while editing or waiting, then opens the focused payment link and restores ledger scope on Back', async () => {
     const snapshot = worklistSnapshot([winter])
     const ledgerScope = { year: '2026', view: 'high_confidence', page: '2' }
@@ -1594,7 +1697,7 @@ describe('review queue inside the real Naive UI drawer', () => {
     await flushPromises()
     const select = wrapper.findAllComponents(NSelect)
       .find(node => (node.props('inputProps') as { id?: string } | undefined)?.id === 'bank-entry-classification')!
-    select.vm.$emit('update:value', 'PRIVATE_REIMBURSEMENT')
+    select.vm.$emit('update:value', 'PLATFORM_SETTLEMENT')
     const field = drawer().querySelector<HTMLTextAreaElement>('#bank-entry-reason')!
     field.value = 'Synthetic accounting decision'
     field.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1616,7 +1719,7 @@ describe('review queue inside the real Naive UI drawer', () => {
     expect(queue.textContent).not.toContain(en.bankWorklist.severity[before.close_severity!])
     expect(button(en.bankReview.action.resume, queue)).toBeUndefined()
     expect(field.value).toBe('Synthetic accounting decision')
-    expect(select.props('value')).toBe('PRIVATE_REIMBURSEMENT')
+    expect(select.props('value')).toBe('PLATFORM_SETTLEMENT')
     expect(submit.disabled).toBe(true)
     expect(wrapper.getComponent(BankEntryReview).props('entryId')).toBe(winter.id)
     button(en.bankDecision.useLatest).click()

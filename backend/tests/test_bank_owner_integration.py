@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pyotp
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_bank_import_integration import statement_storage as statement_storage
@@ -40,10 +40,13 @@ from jai.models.bank_owner import (
     BankOwnerMovement,
     BankOwnerMovementRevision,
 )
+from jai.models.book_year import BookCloseVersionRecord, BookYear
 from jai.models.company import Company
 from jai.models.expense import Expense
 from jai.models.user import User
 from jai.services import book_guard
+from jai.services.reporting import book_balance, book_close
+from jai.services.reporting.book_close_snapshot import FrozenBooks
 
 pytestmark = pytest.mark.integration
 
@@ -1147,3 +1150,156 @@ async def test_same_company_constraints_and_owner_scope(
     assert foreign_confirmation.status_code == 409
     assert foreign_confirmation.json()["detail"]["bank_candidates"] == []
     assert (await _manual(db_client))["direction"] == "CONTRIBUTION"
+
+
+async def test_excess_reimbursement_return_preserves_expense_cash_and_history(
+    db_client: AsyncClient, statement_storage, runtime_session_maker,
+) -> None:
+    company, actor = await _authenticate(db_client)
+    seeds = await _setup_company(db_client)
+    category = await _create_category(db_client)
+    expense = await _create_expense(
+        db_client,
+        category_id=category["id"],
+        vat_treatment_id=seeds["purch_treatments"]["NL_DOMESTIC_PURCH"]["id"],
+        vat_rate_id=seeds["rates"]["NL standard (21%)"]["id"],
+        net_amount="100.00", vat_amount="21.00", expense_date="2026-01-09",
+        paid_by="BUSINESS", include_in_pl=True,
+    )
+    await _source(db_client, ALPHA, 200)
+    rows = (
+        Movement("repay", "2026-01-10", "2026-01-10", "2026-01-10", -130, 200, "Reimbursement"),
+        Movement("excess", "2026-01-11", "2026-01-11", "2026-01-11", 9, 70, "Excess returned"),
+        Movement("supplier", "2026-01-12", "2026-01-12", "2026-01-12", 8, 79, "Supplier refund"),
+        Movement("more", "2026-01-13", "2026-01-13", "2026-01-13", 125, 87, "Other return"),
+        Movement("also", "2026-01-14", "2026-01-14", "2026-01-14", 124, 212, "Second return"),
+    )
+    assert (await _post_statement(
+        db_client, Statement("January Alpha", ALPHA, JAN, 200, rows),
+    ))["new_entries"] == 5
+    ledger = await _get(db_client, ENTRIES)
+    ids = {entry["description"]: entry["id"] for entry in ledger["entries"]}
+    original, returned, supplier, more, also = (ids[row.description] for row in rows)
+    profit = await _get(db_client, PROFIT_LOSS)
+    owner = await _get(db_client, YEAR_TOTALS)
+
+    async def reject(entry: str, kind: str, code: str, **kwargs: object) -> None:
+        response = await _classify(db_client, entry, kind, **kwargs)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == code
+
+    await reject(original, "REIMBURSEMENT_RETURN", "BANK_CLASSIFICATION_MISMATCH")
+    await reject(returned, "PRIVATE_REIMBURSEMENT", "BANK_CLASSIFICATION_MISMATCH")
+    assert (await _classify(db_client, supplier, "BUSINESS_PAYMENT")).status_code == 200
+    assert (await _classify(db_client, original, "PRIVATE_REIMBURSEMENT")).status_code == 200
+    assert (await _classify(
+        db_client, original, "PRIVATE_REIMBURSEMENT", expected_version=1,
+    )).status_code == 200
+    old_ref = {"entry_id": original, "version": 1}
+    reference = {"entry_id": original, "version": 2}
+    await reject(
+        returned, "REIMBURSEMENT_RETURN", "BANK_REIMBURSEMENT_VERSION_CONFLICT",
+        reimbursement=old_ref,
+    )
+    await reject(
+        returned, "REIMBURSEMENT_RETURN", "BANK_REIMBURSEMENT_MISMATCH",
+        reimbursement={"entry_id": supplier, "version": 1},
+    )
+    assert (await _classify(
+        db_client, returned, "BUSINESS_PAYMENT", reimbursement=reference,
+    )).status_code == 422
+    assert (await _classify(
+        db_client, returned, "REIMBURSEMENT_RETURN",
+        reimbursement={"entry_id": str(uuid4()), "version": 1},
+    )).status_code == 404
+    detail = await _get(db_client, _classification(returned))
+    assert [(item["entry"]["id"], item["version"]) for item in detail[
+        "reimbursement_candidates"
+    ]] == [(original, 2)]
+    response = await _classify(db_client, returned, "REIMBURSEMENT_RETURN", reimbursement=reference)
+    assert response.status_code == 200, response.text
+    assert response.json()["current"]["reimbursement"] == reference
+    detail = await _get(db_client, _classification(original))
+    assert [row["entry"]["id"] for row in detail["reimbursement_returns"]] == [returned]
+    await reject(
+        original, "BUSINESS_PAYMENT", "BANK_REIMBURSEMENT_HAS_RETURNS", expected_version=2,
+    )
+    await reject(
+        more, "REIMBURSEMENT_RETURN", "BANK_REIMBURSEMENT_RETURN_EXCESS", reimbursement=reference,
+    )
+
+    # Detach and leave a reasoned return. Two individually satisfiable claims now race.
+    detached = await _classify(db_client, returned, "REIMBURSEMENT_RETURN", expected_version=1)
+    assert detached.status_code == 200, detached.text
+    assert detached.json()["current"]["reimbursement"] is None
+    assert detached.json()["history"][0]["reimbursement"] == reference
+    async with runtime_session_maker() as holder:
+        await book_guard.begin_write(holder, company)
+        async with asyncio.TaskGroup() as tasks:
+            claims = [tasks.create_task(_classify(
+                db_client, entry, "REIMBURSEMENT_RETURN", reimbursement=reference,
+            )) for entry in (more, also)]
+            try:
+                await _wait_for_decision_writers(holder, 2)
+            finally:
+                await holder.rollback()
+    assert sorted(claim.result().status_code for claim in claims) == [200, 409]
+    loser = next(claim.result() for claim in claims if claim.result().status_code == 409)
+    assert loser.json()["detail"]["code"] == "BANK_REIMBURSEMENT_RETURN_EXCESS"
+    async with runtime_session_maker() as session:
+        await book_guard.begin_write(session, uuid4())
+        assert not list(await session.scalars(select(BankClassificationRevision)))
+    assert await _get(db_client, f"/api/v1/expenses/{expense['id']}") == expense
+    assert await _get(db_client, ENTRIES) == ledger
+    assert await _get(db_client, YEAR_TOTALS) == owner
+    assert await _get(db_client, PROFIT_LOSS) == profit
+    assert (await _get(db_client, _classification(supplier)))["current"]["classification"] == (
+        "BUSINESS_PAYMENT"
+    )
+
+    # Capture the evaluator's bank evidence and seed a close for the write guard.
+    async with runtime_session_maker() as session:
+        await book_guard.begin_write(session, company)
+        identity = book_balance.identify_book_year(company, 2026)
+        now = datetime(2027, 1, 2, tzinfo=UTC)
+        evaluation = await book_close.evaluate_book_year_on_snapshot(session, identity, now=now)
+        assert evaluation.projection is not None and evaluation.bank is not None
+        evidence = await book_close._capture_evidence(
+            session, evaluation.projection, evaluation.bank, evaluation.fixed_assets,
+        )
+        worksheet = evaluation.preview.worksheet
+        snapshot = FrozenBooks(
+            worksheet=worksheet, coverage=evaluation.bank.coverage, at_close_evidence=evidence,
+        )
+        await book_balance.ensure_book_year(session, identity, "EUR")
+        session.add(BookCloseVersionRecord(
+            company_id=company, book_year_id=identity.id, version=1, id=uuid4(),
+            actor_id=actor, closed_at=now, country_code="NL", availability=worksheet.availability,
+            availability_key=worksheet.availability_key,
+            edition_version=worksheet.edition.version if worksheet.edition else None,
+            basis_version=evaluation.preview.basis_version,
+            payload=snapshot.model_dump(mode="json"),
+        ))
+        await session.flush()
+        await session.execute(update(BookYear).where(BookYear.id == identity.id).values(
+            active_close_version=1, close_version_counter=1,
+        ))
+        await session.commit()
+    async with runtime_session_maker() as session:
+        await set_rls_company(session, company)
+        closed = await session.scalar(select(BookCloseVersionRecord))
+        assert closed is not None
+        frozen = {item["entry_id"]: item for item in closed.payload["at_close_evidence"][
+            "bank_entries"
+        ]}
+        assert frozen[returned]["classification_revision"]["reimbursement"] is None
+        winner = next(claim.result().json()["entry"]["id"] for claim in claims
+                      if claim.result().status_code == 200)
+        assert frozen[winner]["classification_revision"]["reimbursement"] == reference
+    await reject(
+        returned, "REIMBURSEMENT_RETURN", "BOOK_YEAR_CLOSED",
+        expected_version=2, reimbursement=reference,
+    )
+    await reject(winner, "BUSINESS_PAYMENT", "BOOK_YEAR_CLOSED", expected_version=1)
+    final = await _get(db_client, _classification(winner))
+    assert final["current"]["reimbursement"] == reference

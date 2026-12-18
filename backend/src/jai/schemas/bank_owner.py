@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from jai.schemas.bank import BankAmountInput, BankEntryRead, BankOpeningConfirm, NonBlankText
 from jai.schemas.bank_import import BankEvidenceLocation
@@ -19,6 +19,7 @@ type BankClassification = Literal[
     "BUSINESS_PAYMENT",
     "PLATFORM_SETTLEMENT",
     "PRIVATE_REIMBURSEMENT",
+    "REIMBURSEMENT_RETURN",
     "INTERNAL_TRANSFER",
 ]
 type BankEffect = Literal["PRE_OPENING", "BOOKED", "UNKNOWN"]
@@ -102,10 +103,28 @@ class BankOwnerMovementList(BaseModel):
     drawings: Decimal
 
 
+class BankReimbursementReference(BaseModel):
+    """Immutable version of the outgoing reimbursement under review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: UUID
+    version: int = Field(ge=1, strict=True)
+
+
 class BankEntryClassify(BankDecisionVersionRequest):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "expected_version": 0, "reason": "Owner returned the €9 excess",
+        "classification": "REIMBURSEMENT_RETURN",
+        "reimbursement": {"entry_id": "00000000-0000-4000-8000-000000000001", "version": 1},
+    }]})
+
     classification: BankClassification
     counterpart_entry_id: UUID | None = None
     expected_counterpart_version: int | None = Field(default=None, ge=0, strict=True)
+    reimbursement: BankReimbursementReference | None = Field(
+        default=None, description="Optional original reimbursement for REIMBURSEMENT_RETURN.",
+    )
     distinct_manual_versions: dict[UUID, Annotated[int, Field(ge=1, strict=True)]] = Field(
         default_factory=dict,
         description=(
@@ -113,6 +132,12 @@ class BankEntryClassify(BankDecisionVersionRequest):
             "are separate from the bank entry, keyed by movement ID with its reviewed version."
         ),
     )
+
+    @model_validator(mode="after")
+    def check_reimbursement_category(self) -> "BankEntryClassify":
+        if self.reimbursement is not None and self.classification != "REIMBURSEMENT_RETURN":
+            raise ValueError("A reimbursement reference requires REIMBURSEMENT_RETURN.")
+        return self
 
 
 class BankOwnerHistoryLink(BankDecisionVersionRequest):
@@ -135,6 +160,7 @@ class BankClassificationRevisionRead(BaseModel):
     counterpart_entry_id: UUID | None
     recognized_date: date | None
     opening_version: int | None
+    reimbursement: BankReimbursementReference | None = None
 
 
 class BankTransferCandidateRead(BaseModel):
@@ -176,6 +202,11 @@ class BankOwnerBankCandidateRead(BaseModel):
     linked_manual_movement_id: UUID | None
 
 
+class BankReimbursementCandidateRead(BaseModel):
+    entry: BankEntryRead
+    version: int
+
+
 class BankEntryClassificationRead(BaseModel):
     entry: BankEntryRead
     bank_effect: BankEffect
@@ -189,6 +220,13 @@ class BankEntryClassificationRead(BaseModel):
     transfer_candidates: list[BankTransferCandidateRead]
     linked_manual_movement: BankOwnerMovementRead | None
     transfer_counterpart: BankTransferCandidateRead | None
+    reimbursement_candidates: list[BankReimbursementCandidateRead] = Field(
+        default_factory=list, examples=[[]],
+    )
+    reimbursement_returns: list[BankReimbursementCandidateRead] = Field(
+        default_factory=list, examples=[[]],
+    )
+    reimbursement_category: Literal["PRIVATE_REIMBURSEMENT", "REIMBURSEMENT_RETURN"] | None = None
 
 
 type BankDecisionConflictCode = Literal[
@@ -204,15 +242,27 @@ type BankDecisionConflictCode = Literal[
     "BANK_TRANSFER_LINK_CONFLICT",
     "BANK_CLASSIFICATION_MISMATCH",
     "BANK_BOOKING_DATE_REQUIRED",
+    "BANK_REIMBURSEMENT_VERSION_CONFLICT",
+    "BANK_REIMBURSEMENT_MISMATCH",
+    "BANK_REIMBURSEMENT_RETURN_EXCESS",
+    "BANK_REIMBURSEMENT_HAS_RETURNS",
 ]
 
 
 class BankDecisionConflictDetail(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "code": "BANK_REIMBURSEMENT_VERSION_CONFLICT", "current_version": 0,
+        "reimbursement_entry_id": "00000000-0000-4000-8000-000000000001",
+        "reimbursement_version": 2,
+    }]})
+
     code: BankDecisionConflictCode
     current_version: int
     current_movement_version: int | None = None
     current_counterpart_version: int | None = None
     current_movement_id: UUID | None = None
+    reimbursement_version: int | None = None
+    reimbursement_entry_id: UUID | None = None
     bank_candidates: list[BankOwnerBankCandidateRead] | None = Field(
         default=None,
         description="Current bank candidates for BANK_OWNER_BANK_CANDIDATES_CONFLICT.",

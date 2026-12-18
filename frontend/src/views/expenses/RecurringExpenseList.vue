@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExpenseFinalPayerField from '../../components/expenses/ExpenseFinalPayerField.vue'
 import { onMounted, computed, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
@@ -7,7 +8,7 @@ import {
   NButton, NSpace, NDataTable, NAlert, NSpin,
   NPagination, NSelect, NTag, NPopconfirm, NModal, NForm,
   NFormItem, NInput, NInputNumber, NCheckbox, NSwitch, NDatePicker,
-  NRadioGroup, NRadioButton, NText,
+  NText,
 } from 'naive-ui'
 import { AddOutline, PlayOutline } from '@vicons/ionicons5'
 import { NIcon } from 'naive-ui'
@@ -512,16 +513,7 @@ const columns = computed(() => [
           </n-checkbox>
         </n-form-item>
 
-        <!-- Paid By (M8.5) -->
-        <n-form-item :label="t('expenses.paidBy')">
-          <n-radio-group
-            :value="formPaidBy"
-            @update:value="(v: PaidBy) => { formPaidBy = v }"
-          >
-            <n-radio-button value="BUSINESS">{{ t('expenses.paidByBusiness') }}</n-radio-button>
-            <n-radio-button value="PRIVATE">{{ t('expenses.paidByPrivate') }}</n-radio-button>
-          </n-radio-group>
-        </n-form-item>
+        <ExpenseFinalPayerField v-model:value="formPaidBy" />
 
         <!-- Business % (M8.5) -->
         <n-form-item :label="t('expenses.businessPercentage')">

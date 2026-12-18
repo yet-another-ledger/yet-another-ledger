@@ -204,7 +204,7 @@ describe('closed book-year expense and asset writes', () => {
       .toHaveLength(2)
   })
 
-  it('keeps the reviewed receipt group and user inputs on rejection, then retries confirmation with the same file revision', async () => {
+  it.each(['2027-01-03', '2027-07-03'])('keeps the reviewed receipt group on rejection and retries with local date %s', async dateAfterClose => {
     const path = '/api/v1/receipt-inbox/receipt'
     const confirmationPath = `${path}/confirm?expected_file_revision=4`
     const pending = {
@@ -229,7 +229,7 @@ describe('closed book-year expense and asset writes', () => {
       throw new Error(`Unexpected request ${String(url)}`)
     })
     const { view, router } = await render(ReceiptInbox, '/receipt-inbox/receipt')
-    const date = view.get<HTMLInputElement>('input[type="date"]')
+    const date = view.get<HTMLInputElement>('[aria-labelledby="receipt-expense-date-label"] input')
     const note = view.get<HTMLTextAreaElement>('textarea')
     await note.setValue('Reviewed purchase')
     await view.get('form').trigger('submit')
@@ -241,14 +241,21 @@ describe('closed book-year expense and asset writes', () => {
     expect(note.element.value).toBe('Reviewed purchase')
     expect(fetchMock.mock.calls.filter(([url]) => url === path)).toHaveLength(1)
 
-    await date.setValue('2027-01-03')
+    date.element.focus()
+    expect(document.activeElement).toBe(date.element)
+    await date.setValue(dateAfterClose)
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    date.element.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(true)
+    expect(writes(confirmationPath, 'POST')).toHaveLength(1)
+    await date.trigger('blur')
     await view.get('form').trigger('submit')
     await flushPromises()
     expect(view.find(conflictSelector).exists()).toBe(false)
     expect(router.currentRoute.value.fullPath).toBe('/expenses/purchase/edit?tab=purchase')
     expect(writes(confirmationPath, 'POST')).toMatchObject([
       { expense_date: '2026-12-30', note: 'Reviewed purchase' },
-      { expense_date: '2027-01-03', note: 'Reviewed purchase' },
+      { expense_date: dateAfterClose, note: 'Reviewed purchase' },
     ])
   })
 

@@ -32,6 +32,7 @@ from jai.schemas.bank_owner import (
     BankOwnerMovementInput,
     BankOwnerMovementList,
     BankOwnerMovementRevise,
+    BankReimbursementReference,
 )
 from jai.services import book_guard
 from jai.services.bank_owner_history import BankDecisionNotFound as BankDecisionNotFound
@@ -39,6 +40,7 @@ from jai.services.bank_owner_history import (
     ClassificationAction,
     EntryFacts,
     MovementAction,
+    active_reimbursement_returns,
     bank_effect,
     classification_detail,
     classification_history,
@@ -136,7 +138,13 @@ class _DecisionWrite:
         action: ClassificationAction = "CLASSIFY",
         manual_id: UUID | None = None,
         counterpart_id: UUID | None = None,
+        reimbursement: BankReimbursementReference | None = None,
     ) -> None:
+        # All classification paths share the company write lock. Detach or correct
+        # the active returns before changing the classification of their source.
+        if classification != "PRIVATE_REIMBURSEMENT" and facts.entry.amount < 0 and version:
+            if await active_reimbursement_returns(self.session, facts.entry.id):
+                raise _conflict("BANK_REIMBURSEMENT_HAS_RETURNS", version)
         self.session.add(BankClassificationRevision(
             company_id=self.company_id,
             entry_id=facts.entry.id,
@@ -145,6 +153,8 @@ class _DecisionWrite:
             classification=classification,
             manual_movement_id=manual_id,
             counterpart_entry_id=counterpart_id,
+            reimbursement_entry_id=reimbursement.entry_id if reimbursement else None,
+            reimbursement_version=reimbursement.version if reimbursement else None,
             recognized_date=(
                 facts.entry.booking_date if classification in _OWNER_CLASSIFICATIONS else None
             ),
@@ -165,18 +175,24 @@ class _DecisionWrite:
         facts: EntryFacts,
         current: BankClassificationRevisionRead,
         classification: BankClassification,
+        reimbursement: BankReimbursementReference | None = None,
     ) -> None:
         if current.manual_movement_id is not None:
             raise _conflict("BANK_MANUAL_HISTORY_LINK_CONFLICT", current.version)
         if classification == "INTERNAL_TRANSFER" or current.counterpart_entry_id is not None:
             raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
         recognized = facts.entry.booking_date if classification in _OWNER_CLASSIFICATIONS else None
-        if classification != current.classification or recognized != current.recognized_date:
+        if (
+            classification != current.classification or recognized != current.recognized_date
+            or reimbursement != current.reimbursement
+        ):
             years = facts.effective_years()
             if current.recognized_date is not None:
                 years.add(current.recognized_date.year)
             await book_guard.guard_years(self.session, *years)
         if classification == "PRIVATE_REIMBURSEMENT" and facts.entry.amount >= 0:
+            raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
+        if classification == "REIMBURSEMENT_RETURN" and facts.entry.amount <= 0:
             raise _conflict("BANK_CLASSIFICATION_MISMATCH", current.version)
 
     async def finish_classification(self, entry_id: UUID) -> BankEntryClassificationRead:
@@ -441,6 +457,32 @@ def _check_booking_date(facts: EntryFacts, version: int) -> None:
         raise _conflict("BANK_BOOKING_DATE_REQUIRED", version)
 
 
+async def _check_reimbursement(
+    session: AsyncSession, original: EntryFacts, returned: EntryFacts,
+    reference: BankReimbursementReference, version: int,
+) -> None:
+    current = current_decision(await classification_history(session, reference.entry_id))
+
+    def conflict(code: BankDecisionConflictCode) -> BankDecisionConflict:
+        return BankDecisionConflict(BankDecisionConflictDetail(
+            code=code, current_version=version, reimbursement_version=current.version,
+            reimbursement_entry_id=reference.entry_id,
+        ))
+
+    if current.version != reference.version:
+        raise conflict("BANK_REIMBURSEMENT_VERSION_CONFLICT")
+    booked, returned_on = original.entry.booking_date, returned.entry.booking_date
+    if (
+        current.classification != "PRIVATE_REIMBURSEMENT" or original.entry.amount >= 0
+        or booked is None or returned_on is None or booked > returned_on
+    ):
+        raise conflict("BANK_REIMBURSEMENT_MISMATCH")
+    existing = await active_reimbursement_returns(session, reference.entry_id)
+    other_amounts = [entry.amount for entry, _ in existing if entry.id != returned.entry.id]
+    if sum(other_amounts, returned.entry.amount) > abs(original.entry.amount):
+        raise conflict("BANK_REIMBURSEMENT_RETURN_EXCESS")
+
+
 async def classify(
     session: AsyncSession, company_id: UUID, actor_id: UUID, entry_id: UUID,
     body: BankEntryClassify,
@@ -454,9 +496,19 @@ async def classify(
     else:
         if body.counterpart_entry_id is not None or body.expected_counterpart_version is not None:
             raise _conflict("BANK_TRANSFER_MISMATCH", current.version)
-        await lock_sources(session, row)
-        facts = (await entry_facts(session, [row]))[entry_id]
-        await write.validate_unpaired_classification(facts, current, body.classification)
+        reference = body.reimbursement
+        original = await posted_entry(session, reference.entry_id) if reference else None
+        rows = [row] if original is None or original.id == row.id else [row, original]
+        await lock_sources(session, *rows)
+        all_facts = await entry_facts(session, rows)
+        facts = all_facts[entry_id]
+        await write.validate_unpaired_classification(
+            facts, current, body.classification, reference,
+        )
+        if reference is not None:
+            await _check_reimbursement(
+                session, all_facts[reference.entry_id], facts, reference, current.version,
+            )
         if body.classification in _OWNER_CLASSIFICATIONS:
             _check_booking_date(facts, current.version)
             direction = owner_direction(row.amount)
@@ -467,7 +519,9 @@ async def classify(
             candidates = await manual_candidates(session, facts.entry, manual_link_dates(facts))
             if body.distinct_manual_versions != {item.id: item.version for item in candidates}:
                 raise _conflict("BANK_MANUAL_CANDIDATES_CONFLICT", current.version)
-        await write.record_classification(facts, current.version, body.classification, body.reason)
+        await write.record_classification(
+            facts, current.version, body.classification, body.reason, reimbursement=reference,
+        )
     return await write.finish_classification(entry_id)
 
 

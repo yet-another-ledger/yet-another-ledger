@@ -1,16 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import type { BankReviewView } from '../api/bank'
 import { useAuthStore } from '../stores/auth'
-
-const bankReviewViews: readonly BankReviewView[] = [
-  'all', 'unclassified', 'high_confidence', 'no_match', 'needs_review', 'deferred', 'classified',
-]
-
-function wholeNumber(value: unknown, min: number, max: number): number | undefined {
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) return
-  const parsed = Number(value)
-  if (parsed >= min && parsed <= max) return parsed
-}
+import { bankReviewScope } from './bankReviewNavigation'
 
 const routes: RouteRecordRaw[] = [
   // ── Public routes (no layout) ──────────────────────────────────────────────
@@ -185,9 +175,7 @@ const routes: RouteRecordRaw[] = [
           linkedAccountId: typeof query.account === 'string' ? query.account : undefined,
           linkedEntryId: typeof query.entry === 'string' ? query.entry : undefined,
           linkedMovementId: typeof query.movement === 'string' ? query.movement : undefined,
-          year: wholeNumber(query.year, 2000, 2100),
-          view: bankReviewViews.find(view => view === query.view),
-          page: wholeNumber(query.page, 1, Number.MAX_SAFE_INTEGER),
+          ...bankReviewScope(query),
         }),
         meta: { requiresAuth: true },
       },

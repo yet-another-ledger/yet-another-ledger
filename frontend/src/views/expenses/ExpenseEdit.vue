@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExpenseFinalPayerField from '../../components/expenses/ExpenseFinalPayerField.vue'
 /**
  * Expense Editor — create or edit a single expense.
  *
@@ -16,6 +17,8 @@
  */
 import { ref, onBeforeUnmount, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import RouteButton from '../../components/RouteButton.vue'
+import { expenseBankReturn, purchaseTabQuery } from '../../router/bankReviewNavigation'
 import { useI18n } from 'vue-i18n'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
@@ -26,7 +29,7 @@ import { resolvePurchaseTreatmentSuggestion, toExpenseInput, usePurchaseExpenseD
 import {
   NForm, NFormItem, NInput, NInputNumber, NSelect, NCheckbox,
   NButton, NSpace, NAlert, NSpin, NText, NTag,
-  NUpload, NIcon, NCard, NPopconfirm, NRadioGroup, NRadioButton,
+  NUpload, NIcon, NCard, NPopconfirm,
 } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import {
@@ -47,6 +50,8 @@ type ExpenseCostPreviewResult = components['schemas']['ExpenseCostPreviewResult'
 
 const route = useRoute()
 const router = useRouter()
+const bankReturn = computed(() => expenseBankReturn(route.query))
+const purchaseList = computed(() => ({ path: '/expenses', query: purchaseTabQuery(route.query) }))
 const { t, locale } = useI18n()
 const store = useExpensesStore()
 
@@ -577,7 +582,7 @@ async function handleSave() {
     clientSubmissionId.value = null
     if (!isEdit.value) {
       // Navigate to edit mode after create
-      void router.replace({ path: `/expenses/${result.id}/edit`, query: { tab: 'purchase' } })
+      void router.replace({ path: `/expenses/${result.id}/edit`, query: purchaseTabQuery(route.query) })
     }
   } catch (e: unknown) {
     if (version === pageVersion) {
@@ -964,10 +969,13 @@ async function handleAiExtract(attachmentId: string) {
     <div class="expense-edit-container">
           <!-- Header -->
           <div class="page-header">
-            <n-button text @click="router.push({ path: '/expenses', query: { tab: 'purchase' } })">
+            <n-button text @click="router.push(purchaseList)">
               <template #icon><n-icon><ArrowBackOutline /></n-icon></template>
               {{ t('expenses.backToList') }}
             </n-button>
+            <RouteButton v-if="bankReturn" :to="bankReturn" :disabled="saving" wrap>
+              {{ t('bankDecision.returnToBankReview') }}
+            </RouteButton>
             <h2>{{ isEdit ? t('expenses.edit') : t('expenses.new') }}</h2>
             <div class="header-badges">
               <n-button v-if="isEdit && expenseId" size="small" @click="router.push(`/battery-assets/new?expense_id=${expenseId}`)">{{ t('battery.registerFromExpense') }}</n-button>
@@ -1093,16 +1101,7 @@ async function handleAiExtract(attachmentId: string) {
                     </n-checkbox>
                   </n-form-item>
 
-                  <!-- Paid By (M8.5) -->
-                  <n-form-item :label="t('expenses.paidBy')">
-                    <n-radio-group
-                      :value="paidBy"
-                      @update:value="(v: PaidBy) => { paidBy = v }"
-                    >
-                      <n-radio-button value="BUSINESS">{{ t('expenses.paidByBusiness') }}</n-radio-button>
-                      <n-radio-button value="PRIVATE">{{ t('expenses.paidByPrivate') }}</n-radio-button>
-                    </n-radio-group>
-                  </n-form-item>
+                  <ExpenseFinalPayerField v-model:value="paidBy" />
 
                   <!-- Business % (M8.5) -->
                   <n-form-item :label="t('expenses.businessPercentage')">
@@ -1203,7 +1202,7 @@ async function handleAiExtract(attachmentId: string) {
                     <!-- Save button: prod-build safe using v-if/v-else -->
                     <n-button v-if="saving" type="primary" loading>{{ t('expenses.save') }}</n-button>
                     <n-button v-else type="primary" attr-type="submit" :disabled="deletingAttachmentHasAiValues">{{ t('expenses.save') }}</n-button>
-                    <n-button @click="router.push({ path: '/expenses', query: { tab: 'purchase' } })">{{ t('expenses.cancel') }}</n-button>
+                    <n-button @click="router.push(purchaseList)">{{ t('expenses.cancel') }}</n-button>
                   </n-space>
                 </n-form>
                 <n-alert v-if="linkedSourceCost?.linked_fixed_asset_id" type="info" :show-icon="false">
@@ -1490,6 +1489,28 @@ async function handleAiExtract(attachmentId: string) {
 .attach-col-hint {
   width: 340px;
   flex-shrink: 0;
+}
+
+@media (max-width: 860px) {
+  .edit-layout {
+    flex-direction: column;
+  }
+
+  .form-col, .attach-col, .attach-col-hint {
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .form-col :deep(.n-form-item--left-labelled) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .form-col :deep(.n-form-item-label) {
+    align-self: flex-start;
+    width: auto !important;
+  }
 }
 
 .attach-item {

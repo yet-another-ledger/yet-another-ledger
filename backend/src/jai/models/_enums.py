@@ -224,11 +224,10 @@ class RecurringFrequency(enum.StrEnum):
 
 
 class PaidBy(enum.StrEnum):
-    """Payment source indicator for an expense (D2 / M8.5).
+    """Final payer of a purchase, independent of business use and tax eligibility.
 
-    Indicates whether the expense was paid from the private account or the
-    business account.  **Pure bookkeeping – does not affect any calculation.**
-    Default: ``BUSINESS``.
+    Company payments and fully reimbursed advances are BUSINESS. An expense
+    borne by the owner is PRIVATE. The default is BUSINESS.
     """
 
     PRIVATE = "PRIVATE"

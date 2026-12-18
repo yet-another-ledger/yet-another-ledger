@@ -1172,7 +1172,7 @@ describe('bank ledger owner decisions', () => {
     initialLedger([entryWithoutBooking])
     const view = await setup()
     await flushPromises()
-    await openBankReview(view, review({ entry: entryWithoutBooking, bank_effect: 'UNKNOWN', manual_link_dates: [] }))
+    await openBankReview(view, review({ entry: entryWithoutBooking, reimbursement_category: 'PRIVATE_REIMBURSEMENT', bank_effect: 'UNKNOWN', manual_link_dates: [] }))
     expect(bankPanel(view).findAll('button').map(item => item.text())).not.toContain('Link manual evidence')
     await button(view, 'Classify entry').trigger('click')
     const select = bankSelect(view, 'bank-entry-classification')
@@ -1202,7 +1202,7 @@ describe('bank ledger owner decisions', () => {
       reason: 'Imported as platform movement', actor_id: actor, changed_at: '2026-02-04T11:20:00Z',
     }
     respond(classificationPath, 'GET', review({
-      entry: entryWithoutBooking, bank_effect: 'UNKNOWN', manual_link_dates: [], current, history: [current],
+      entry: entryWithoutBooking, reimbursement_category: 'PRIVATE_REIMBURSEMENT', bank_effect: 'UNKNOWN', manual_link_dates: [], current, history: [current],
     }))
     respond(ownerPath, 'GET', ownerList())
     await button(view, 'Retry').trigger('click')
@@ -1216,7 +1216,7 @@ describe('bank ledger owner decisions', () => {
       reason: 'Settles the amount advanced from a private card',
     }
     respond(classificationPath, 'PUT', review({
-      entry: entryWithoutBooking, bank_effect: 'UNKNOWN', manual_link_dates: [], current: accepted, history: [current, accepted],
+      entry: entryWithoutBooking, reimbursement_category: 'PRIVATE_REIMBURSEMENT', bank_effect: 'UNKNOWN', manual_link_dates: [], current: accepted, history: [current, accepted],
     }))
     respond(ownerPath, 'GET', ownerList())
     await submit(view, 'Save classification')
@@ -1224,7 +1224,7 @@ describe('bank ledger owner decisions', () => {
       { expected_version: 0, classification: 'PRIVATE_REIMBURSEMENT', reason: accepted.reason },
       { expected_version: 1, classification: 'PRIVATE_REIMBURSEMENT', reason: accepted.reason },
     ])
-    expect(bankPanel(view).text()).toContain('Current classificationPrivate reimbursement')
+    expect(bankPanel(view).text()).toContain('Current classificationPrivate advance reimbursement')
     expect(ownerPanel(view).text()).toContain('No owner movements for this period.')
   })
 
@@ -1414,4 +1414,101 @@ describe('bank ledger owner decisions', () => {
     expect(voidRevision.get('time').attributes('datetime')).toBe(voided.changed_at)
     expect(ownerPanel(reloaded).findAll('button').map(item => item.text())).not.toContain('Revise owner movement')
   })
+})
+
+it('retains the return draft after an original revision conflict and sends the explicitly reselected version', async () => {
+  const returned = { ...bankEntry, amount: '9.00', description: 'Excess returned' }
+  const original = {
+    ...transferDebit, id: transferCredit.id, amount: '-130.00', booking_date: '2026-01-02',
+    description: 'Synthetic reimbursement ' + 'R'.repeat(260),
+  }
+  const duplicate = { ...original, id: actor }
+  const snapshot = (version: number) => review({
+    entry: returned, reimbursement_category: 'REIMBURSEMENT_RETURN',
+    reimbursement_candidates: [{ entry: duplicate, version }, { entry: original, version }],
+  })
+  initialLedger([returned])
+  const view = await setup()
+  await openBankReview(view, snapshot(1))
+  await button(view, 'Classify entry').trigger('click')
+  const select = bankSelect(view, 'bank-entry-classification')
+  expect(select.props('options').find(option => option.value === 'PRIVATE_REIMBURSEMENT')?.disabled).toBe(true)
+  await chooseBankOption(view, 'bank-entry-classification', 'REIMBURSEMENT_RETURN')
+  expect(bankPanel(view).text()).toContain('For a supplier refund')
+  const input = view.get<HTMLInputElement>('#bank-reimbursement-reference')
+  input.element.focus()
+  await input.trigger('keydown', { key: 'ArrowDown', code: 'ArrowDown' })
+  await flushPromises()
+  const options = [...document.body.querySelectorAll<HTMLElement>('.n-base-select-option')]
+    .filter(item => item.textContent?.includes(original.description))
+  expect(options).toHaveLength(2)
+  expect(options.map(item => item.textContent)).toEqual([
+    expect.stringContaining(duplicate.id), expect.stringContaining(original.id),
+  ])
+  expect(options[1]!.classList.contains('bank-reimbursement-option')).toBe(true)
+  options[1]!.click()
+  await flushPromises()
+  expect(bankPanel(view).text()).toContain(`Bank entry ID: ${original.id}`)
+  expect(bankPanel(view).text()).not.toContain(duplicate.id)
+  await view.get('#bank-entry-reason').setValue('Company was over-reimbursed by nine euros')
+  stale(classificationPath, 'PUT', 'BANK_REIMBURSEMENT_VERSION_CONFLICT', 0)
+  respond(classificationPath, 'GET', snapshot(2))
+  respond(ownerPath, 'GET', ownerList())
+  await submit(view, 'Save classification')
+  expect(bankPanel(view).text()).toContain('The original reimbursement changed')
+  await button(view, 'Use latest versions').trigger('click')
+  expect(button(view, 'Save classification').element.disabled).toBe(true)
+  expect(view.get<HTMLInputElement>('#bank-entry-reason').element.value)
+    .toBe('Company was over-reimbursed by nine euros')
+  await chooseBankOption(view, 'bank-reimbursement-reference', `${original.id}:2`)
+  const saved = {
+    ...unclassified, version: 1, classification: 'REIMBURSEMENT_RETURN',
+    reimbursement: { entry_id: original.id, version: 2 },
+  } satisfies Decision
+  respond(classificationPath, 'PUT', { ...snapshot(2), current: saved, history: [saved] })
+  respond(ownerPath, 'GET', ownerList())
+  await submit(view, 'Save classification')
+  expect(requests(classificationPath, 'PUT').map(request => request.reimbursement)).toEqual([
+    { entry_id: original.id, version: 1 }, { entry_id: original.id, version: 2 },
+  ])
+  expect(bankPanel(view).text()).toContain(`Original reimbursement ${original.id}, version 2`)
+})
+
+
+it.each([true, false])('clears a saved reimbursement reference with Enter (candidate present: %s)', async candidatePresent => {
+  const returned = { ...bankEntry, amount: '9.00' }
+  const original = { ...transferDebit, id: transferCredit.id, amount: '-130.00' }
+  const current = {
+    ...unclassified, version: 1, classification: 'REIMBURSEMENT_RETURN',
+    reimbursement: { entry_id: original.id, version: 2 },
+  } satisfies Decision
+  const snapshot = review({
+    entry: returned, reimbursement_category: 'REIMBURSEMENT_RETURN', current,
+    reimbursement_candidates: candidatePresent ? [{ entry: original, version: 2 }] : [],
+  })
+  initialLedger([returned])
+  const view = await setup('zh')
+  respond(classificationPath, 'GET', snapshot)
+  await button(view, zh.bankDecision.reviewEntry).trigger('click')
+  await flushPromises()
+  await button(view, zh.bankDecision.classifyEntry).trigger('click')
+  await chooseBankOption(view, 'bank-entry-classification', 'REIMBURSEMENT_RETURN')
+  const reason = '保留这笔多报销退回的说明'
+  await view.get('#bank-entry-reason').setValue(reason)
+  const clear = button(view, zh.bankDecision.clearReimbursement)
+  clear.element.focus()
+  expect(document.activeElement).toBe(clear.element)
+  await clear.trigger('keydown', { key: 'Enter', code: 'Enter' })
+  await flushPromises()
+  expect(document.activeElement).toBe(view.get('#bank-reimbursement-reference').element)
+  expect(view.get<HTMLInputElement>('#bank-entry-reason').element.value).toBe(reason)
+  expect(requests(classificationPath, 'PUT')).toHaveLength(0)
+  respond(classificationPath, 'PUT', {
+    ...snapshot, current: { ...current, version: 2, reimbursement: null, reason },
+  })
+  respond(ownerPath, 'GET', ownerList())
+  await submit(view, zh.bankDecision.saveClassification)
+  expect(requests(classificationPath, 'PUT')).toEqual([
+    { expected_version: 1, classification: 'REIMBURSEMENT_RETURN', reason },
+  ])
 })

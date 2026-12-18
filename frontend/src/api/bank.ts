@@ -212,6 +212,10 @@ export function readBankDecisionConflict(error: unknown): BankSchemas['BankDecis
     case 'BANK_TRANSFER_LINK_CONFLICT':
     case 'BANK_CLASSIFICATION_MISMATCH':
     case 'BANK_BOOKING_DATE_REQUIRED':
+    case 'BANK_REIMBURSEMENT_VERSION_CONFLICT':
+    case 'BANK_REIMBURSEMENT_MISMATCH':
+    case 'BANK_REIMBURSEMENT_RETURN_EXCESS':
+    case 'BANK_REIMBURSEMENT_HAS_RETURNS':
       return { ...detail, code: detail.code, current_version: detail.current_version }
     default:
       return null

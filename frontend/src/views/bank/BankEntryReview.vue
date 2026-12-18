@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { routeLocationKey } from 'vue-router'
 import { NAlert, NButton, NCard, NCheckbox, NForm, NFormItem, NInput, NSelect, NSpin, NTag } from 'naive-ui'
 import {
   classifyBankEntry,
@@ -16,6 +17,8 @@ import {
   type BankReviewEvidenceMatch,
   type BankReviewHistory,
 } from '../../api/bank'
+import RouteButton from '../../components/RouteButton.vue'
+import { bankReviewQuery } from '../../router/bankReviewNavigation'
 import BankBusinessLinks from './BankBusinessLinks.vue'
 import BankDecisionFeedback from './BankDecisionFeedback.vue'
 import BankOwnerMovementFacts from './BankOwnerMovementFacts.vue'
@@ -31,6 +34,7 @@ type Draft =
     reason: string
     classification: BankClassification | ''
     counterpartId: string
+    reimbursementKey: string
     distinctManualVersions: Record<string, number> | null
   }
   | { kind: 'link'; reason: string; movementId: string }
@@ -49,6 +53,11 @@ const emit = defineEmits<{
   next: [bookingDate: BankEntryClassification['entry']['booking_date']]; related: [id: string]
 }>()
 const { t } = useI18n()
+const route = inject(routeLocationKey, undefined)
+const purchaseExpenses = computed(() => ({
+  name: 'expense-list',
+  query: { tab: 'purchase', return: 'bank-review', ...bankReviewQuery(props.entryId, route?.query ?? {}) },
+}))
 const { evidenceLocation, showValue } = useBankObservationPresentation()
 const draft = ref<Draft | null>(null)
 const notice = ref(false)
@@ -61,7 +70,7 @@ let advanceAfterSave = false
 const dates = ['booking_date', 'value_date', 'transaction_date'] as const
 const manualLinkDateFields = { BOOKING: 'booking_date', VALUE: 'value_date', TRANSACTION: 'transaction_date' } as const
 const classifications = [
-  'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'OWNER_CONTRIBUTION',
+  'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT', 'REIMBURSEMENT_RETURN', 'OWNER_CONTRIBUTION',
   'OWNER_DRAWING', 'INTERNAL_TRANSFER', 'UNCLASSIFIED',
 ] as const satisfies readonly BankClassification[]
 const submitLabels = {
@@ -213,6 +222,31 @@ const transferCandidate = computed(() => {
     ? detail.value?.transfer_candidates.find(candidate => candidate.entry.id === input.counterpartId)
     : undefined
 })
+function reimbursementKey(entryId: string, version: number) {
+  return `${entryId}:${version}`
+}
+
+const reimbursementOptions = computed(() => (detail.value?.reimbursement_candidates ?? []).map(
+  candidate => ({
+    candidate,
+    value: reimbursementKey(candidate.entry.id, candidate.version),
+    label: reimbursementLabel(candidate.entry),
+  }),
+))
+const reimbursementCandidate = computed(() => {
+  const input = draft.value
+  return input?.kind === 'classify'
+    ? reimbursementOptions.value.find(option => option.value === input.reimbursementKey)?.candidate
+    : undefined
+})
+const currentReimbursementKey = computed(() => {
+  const original = detail.value?.current.reimbursement
+  return original ? reimbursementKey(original.entry_id, original.version) : ''
+})
+const reviewedReimbursement = computed(() => detail.value?.reimbursement_candidates?.find(
+  candidate => candidate.entry.id === detail.value?.current.reimbursement?.entry_id,
+))
+
 const draftTargetChanged = computed(() => {
   const input = draft.value
   const current = detail.value
@@ -223,7 +257,8 @@ const draftTargetChanged = computed(() => {
     case 'link': return !!input.movementId && !manualCandidate.value
     case 'classify':
       return !!current.linked_manual_movement || !!current.transfer_counterpart ||
-        (input.classification === 'INTERNAL_TRANSFER' && !!input.counterpartId && !transferCandidate.value)
+        (input.classification === 'INTERNAL_TRANSFER' && !!input.counterpartId && !transferCandidate.value) ||
+        (input.classification === 'REIMBURSEMENT_RETURN' && !!input.reimbursementKey && !reimbursementCandidate.value)
   }
 })
 const canSave = computed(() => {
@@ -235,7 +270,10 @@ const canSave = computed(() => {
     case 'unpair': return true
     case 'link': return !!manualCandidate.value
     case 'classify':
-      return !!input.classification && input.classification !== current.current.classification &&
+      return !!input.classification && (
+        input.classification !== current.current.classification ||
+        (input.classification === 'REIMBURSEMENT_RETURN' && input.reimbursementKey !== currentReimbursementKey.value)
+      ) &&
         (!hasPossibleDuplicate.value || confirmedDistinct.value) &&
         !classificationUnavailable(input.classification) &&
         (input.classification !== 'INTERNAL_TRANSFER' || !!transferCandidate.value)
@@ -245,6 +283,10 @@ const canSave = computed(() => {
 function draftTargetVersion(input: Draft, snapshot: BankEntryClassification) {
   switch (input.kind) {
     case 'classify':
+      if (input.classification === 'REIMBURSEMENT_RETURN') {
+        return snapshot.reimbursement_candidates?.find(candidate =>
+          reimbursementKey(candidate.entry.id, candidate.version) === input.reimbursementKey)?.version
+      }
       return snapshot.transfer_candidates.find(candidate => candidate.entry.id === input.counterpartId)?.version
     case 'link':
       return snapshot.manual_candidates.find(candidate => candidate.id === input.movementId)?.version
@@ -260,6 +302,9 @@ function isOwnerClassification(classification: BankClassification) {
 }
 
 function classificationUnavailable(classification: BankClassification) {
+  if (classification === 'PRIVATE_REIMBURSEMENT' || classification === 'REIMBURSEMENT_RETURN') {
+    return detail.value?.reimbursement_category !== classification
+  }
   if (isOwnerClassification(classification)) return !detail.value?.entry.booking_date
   return classification === 'INTERNAL_TRANSFER' && !detail.value?.transfer_candidates.length
 }
@@ -267,6 +312,20 @@ function classificationUnavailable(classification: BankClassification) {
 function entryLabel(entry: BankEntry) {
   return [props.sourceName(entry.source_id), showValue(entry.booking_date), `${entry.amount} EUR`, entry.description]
     .filter(Boolean).join(' · ')
+}
+
+function reimbursementLabel(entry: BankEntry) {
+  return `${t('bankReview.entryId', { id: entry.id })} · ${entryLabel(entry)}`
+}
+
+function reimbursementOptionProps() {
+  return { class: 'bank-reimbursement-option' }
+}
+
+function clearReimbursement() {
+  if (saving.value || draft.value?.kind !== 'classify') return
+  draft.value.reimbursementKey = ''
+  focusField('bank-reimbursement-reference')
 }
 
 function movementLabel(movement: BankOwnerMovement) {
@@ -285,7 +344,10 @@ function start(kind: Draft['kind'], reason = '') {
   notice.value = false
   switch (kind) {
     case 'classify':
-      draft.value = { kind, classification: '', counterpartId: '', reason: '', distinctManualVersions: null }
+      draft.value = {
+        kind, classification: '', counterpartId: '', reimbursementKey: currentReimbursementKey.value,
+        reason: '', distinctManualVersions: null,
+      }
       focusField('bank-entry-classification')
       break
     case 'link':
@@ -328,12 +390,16 @@ async function save(advance = false) {
     switch (input.kind) {
       case 'classify': {
         const counterpart = transferCandidate.value
+        const reimbursement = reimbursementCandidate.value
         const classification = input.classification as BankClassification
         return classifyBankEntry(props.entryId, {
           ...expected,
           classification,
           ...(hasPossibleDuplicate.value && input.distinctManualVersions
             ? { distinct_manual_versions: input.distinctManualVersions }
+            : {}),
+          ...(classification === 'REIMBURSEMENT_RETURN' && reimbursement
+            ? { reimbursement: { entry_id: reimbursement.entry.id, version: reimbursement.version } }
             : {}),
           ...(classification === 'INTERNAL_TRANSFER' && counterpart
             ? { counterpart_entry_id: counterpart.entry.id, expected_counterpart_version: counterpart.version }
@@ -464,6 +530,35 @@ onMounted(() => {
           <p>{{ t('bankDecision.transferEffect') }}</p>
         </section>
 
+        <section v-if="detail.current.classification === 'PRIVATE_REIMBURSEMENT' ||
+          detail.current.classification === 'REIMBURSEMENT_RETURN'" class="bank-decision-stack">
+          <p v-if="reviewedReimbursement">
+            <strong>{{ t('bankDecision.classification.PRIVATE_REIMBURSEMENT') }}</strong>
+            · {{ reimbursementLabel(reviewedReimbursement.entry) }}
+          </p>
+          <p>{{ t('bankDecision.reimbursementPayerHint') }}</p>
+          <div class="bank-decision-actions">
+            <RouteButton v-if="!closeBlocked" :to="purchaseExpenses" wrap>
+              {{ t('bankDecision.openPurchaseExpenses') }}
+            </RouteButton>
+            <n-button v-if="detail.current.reimbursement" :disabled="closeBlocked"
+              @click="$emit('related', detail.current.reimbursement.entry_id)">
+              {{ t('bankDecision.openOriginalReimbursement') }}
+            </n-button>
+          </div>
+          <template v-if="detail.reimbursement_returns?.length">
+            <h4>{{ t('bankDecision.recordedReturns') }}</h4>
+            <ul class="bank-decision-history">
+              <li v-for="returned in detail.reimbursement_returns" :key="returned.entry.id">
+                <p>{{ entryLabel(returned.entry) }}</p>
+                <n-button text :disabled="closeBlocked" @click="$emit('related', returned.entry.id)">
+                  {{ t('bankDecision.openReimbursementReturn') }}
+                </n-button>
+              </li>
+            </ul>
+          </template>
+        </section>
+
         <div v-if="!draft" class="bank-decision-actions">
           <n-button v-if="detail.linked_manual_movement" :disabled="!canStart" @click="start('unlink')">
             {{ t('bankDecision.unlinkEvidence') }}
@@ -487,7 +582,7 @@ onMounted(() => {
                 :value="draft.classification || null" :input-props="{ id: 'bank-entry-classification' }"
                 :placeholder="t('bankDecision.chooseClassification')" :disabled="saving" filterable
                 :options="classifications.map(value => ({ value, label: t(`bankDecision.classification.${value}`),
-                  disabled: value === detail?.current.classification || classificationUnavailable(value) }))"
+                  disabled: (value === detail?.current.classification && value !== 'REIMBURSEMENT_RETURN') || classificationUnavailable(value) }))"
                 @update:value="draft.classification = $event; confirmedDistinct = false"
               />
             </n-form-item>
@@ -505,6 +600,25 @@ onMounted(() => {
                 <n-checkbox v-model:checked="confirmedDistinct" :disabled="busy || loadFailed || needsReview">
                   {{ t('bankDecision.confirmSeparateMovement') }}
                 </n-checkbox>
+              </div>
+            </template>
+            <template v-if="draft.classification === 'REIMBURSEMENT_RETURN'">
+              <p>{{ t('bankDecision.reimbursementReturnHint') }}</p>
+              <n-form-item :label="t('bankDecision.originalReimbursement')"
+                :label-props="{ for: 'bank-reimbursement-reference' }">
+                <n-select
+                  :value="draft.reimbursementKey || null" :input-props="{ id: 'bank-reimbursement-reference' }"
+                  :placeholder="t('bankDecision.chooseReimbursement')" :disabled="saving"
+                  :options="reimbursementOptions" :node-props="reimbursementOptionProps" filterable :virtual-scroll="false"
+                  @update:value="draft.reimbursementKey = $event ?? ''"
+                />
+              </n-form-item>
+              <p v-if="reimbursementCandidate">{{ reimbursementLabel(reimbursementCandidate.entry) }}</p>
+              <div v-if="draft.reimbursementKey" class="bank-decision-actions">
+                <n-button size="small" :disabled="saving" @click="clearReimbursement"
+                  @keydown.enter.prevent="clearReimbursement">
+                  {{ t('bankDecision.clearReimbursement') }}
+                </n-button>
               </div>
             </template>
             <template v-if="draft.classification === 'INTERNAL_TRANSFER'">
@@ -606,6 +720,9 @@ onMounted(() => {
               <p v-if="revision.reason">{{ t('bankDecision.auditReason', { reason: revision.reason }) }}</p>
               <p v-if="revision.manual_movement_id">{{ t('bankDecision.movementId', { id: revision.manual_movement_id }) }}</p>
               <p v-if="revision.counterpart_entry_id">{{ t('bankDecision.bankEntryId', { id: revision.counterpart_entry_id }) }}</p>
+              <p v-if="revision.reimbursement">{{ t('bankDecision.reimbursementRevision', {
+                id: revision.reimbursement.entry_id, version: revision.reimbursement.version,
+              }) }}</p>
               <p v-if="revision.recognized_date">{{ t('bankDecision.historyDate', { date: revision.recognized_date }) }}</p>
               <p v-if="revision.opening_version !== null">
                 {{ t('bankDecision.openingVersion', { version: revision.opening_version }) }}
@@ -619,3 +736,11 @@ onMounted(() => {
 </template>
 
 <style src="./bankLedgerDecisions.css" scoped></style>
+
+<style scoped>
+/* Naive UI teleports the options outside the drawer. */
+:global(.n-base-select-menu .n-base-select-option.bank-reimbursement-option .n-base-select-option__content) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

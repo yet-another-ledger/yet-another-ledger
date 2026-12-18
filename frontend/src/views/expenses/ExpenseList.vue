@@ -14,6 +14,8 @@ import type { ExpenseListItem } from '../../stores/expenses'
 import { useMileageStore, type MileageExpenseListItem } from '../../stores/mileage'
 import { get } from '../../api/http'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
+import RouteButton from '../../components/RouteButton.vue'
+import { expenseBankReturn, purchaseTabQuery } from '../../router/bankReviewNavigation'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import type { components } from '../../api/schema'
 import { localDateStr, localDateTimestamp, formatDate } from '../../utils/date'
@@ -29,6 +31,15 @@ const { t } = useI18n()
 const store = useExpensesStore()
 const mileageStore = useMileageStore()
 const message = useMessage()
+const bankReturn = computed(() => expenseBankReturn(route.query))
+
+function openPurchase(id?: string) {
+  return router.push({
+    name: id ? 'expense-edit' : 'expense-new',
+    params: id ? { id } : {},
+    query: purchaseTabQuery(route.query),
+  })
+}
 
 const categories = ref<ExpenseCategoryRead[]>([])
 const mileageTypes = ref<MileageTransportTypeRead[]>([])
@@ -221,7 +232,7 @@ async function handleConfirm(row: ExpenseListItem) {
     // would send an empty-string UUID → 422.  Direct the user to edit and re-select.
     if (!full.category_id) {
       message.warning(t('expenses.confirmNeedsCategoryEdit'))
-      void router.push({ path: `/expenses/${row.id}/edit`, query: { tab: 'purchase' } })
+      void openPurchase(row.id)
       return
     }
     await store.confirmDraft(row.id, full)
@@ -362,7 +373,7 @@ const columns = computed(() => [
           circle: true,
           title: t('expenses.editAction'),
           'aria-label': t('expenses.editAction'),
-          onClick: (e: MouseEvent) => { e.stopPropagation(); void router.push({ path: `/expenses/${row.id}/edit`, query: { tab: 'purchase' } }) },
+          onClick: (e: MouseEvent) => { e.stopPropagation(); void openPurchase(row.id) },
         },
         () => h(NIcon, null, { default: () => h(CreateOutline) }),
       )
@@ -475,6 +486,7 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
   <div class="expense-list-page">
     <div class="expense-list-container">
       <h2>{{ t('expenses.title') }}</h2>
+      <RouteButton v-if="bankReturn" :to="bankReturn" wrap>{{ t('bankDecision.returnToBankReview') }}</RouteButton>
       <n-tabs v-model:value="activeTab" type="line" animated>
         <n-tab-pane name="purchase" :tab="t('mileage.purchaseTab')">
           <div class="expense-list-header">
@@ -531,7 +543,7 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
                 style="width: 140px"
                 @update:value="handleSortChange"
               />
-              <n-button type="primary" @click="router.push({ path: '/expenses/new', query: { tab: 'purchase' } })">
+              <n-button type="primary" @click="openPurchase()">
                 <template #icon>
                   <n-icon><AddOutline /></n-icon>
                 </template>
@@ -544,6 +556,8 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
           <n-alert v-else-if="store.error" type="error" style="margin-bottom: 16px">
             {{ store.error }}
           </n-alert>
+
+          <p v-if="store.items.length">{{ t('expenses.finalPayerHelp') }}</p>
 
           <n-spin :show="store.loading">
             <template v-if="!store.loading && store.items.length === 0">
@@ -560,7 +574,7 @@ const mileagePageCount = computed(() => Math.max(1, Math.ceil(mileageStore.total
               :data="store.items"
               :bordered="false"
               :row-key="(row: ExpenseListItem) => row.id"
-              :row-props="(row: ExpenseListItem) => ({ style: 'cursor:pointer', onClick: () => router.push({ path: `/expenses/${row.id}/edit`, query: { tab: 'purchase' } }) })"
+              :row-props="(row: ExpenseListItem) => ({ style: 'cursor:pointer', onClick: () => openPurchase(row.id) })"
               striped
             />
 

@@ -85,3 +85,14 @@ def test_bank_activity_on_opening_date_is_on_the_opening_chain(
         confirmed_at=datetime(2026, 3, 4, tzinfo=UTC),
     )
     assert bank_effect(day, opening) == expected
+
+
+@pytest.mark.parametrize("version", [0, -1, "1", 1.0, True])
+def test_reimbursement_reference_requires_positive_integer_version(version: object) -> None:
+    with pytest.raises(ValidationError):
+        BankEntryClassify.model_validate({
+            "expected_version": 0,
+            "classification": "REIMBURSEMENT_RETURN",
+            "reason": "Returned the excess.",
+            "reimbursement": {"entry_id": str(uuid4()), "version": version},
+        })
