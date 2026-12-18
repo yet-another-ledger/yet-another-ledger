@@ -5224,6 +5224,24 @@ export interface components {
             comparable_amount: string | null;
             /** Match Sources */
             match_sources: components["schemas"]["BankBusinessLinkMatchSource"][];
+            /** Reasons */
+            reasons?: components["schemas"]["BankBusinessMatchReason"][];
+            /** Related Settlement Id */
+            related_settlement_id?: string | null;
+            /** Related Settlement Number */
+            related_settlement_number?: string | null;
+            /** Payment Invoice Id */
+            payment_invoice_id?: string | null;
+            /** Available Amount */
+            available_amount?: string | null;
+            /** Difference */
+            difference?: string | null;
+            /** Bank Date */
+            bank_date?: string | null;
+            /** Bank Date Kind */
+            bank_date_kind?: ("BOOKING" | "TRANSACTION") | null;
+            /** Date Gap */
+            date_gap?: number | null;
         };
         /** BankBusinessLinkCommand */
         BankBusinessLinkCommand: {
@@ -5240,21 +5258,29 @@ export interface components {
             targets: components["schemas"]["BankBusinessLinkTargetInput"][];
         };
         /** @enum {string} */
-        BankBusinessLinkConflictCode: "BANK_BUSINESS_LINK_VERSION_CONFLICT" | "BANK_BUSINESS_LINK_ALREADY_CONFIRMED" | "BANK_BUSINESS_LINK_NOT_CONFIRMED" | "BANK_BUSINESS_LINK_DIRECTION_MISMATCH" | "BANK_BUSINESS_LINK_INVALID_ALLOCATION" | "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS";
+        BankBusinessLinkConflictCode: "BANK_BUSINESS_LINK_VERSION_CONFLICT" | "BANK_BUSINESS_LINK_ALREADY_CONFIRMED" | "BANK_BUSINESS_LINK_NOT_CONFIRMED" | "BANK_BUSINESS_LINK_DIRECTION_MISMATCH" | "BANK_BUSINESS_LINK_INVALID_ALLOCATION" | "BANK_BUSINESS_LINK_OVERLAPPING_TARGETS" | "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED";
         /** BankBusinessLinkConflictDetail */
         BankBusinessLinkConflictDetail: {
             code: components["schemas"]["BankBusinessLinkConflictCode"];
             /** Current Version */
             current_version: number;
         };
-        /** BankBusinessLinkConflictResponse */
+        /**
+         * BankBusinessLinkConflictResponse
+         * @example {
+         *       "detail": {
+         *         "code": "BANK_BUSINESS_LINK_CAPACITY_EXCEEDED",
+         *         "current_version": 0
+         *       }
+         *     }
+         */
         BankBusinessLinkConflictResponse: {
             detail: components["schemas"]["BankBusinessLinkConflictDetail"];
         };
         /** @enum {string} */
         BankBusinessLinkKind: "INVOICE" | "PAYMENT" | "REFUND" | "PURCHASE";
         /** @enum {string} */
-        BankBusinessLinkMatchSource: "REFERENCE" | "DESCRIPTION";
+        BankBusinessLinkMatchSource: "REFERENCE" | "DESCRIPTION" | "REMITTANCE";
         /** @enum {string} */
         BankBusinessLinkNotFoundCode: "BANK_BUSINESS_LINK_ENTRY_NOT_FOUND" | "BANK_BUSINESS_LINK_TARGET_NOT_FOUND";
         /** BankBusinessLinkNotFoundResponse */
@@ -5360,10 +5386,69 @@ export interface components {
             version: number;
             /** Candidates */
             candidates: components["schemas"]["BankBusinessLinkCandidate"][];
+            match?: components["schemas"]["BankBusinessMatch"] | null;
             confirmed: components["schemas"]["BankBusinessLinkRead"] | null;
             /** History */
             history: components["schemas"]["BankBusinessLinkRevisionRead"][];
         };
+        /**
+         * BankBusinessMatch
+         * @example {
+         *       "competing_entry_ids": [],
+         *       "reasons": [],
+         *       "rule_version": "v1",
+         *       "status": "high_confidence",
+         *       "suggested": {
+         *         "amount": "-120.00",
+         *         "available_amount": "120.00",
+         *         "bank_date": "2026-03-05",
+         *         "bank_date_kind": "BOOKING",
+         *         "comparable_amount": "-120.00",
+         *         "currency": "EUR",
+         *         "date": "2026-03-02",
+         *         "date_gap": 3,
+         *         "difference": "0.00",
+         *         "id": "00000000-0000-4000-8000-000000000001",
+         *         "kind": "PURCHASE",
+         *         "label": "Synthetic supplier",
+         *         "match_sources": [
+         *           "REFERENCE"
+         *         ],
+         *         "number": "SYN-001",
+         *         "reasons": [
+         *           "complete_reference",
+         *           "exact_amount",
+         *           "within_seven_days"
+         *         ]
+         *       }
+         *     }
+         * @example {
+         *       "competing_entry_ids": [],
+         *       "reasons": [],
+         *       "rule_version": "v1",
+         *       "status": "no_match"
+         *     }
+         */
+        BankBusinessMatch: {
+            /**
+             * Rule Version
+             * @default v1
+             * @constant
+             */
+            rule_version?: "v1";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "high_confidence" | "needs_review" | "no_match";
+            suggested?: components["schemas"]["BankBusinessLinkCandidate"] | null;
+            /** Reasons */
+            reasons?: components["schemas"]["BankBusinessMatchReason"][];
+            /** Competing Entry Ids */
+            competing_entry_ids?: string[];
+        };
+        /** @enum {string} */
+        BankBusinessMatchReason: "complete_reference" | "linked_invoice_reference" | "exact_party" | "exact_amount" | "within_seven_days" | "outside_seven_days" | "party_mismatch" | "reference_conflict" | "ambiguous_reference" | "missing_date" | "amount_difference" | "currency_not_comparable" | "private_purchase" | "individual_target" | "target_in_use" | "historical_overlap" | "competing_targets" | "competing_entries" | "conflicting_decision" | "deferred";
         /** BankCamtBalanceObservation */
         BankCamtBalanceObservation: {
             source_location: components["schemas"]["BankEvidenceLocation"];
@@ -6968,6 +7053,11 @@ export interface components {
             unclassified: number;
             /** High Confidence */
             high_confidence: number;
+            /**
+             * No Match
+             * @default 0
+             */
+            no_match?: number;
             /** Needs Review */
             needs_review: number;
             /** Deferred */
@@ -7041,6 +7131,7 @@ export interface components {
              * @default 0
              */
             evidence_count?: number;
+            match?: components["schemas"]["BankBusinessMatch"] | null;
             direction: components["schemas"]["BankReviewDirection"];
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
@@ -7079,6 +7170,8 @@ export interface components {
             reversal_candidate_ids?: string[];
             /** Related Entries */
             related_entries?: components["schemas"]["BankReviewRelatedEntry"][];
+            /** Candidates */
+            candidates?: components["schemas"]["BankBusinessLinkCandidate"][];
             /** Observations */
             observations?: components["schemas"]["BankReviewObservation"][];
         };
@@ -7146,7 +7239,14 @@ export interface components {
             /** History */
             history?: components["schemas"]["BankReviewRevision"][];
         };
-        /** BankReviewLinkSearch */
+        /**
+         * BankReviewLinkSearch
+         * @example {
+         *       "kind": "PURCHASE",
+         *       "text": "Synthetic supplier"
+         *     }
+         * @example {}
+         */
         BankReviewLinkSearch: {
             kind?: components["schemas"]["BankBusinessLinkKind"] | null;
             text?: components["schemas"]["BankReviewText"] | null;
@@ -7162,6 +7262,7 @@ export interface components {
          *         "deferred": 0,
          *         "high_confidence": 0,
          *         "needs_review": 0,
+         *         "no_match": 0,
          *         "unclassified": 0
          *       },
          *       "items": [],
@@ -7205,7 +7306,7 @@ export interface components {
             dates?: components["schemas"]["BankDateObservation"][];
         };
         /** @enum {string} */
-        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing" | "bank_evidence_batch" | "bank_evidence_conflict" | "duplicate_charge" | "opposing_supplier_movement" | "possible_own_transfer" | "possible_counter_entry" | "manual_owner_candidate" | "tax_indicator" | "private_indicator" | "reversal_indicator" | "document_follow_up";
+        BankReviewReason: "booking_date_unknown" | "bank_cutoff_unresolved" | "classification_unresolved" | "optional_business_link_missing" | "bank_evidence_batch" | "bank_evidence_conflict" | "duplicate_charge" | "opposing_supplier_movement" | "possible_own_transfer" | "possible_counter_entry" | "manual_owner_candidate" | "tax_indicator" | "private_indicator" | "platform_indicator" | "reversal_indicator" | "confirmed_reversal" | "document_follow_up";
         /** BankReviewRelatedEntry */
         BankReviewRelatedEntry: {
             /**
@@ -7359,6 +7460,7 @@ export interface components {
              * @default 0
              */
             evidence_count?: number;
+            match?: components["schemas"]["BankBusinessMatch"] | null;
             direction: components["schemas"]["BankReviewDirection"];
             classification: components["schemas"]["BankClassification"];
             /** Classification Version */
@@ -7444,7 +7546,7 @@ export interface components {
         /** @enum {string} */
         BankReviewUserAction: "defer" | "resume" | "record_reversal" | "require_document" | "resolve_document";
         /** @enum {string} */
-        BankReviewView: "all" | "unclassified" | "high_confidence" | "needs_review" | "deferred" | "classified";
+        BankReviewView: "all" | "unclassified" | "high_confidence" | "no_match" | "needs_review" | "deferred" | "classified";
         /** BankSourceConflictDetail */
         BankSourceConflictDetail: {
             /**

@@ -12,7 +12,13 @@ from sqlalchemy import Select, and_, case, func, literal, null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from jai.models._enums import ExpenseKind, InvoiceDocumentKind, InvoiceStatus, PaymentDirection
+from jai.models._enums import (
+    ExpenseKind,
+    InvoiceDocumentKind,
+    InvoiceStatus,
+    PaidBy,
+    PaymentDirection,
+)
 from jai.models.bank_posting import BankPostedEntry
 from jai.models.customer import Customer
 from jai.models.document import InvoicePartySnapshot
@@ -27,12 +33,15 @@ from jai.schemas.bank_links import (
     BankBusinessLinkTarget,
     BankBusinessLinkTargetInput,
 )
+from jai.services.bank_evidence_text import display_text
 from jai.services.bank_posting_evidence import meaningful_reference
 from jai.services.bank_posting_history import read_accounts
 
 _KINDS: tuple[BankBusinessLinkKind, ...] = ("INVOICE", "PAYMENT", "REFUND", "PURCHASE")
 _MANUAL_LIMIT = 50
 _NUMBER_JOINERS = "-./+"
+
+type BusinessKey = tuple[BankBusinessLinkKind, UUID]
 
 
 def _invoice_number_spans(text: str, number: str) -> Iterator[tuple[int, int]]:
@@ -80,26 +89,45 @@ async def _evidence(
     return evidence
 
 
-type _Projection = tuple[UUID, str | None, str | None, date, object, str, UUID | None, bool]
+type _Projection = tuple[
+    UUID, str | None, str | None, date, object, str, UUID | None, bool,
+    str | None, str | None, bool, bool,
+]
 
 
 @dataclass(frozen=True)
 class BusinessRecord:
     target: BankBusinessLinkTarget
     invoice_id: UUID | None
+    own_reference: str | None = None
+    invoice_number: str | None = None
+    private_purchase: bool = False
+    payment_available: bool = False
+    party_name: str | None = None
 
 
 def _record(kind: BankBusinessLinkKind, row: _Projection) -> BusinessRecord:
-    target_id, number, label, record_date, amount, currency, invoice_id, is_debit = row
+    (
+        target_id, number, label, record_date, amount, currency, invoice_id, is_debit,
+        own_reference, invoice_number, private_purchase, payment_available,
+    ) = row
     native_amount = Decimal(str(amount))
     signed_amount = -native_amount if is_debit else native_amount
     # The older records do not store a separate currency for their base
     # amounts. The currently configured base may differ from the historical one.
     comparable = signed_amount if currency == "EUR" else None
     return BusinessRecord(BankBusinessLinkTarget(
-        kind=kind, id=target_id, number=number, label=label, date=record_date,
+        kind=kind, id=target_id, number=display_text(number),
+        label=display_text(label), date=record_date,
         amount=signed_amount, currency=currency, comparable_amount=comparable,
-    ), invoice_id=invoice_id)
+    ), invoice_id, meaningful_number(own_reference), meaningful_number(invoice_number),
+        private_purchase, payment_available, label)
+
+
+def meaningful_number(value: str | None) -> str | None:
+    if value and meaningful_reference(value.strip()):
+        return value.strip()
+    return None
 
 
 def _invoice_query(company_id: UUID) -> Select[_Projection]:
@@ -117,6 +145,8 @@ def _invoice_query(company_id: UUID) -> Select[_Projection]:
     query = select(
         Invoice.id, Invoice.invoice_number, buyer, Invoice.invoice_date, amount,
         Invoice.currency, Invoice.id, Invoice.document_kind == InvoiceDocumentKind.CREDIT_NOTE,
+        Invoice.invoice_number, Invoice.invoice_number, literal(False),
+        Invoice.document_kind != InvoiceDocumentKind.CREDIT_NOTE,
     ).select_from(Invoice).outerjoin(
         InvoicePartySnapshot,
         and_(InvoicePartySnapshot.invoice_id == Invoice.id,
@@ -127,7 +157,7 @@ def _invoice_query(company_id: UUID) -> Select[_Projection]:
     ).where(
         Invoice.company_id == company_id,
         Invoice.invoice_number.is_not(None),
-        Invoice.status != InvoiceStatus.DRAFT,
+        Invoice.status.in_((InvoiceStatus.SENT, InvoiceStatus.COMPLETED)),
     )
     return cast(Select[_Projection], query)
 
@@ -142,6 +172,7 @@ def _payment_query(kind: BankBusinessLinkKind) -> Select[_Projection]:
     query = select(
         Payment.id, number, buyer, Payment.payment_date, Payment.amount, Payment.currency,
         Invoice.id, Payment.direction == PaymentDirection.REFUND,
+        Payment.reference, Invoice.invoice_number, literal(False), literal(False),
     ).select_from(Payment).outerjoin(
         Invoice,
         and_(Invoice.id == func.coalesce(Payment.invoice_id, Payment.credit_note_id),
@@ -156,7 +187,11 @@ def _payment_query(kind: BankBusinessLinkKind) -> Select[_Projection]:
         Customer,
         and_(Customer.id == func.coalesce(Invoice.customer_id, Quote.customer_id),
              Customer.company_id == Payment.company_id),
-    ).where(Payment.direction == direction, Payment.deleted_at.is_(None))
+    ).where(
+        Payment.direction == direction, Payment.deleted_at.is_(None),
+        or_(Invoice.id.is_(None), Invoice.status.in_((InvoiceStatus.SENT,
+                                                    InvoiceStatus.COMPLETED))),
+    )
     # SQLAlchemy cannot infer the nullable values from the outer joins.
     return cast(Select[_Projection], query)
 
@@ -165,6 +200,7 @@ def _purchase_query(company_id: UUID) -> Select[_Projection]:
     query = select(
         Expense.id, Expense.reference, Expense.supplier_name, Expense.expense_date,
         Expense.gross_amount, Expense.currency, null(), literal(True),
+        Expense.reference, null(), Expense.paid_by == PaidBy.PRIVATE, literal(False),
     ).where(
         Expense.company_id == company_id,
         Expense.kind == ExpenseKind.PURCHASE,
@@ -218,6 +254,7 @@ async def _invoice_records_in_evidence(
 
 async def _manual_records(
     session: AsyncSession, company_id: UUID, kind: BankBusinessLinkKind, search: str,
+    *, ranked: bool = False,
 ) -> list[BusinessRecord]:
     # Search the individual columns, even when the displayed payment number
     # prefers its own reference to the linked invoice or quote number.
@@ -245,7 +282,9 @@ async def _manual_records(
         except ValueError:
             pass
         query = query.where(or_(*predicates))
-    query = query.order_by(order[0].desc(), order[1]).limit(_MANUAL_LIMIT)
+    query = query.order_by(order[0].desc(), order[1])
+    if not ranked:
+        query = query.limit(_MANUAL_LIMIT)
     rows = (await session.execute(query)).tuples()
     return [_record(kind, row) for row in rows]
 
@@ -264,7 +303,7 @@ async def list_candidates(
     # Use all invoice numbers found in evidence, even when a manual search
     # displays only a subset of those invoice records.
     sources_by_invoice = _match_sources(evidence, {
-        row.target.number: row.target.id for row in invoice_records if row.target.number
+        row.invoice_number: row.target.id for row in invoice_records if row.invoice_number
     })
     if manual:
         records = []
@@ -316,3 +355,33 @@ async def lock_records(
             record = _record(kind, row)
             locked[kind, record.target.id] = record
     return locked
+
+
+async def read_match_records(session: AsyncSession, company_id: UUID) -> list[BusinessRecord]:
+    queries = (
+        ("INVOICE", _invoice_query(company_id)),
+        ("PAYMENT", _payment_query("PAYMENT")),
+        ("REFUND", _payment_query("REFUND")),
+        ("PURCHASE", _purchase_query(company_id)),
+    )
+    records: list[BusinessRecord] = []
+    for kind, query in queries:
+        records.extend(_record(cast(BankBusinessLinkKind, kind), row)
+                       for row in (await session.execute(query)).tuples())
+    return records
+
+
+async def find_manual_keys(
+    session: AsyncSession, company_id: UUID, kind: BankBusinessLinkKind | None, search: str,
+) -> set[BusinessKey]:
+    if "\x00" in search:
+        return set()
+    kinds = (kind,) if kind is not None else _KINDS
+    return {
+        record_key(record) for current in kinds
+        for record in await _manual_records(session, company_id, current, search, ranked=True)
+    }
+
+
+def record_key(record: BusinessRecord) -> BusinessKey:
+    return record.target.kind, record.target.id

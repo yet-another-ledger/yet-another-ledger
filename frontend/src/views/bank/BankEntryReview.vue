@@ -551,6 +551,7 @@ onMounted(() => {
 
         <BankBusinessLinks
           v-if="businessLinksOpen" :entry-id="entryId" :advancing="advancing" :version="evidence?.link_version"
+          :payment-navigation-blocked="closeBlocked || busy"
           @saving="businessLinksSaving = $event" @dirty="businessLinksDirty = $event" @changed="refreshBusinessLinks"
         />
         <div v-else class="bank-decision-actions">

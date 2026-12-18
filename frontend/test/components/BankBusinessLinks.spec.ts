@@ -79,7 +79,7 @@ async function openLedger(bankLinks: Bank['BankBusinessLinksRead'], description:
   await button(wrapper, 'Review bank entry').trigger('click')
   await flushPromises()
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([ledgerPath, classification])
-  respond(links, bankLinks)
+  respond(`${links}/search`, bankLinks, 'POST')
   await button(wrapper, 'Review business links').trigger('click')
   await flushPromises()
   expect(document.activeElement?.textContent).toBe('Business links')
@@ -130,6 +130,7 @@ describe('business links in the bank ledger', () => {
     expect(button(view, 'Confirm removal').element.disabled).toBe(true)
     await panel.get('textarea').setValue(removed.history[1]!.reason)
     respond(`${links}/remove`, removed, 'POST')
+    respond(`${links}/search`, removed, 'POST')
     await submit(view, 'Confirm removal')
     expect(requests(`${links}/remove`)).toEqual([{
       expected_version: 1, reason: removed.history[1]!.reason,
@@ -145,7 +146,7 @@ describe('business links in the bank ledger', () => {
     await events[1]!.get('summary').trigger('click')
     expect(events[1]!.findAll('dd').map(item => item.text())).toEqual(['EUR 118.000', 'EUR 120.000', 'EUR -2.000'])
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== 'GET').map(([url]) => url))
-      .toEqual([links, `${links}/remove`])
+      .toEqual([`${links}/search`, links, `${links}/remove`, `${links}/search`])
   })
 
   it('allows a payout without a link and finds and groups manual records without a bank reference', async () => {
@@ -157,7 +158,7 @@ describe('business links in the bank ledger', () => {
     expect(requests(links)).toEqual([])
     const kinds = panel.getComponent(NSelect)
     expect(kinds.props('options').map(option => option.label))
-      .toEqual(['All record types', 'Invoice', 'Payment', 'Refund', 'Purchase'])
+      .toEqual(['Invoice', 'Payment', 'Refund', 'Purchase'])
 
     kinds.vm.$emit('update:value', 'PAYMENT')
     await flushPromises()
@@ -165,7 +166,7 @@ describe('business links in the bank ledger', () => {
     respond(`${links}/search`, empty, 'POST')
     await submit(view, 'Search business records')
     expect(panel.text()).toContain('No business records matched this search.')
-    expect(requests(`${links}/search`)).toEqual([{ kind: 'PAYMENT', text: 'Sample & Trade' }])
+    expect(requests(`${links}/search`)).toEqual([{}, { kind: 'PAYMENT', text: 'Sample & Trade' }])
 
     await panel.get('#bank-business-search').setValue(' Sample buyer ')
     respond(`${links}/search`, {
@@ -209,14 +210,14 @@ describe('business links in the bank ledger', () => {
     await panel.get('input[inputmode="decimal"]').setValue('117.50')
     await panel.get('textarea').setValue('Evidenced partial allocation')
     respond(links, stale, 'POST', 409)
-    respond(links, suggestions)
+    respond(`${links}/search`, suggestions, 'POST')
     await submit(view, 'Confirm business links')
     expect(panel.text()).toContain('Your draft is preserved.')
     expect(panel.text()).toContain('Could not load the current business links.')
     expect(panel.text()).not.toContain('Use latest business link version')
     expect(button(view, 'Confirm business links').element.disabled).toBe(true)
 
-    respond(links, removed)
+    respond(`${links}/search`, removed, 'POST')
     await button(view, 'Retry').trigger('click')
     await flushPromises()
     expect(panel.text()).toContain('Business link removed · Version 2')
@@ -266,7 +267,7 @@ describe('business links in the bank ledger', () => {
     await button(view, 'Remove business link').trigger('click')
     await panel.get('textarea').setValue('Draft reason to review')
     respond(`${links}/remove`, stale, 'POST', 409)
-    respond(links, removed)
+    respond(`${links}/search`, removed, 'POST')
     await submit(view, 'Confirm removal')
     expect(panel.get<HTMLTextAreaElement>('textarea').element.value).toBe('Draft reason to review')
     expect(panel.text()).toContain('Business link removed · Version 2')

@@ -31,7 +31,7 @@ const { t, locale } = useI18n()
 const chinese = computed(() => locale.value === 'zh')
 const store = useBankWorklistStore()
 const { isDesktop } = useBreakpoint()
-const views = ['all', 'unclassified', 'high_confidence', 'needs_review', 'deferred', 'classified'] as const
+const views = ['all', 'unclassified', 'high_confidence', 'no_match', 'needs_review', 'deferred', 'classified'] as const
 const classifications = [
   'UNCLASSIFIED', 'BUSINESS_PAYMENT', 'PLATFORM_SETTLEMENT', 'PRIVATE_REIMBURSEMENT',
   'OWNER_CONTRIBUTION', 'OWNER_DRAWING', 'INTERNAL_TRANSFER',
@@ -203,7 +203,21 @@ const amountText = (amount: string, inflow: boolean) => `EUR ${inflow ? '+' : ''
 const tag = (text: string, warning = false) => h(NTag, { size: 'small', type: warning ? 'warning' : 'default' }, () => text)
 const classificationTag = (row: BankReviewRow) =>
   tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED')
-const linkTag = (row: BankReviewRow) => tag(t(`bankWorklist.link.${row.link_status}`))
+const linkTag = (row: BankReviewRow) => {
+  const match = row.match
+  if (row.link_status === 'linked' || !match) {
+    return h('div', [
+      tag(t(`bankWorklist.link.${row.link_status}`)),
+      match?.reasons?.includes('historical_overlap')
+        ? tag(t('bankBusinessLinks.reasons.historical_overlap'), true) : null,
+    ])
+  }
+  return h('div', [
+    tag(t(`bankWorklist.views.${match.status}`)),
+    match.suggested ? h('div', match.suggested.number || match.suggested.label
+      || t(`bankBusinessLinks.kind.${match.suggested.kind}`)) : null,
+  ])
+}
 const reviewTag = (row: BankReviewRow) => row.deferred
   ? tag(t('bankWorklist.views.deferred'), true)
   : row.document_follow_up ? tag(t('bankWorklist.reasons.document_follow_up'), true) : null
@@ -219,6 +233,7 @@ const reviewButton = (row: BankReviewRow) => h(NButton, {
 }, () => t('bankDecision.reviewEntry'))
 
 function inlineDetails(row: BankReviewRow) {
+  const suggested = row.match?.suggested
   return h('div', [
     h('dl', { class: 'bank-worklist-details' }, [
       h('dt', t('bankImport.field.value_date')), h('dd', dateText(row.value_date)),
@@ -227,6 +242,12 @@ function inlineDetails(row: BankReviewRow) {
       ...(row.close_severity ? [
         h('dt', t('bankWorklist.closeSeverity')), h('dd', t(`bankWorklist.severity.${row.close_severity}`)),
       ] : []),
+      ...(suggested?.difference != null ? [
+        h('dt', t('bankBusinessLinks.difference')), h('dd', `EUR ${suggested.difference}`),
+      ] : []),
+      ...[...(row.match?.reasons ?? []), ...(suggested?.reasons ?? [])].flatMap(reason => [
+        h('dt', t('bankWorklist.reason')), h('dd', t(`bankBusinessLinks.reasons.${reason}`)),
+      ]),
       ...row.reasons.flatMap(reason => [
         h('dt', t('bankWorklist.reason')), h('dd', t(`bankWorklist.reasons.${reason}`)),
       ]),

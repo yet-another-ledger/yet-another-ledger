@@ -16,7 +16,11 @@ from pydantic import (
 
 from jai.schemas.bank import BankAmountInput, BankEntryRead, BankOpeningConfirm
 from jai.schemas.bank_import import BankDateObservation, BankEvidenceLocation
-from jai.schemas.bank_links import BankBusinessLinkKind
+from jai.schemas.bank_links import (
+    BankBusinessLinkCandidate,
+    BankBusinessLinkKind,
+    BankBusinessMatch,
+)
 from jai.schemas.bank_owner import (
     BankClassification,
     BankClassificationObservation,
@@ -28,6 +32,7 @@ type BankReviewView = Literal[
     "all",
     "unclassified",
     "high_confidence",
+    "no_match",
     "needs_review",
     "deferred",
     "classified",
@@ -48,7 +53,9 @@ type BankReviewReason = Literal[
     "manual_owner_candidate",
     "tax_indicator",
     "private_indicator",
+    "platform_indicator",
     "reversal_indicator",
+    "confirmed_reversal",
     "document_follow_up",
 ]
 type BankReviewText = Annotated[
@@ -236,6 +243,7 @@ class BankReviewRiskGroup(BaseModel):
 
 
 class BankReviewRow(BankEntryRead):
+    match: BankBusinessMatch | None = None
     direction: BankReviewDirection
     classification: BankClassification
     classification_version: int
@@ -285,6 +293,7 @@ class BankReviewDetail(BankReviewRow):
     review_closed_year: ClosedBookYearConflictDetail | None = None
     reversal_candidate_ids: list[UUID] = Field(default_factory=list)
     related_entries: list[BankReviewRelatedEntry] = Field(default_factory=list)
+    candidates: list[BankBusinessLinkCandidate] = Field(default_factory=list)
     observations: list[BankReviewObservation] = Field(default_factory=list)
 
 
@@ -292,6 +301,7 @@ class BankReviewCounts(BaseModel):
     all: int
     unclassified: int
     high_confidence: int
+    no_match: int = 0
     needs_review: int
     deferred: int
     classified: int
@@ -307,6 +317,7 @@ class BankReviewList(BaseModel):
                         "all": 0,
                         "unclassified": 0,
                         "high_confidence": 0,
+                        "no_match": 0,
                         "needs_review": 0,
                         "deferred": 0,
                         "classified": 0,
@@ -337,7 +348,9 @@ class BankReviewList(BaseModel):
 
 
 class BankReviewLinkSearch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={
+        "examples": [{"kind": "PURCHASE", "text": "Synthetic supplier"}, {}],
+    })
 
     kind: BankBusinessLinkKind | None = None
     text: BankReviewText | None = None

@@ -1,18 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
-import { NConfigProvider, NDatePicker, NSelect, darkTheme, enUS, dateEnUS } from 'naive-ui'
+import { NConfigProvider, NDatePicker, NDialogProvider, NMessageProvider, NSelect, darkTheme, enUS, dateEnUS } from 'naive-ui'
 import { createPinia } from 'pinia'
 import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import type {
-  BankEntry, BankEntryClassification, BankReviewCommand, BankReviewDetail, BankReviewEvidenceField,
+  BankBusinessLinkCandidate, BankEntry, BankEntryClassification, BankReviewCommand, BankReviewDetail,
+  BankReviewEvidenceField,
   BankReviewHistory, BankReviewSearch, BankSource,
 } from '../../src/api/bank'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import BankEntryReview from '../../src/views/bank/BankEntryReview.vue'
-import { difference, removed, suggestions } from '../fixtures/bankBusinessLinks'
+import { difference, empty, invoice, payment, removed, suggestions } from '../fixtures/bankBusinessLinks'
 import { worklistSnapshot } from '../fixtures/bankWorklist'
 
 const source: BankSource = {
@@ -53,6 +55,7 @@ async function setup(
   classification = detail(winter),
   mutate?: (input: string, init?: RequestInit) => Promise<Response>,
   year?: number,
+  router?: Router,
 ) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
@@ -77,7 +80,7 @@ async function setup(
     render: () => h(NConfigProvider, { theme: darkTheme, locale: enUS, dateLocale: dateEnUS }, () => h(BankLedger, { year })),
   }, {
     attachTo: document.body,
-    global: { plugins: [createPinia(), i18n], stubs: { RouterLink: RouterLinkStub, transition: false } },
+    global: { plugins: [createPinia(), i18n, ...(router ? [router] : [])], stubs: { RouterLink: RouterLinkStub, transition: false } },
   })
   await flushPromises()
   return { wrapper: view, i18n }
@@ -561,6 +564,292 @@ describe('review queue inside the real Naive UI drawer', () => {
     return field
   }
 
+  it('renders suggested targets and separate payment navigation and keeps names and IBANs in POST bodies', async () => {
+    const name = 'Synthetic Maple Workshop'
+    const iban = 'NL69TEST0000000001'
+    const longNumber = 'INV-' + 'LONG-SYNTHETIC-REFERENCE-'.repeat(16)
+    const candidate: BankBusinessLinkCandidate = {
+      ...payment, number: longNumber, match_sources: ['REMITTANCE'],
+      reasons: ['linked_invoice_reference', 'exact_amount', 'within_seven_days'],
+      bank_date: '2026-07-19', bank_date_kind: 'TRANSACTION', date_gap: 7,
+      difference: '0.00', available_amount: '120.00', related_settlement_number: invoice.number,
+      related_settlement_id: invoice.id,
+    }
+    const invoiceOnly: BankBusinessLinkCandidate = {
+      ...invoice, match_sources: ['DESCRIPTION'], reasons: ['individual_target'],
+      payment_invoice_id: invoice.id, difference: '-2.00',
+    }
+    const snapshot = worklistSnapshot([winter, summer])
+    snapshot.counts.high_confidence = 1
+    snapshot.counts.no_match = 1
+    snapshot.items[0]!.match = { rule_version: 'v1', status: 'high_confidence', suggested: candidate }
+    snapshot.items[1]!.match = { rule_version: 'v1', status: 'no_match' }
+    reviewMock.mockImplementation(async (url, request) => {
+      const body = request?.body ? JSON.parse(String(request.body)) : null
+      const filter = body?.view ?? new URL(url, location.href).searchParams.get('view')
+      const items = snapshot.items.filter(row => !filter || filter === 'all' || row.match?.status === filter)
+      return json({ ...snapshot, items, total: items.length })
+    })
+    const historyState = createMemoryHistory()
+    const router = createRouter({
+      history: historyState,
+      routes: [
+        { path: '/bank/ledger', name: 'bank-ledger', component: BankLedger },
+        { path: '/invoices/:id', name: 'invoice-edit', component: { template: '<div />' } },
+      ],
+    })
+    await router.push({ name: 'bank-ledger' })
+    const routeHistory: string[] = []
+    router.afterEach(route => routeHistory.push(route.fullPath))
+    const { wrapper, i18n } = await setup(undefined, detail(winter), undefined, undefined, router)
+    const baseFetch = globalThis.fetch
+    const manual = vi.fn(async (_url: string, request?: RequestInit) => json({
+      ...empty, entry_id: winter.id, match: snapshot.items[0]!.match,
+      candidates: request?.body === '{}' ? [candidate, invoiceOnly] : [],
+    }))
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => input.endsWith('/links/search')
+      ? manual(input, init) : baseFetch(input, init))
+
+    const noMatchTab = wrapper.get('[data-name="no_match"]')
+    await noMatchTab.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(noMatchTab.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find(`#bank-review-${winter.id}`).exists()).toBe(false)
+    await wrapper.get('[data-name="high_confidence"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const listSearch = wrapper.get<HTMLInputElement>('#bank-worklist-search-input')
+    for (const term of [name, iban]) {
+      await listSearch.setValue(term)
+      await listSearch.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(reviewMock.mock.lastCall?.[0]).toBe(`${reviewPath}/search`)
+      expect(JSON.parse(String(reviewMock.mock.lastCall?.[1]?.body)).text).toBe(term)
+    }
+    expect(wrapper.get(`[data-entry-id="${winter.id}"]`).text()).toContain(longNumber)
+    await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    button(en.bankBusinessLinks.open).click()
+    await flushPromises()
+    expect(wrapper.element.contains(drawer())).toBe(false)
+    const panel = drawer().querySelector('[aria-labelledby="bank-business-links-heading"]')!
+    expect(panel.textContent).toContain(en.bankBusinessLinks.reasons.linked_invoice_reference)
+    expect(panel.textContent).toContain('Transaction date 2026-07-19 · 7 days apart')
+    expect(panel.textContent).toContain('Difference (bank − business) EUR -2.00')
+    expect(panel.textContent).toContain(longNumber)
+    const paymentAction = [...panel.querySelectorAll('a, router-link-stub')]
+      .find(link => link.textContent?.trim() === en.bankBusinessLinks.openPayments)
+    expect(paymentAction).toBeTruthy()
+    const navigation = wrapper.findAllComponents(RouterLinkStub)
+      .find(link => link.text().trim() === en.bankBusinessLinks.openPayments)
+    expect(navigation?.props('to')).toEqual({
+      name: 'invoice-edit', params: { id: invoice.id }, hash: '#invoice-payments',
+    })
+
+    const manualSearch = panel.querySelector<HTMLInputElement>('#bank-business-search')!
+    for (const term of [name, iban]) {
+      manualSearch.value = term
+      manualSearch.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      const action = button(en.bankBusinessLinks.search, panel)
+      action.focus()
+      expect(document.activeElement).toBe(action)
+      action.click()
+      await flushPromises()
+      expect(manual.mock.lastCall?.[0]).toBe(`/api/v1/bank/entries/${winter.id}/links/search`)
+      expect(JSON.parse(String(manual.mock.lastCall?.[1]?.body)).text).toBe(term)
+    }
+    const stores = [window.localStorage, window.sessionStorage].flatMap(storage =>
+      Array.from({ length: storage.length }, (_, index) => {
+        const key = storage.key(index) ?? ''
+        return `${key} ${storage.getItem(key)}`
+      }))
+    for (const term of [name, iban]) {
+      expect([location.href, JSON.stringify(history.state), historyState.location,
+        JSON.stringify(historyState.state), ...stores, ...routeHistory].join(' ')).not.toContain(term)
+    }
+    expect(routeHistory).toContain('/bank/ledger?view=high_confidence')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(panel.textContent).toContain(zh.bankBusinessLinks.reasons.linked_invoice_reference)
+    expect(panel.textContent).toContain(zh.bankBusinessLinks.openPayments)
+  })
+
+  it('blocks payment navigation while editing or waiting, then opens the focused payment link and restores ledger scope on Back', async () => {
+    const snapshot = worklistSnapshot([winter])
+    const ledgerScope = { year: '2026', view: 'high_confidence', page: '2' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/bank-ledger', name: 'bank-ledger', component: BankLedger,
+          props: ({ query }) => ({ year: Number(query.year), view: query.view, page: Number(query.page) }) },
+        { path: '/bank-ledger/imports', name: 'bank-imports', component: { template: '<div />' } },
+        { path: '/invoices/:id/edit', name: 'invoice-edit', component: () => import('../../src/views/invoices/InvoiceEdit.vue') },
+      ],
+    })
+    await router.push({ name: 'bank-ledger', query: ledgerScope })
+    const invoicePath = `/api/v1/invoices/${invoice.id}`
+    let markInvoiceRequested!: () => void
+    const invoiceRequested = new Promise<void>(resolve => { markInvoiceRequested = resolve })
+    let finishInvoice!: (response: Response) => void
+    const invoiceResponse = new Promise<Response>(resolve => { finishInvoice = resolve })
+    const invoiceCandidate: BankBusinessLinkCandidate = {
+      ...invoice, match_sources: ['DESCRIPTION'], payment_invoice_id: invoice.id,
+    }
+    let finishSearch!: (response: Response) => void
+    const searchResponse = new Promise<Response>(resolve => { finishSearch = resolve })
+    let finishSave!: (response: Response) => void
+    const saveResponse = new Promise<Response>(resolve => { finishSave = resolve })
+    const linksPath = `/api/v1/bank/entries/${winter.id}/links`
+    const worklistRead = vi.fn(async (_url: string) => json({ ...snapshot, page: 2, total: 26, page_size: 25 }))
+    const unexpected: string[] = []
+    const fetchForNavigation = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url.startsWith(`${reviewPath}?`) && method === 'GET') return worklistRead(url)
+      if (url === linksPath && method === 'POST') return saveResponse
+      if (url === `${linksPath}/search` && method === 'POST') {
+        if (JSON.parse(String(init?.body)).text) return searchResponse
+        return json({ ...empty, entry_id: winter.id, candidates: [invoiceCandidate] })
+      }
+      if (method === 'GET') {
+        if (url === '/api/v1/bank/entries?include_entries=false') return json({ sources: [source], entries: [], balances: [] })
+        if (url.startsWith(`${reviewPath}/`)) return json({ ...snapshot.items[0], observations: [] })
+        if (url.endsWith('/classification')) return json(detail(winter))
+        if (url === invoicePath) {
+          markInvoiceRequested()
+          return invoiceResponse
+        }
+        if (url === `${invoicePath}/payments`) return json({
+          items: [], total_paid: '0.00', due_amount: '120.00', paid_status: 'UNPAID', invoice_status: 'SENT',
+        })
+        if (url === `${invoicePath}/document-chain`) return json({ nodes: [], relations: [], events: [], totals: {}, available_actions: [] })
+        if (['/api/v1/document-templates', '/api/v1/content-blocks', '/api/v1/note-templates'].includes(url)) return json([])
+        if (url.startsWith('/api/v1/customers?')) return json({ items: [{ id: 'synthetic-buyer', name: 'Synthetic buyer' }] })
+        if ([
+          '/api/v1/vat-rates', '/api/v1/vat-treatments?side=SALES', '/api/v1/invoice-product-options?limit=30',
+          '/api/v1/payment-methods', `${invoicePath}/revisions?offset=0&limit=100`,
+          `${invoicePath}/emails`, `${invoicePath}/artifacts`,
+        ].includes(url)) return json({ items: [], total: 0 })
+      }
+      unexpected.push(`${method} ${url}`)
+      return json({}, 404)
+    })
+    vi.stubGlobal('fetch', fetchForNavigation)
+    view = mount({
+      render: () => h(NConfigProvider, { theme: darkTheme, locale: enUS, dateLocale: dateEnUS },
+        () => h(NMessageProvider, () => h(NDialogProvider, () => h(RouterView)))),
+    }, {
+      attachTo: document.body,
+      global: { plugins: [createPinia(), router, createI18n({ legacy: false, locale: 'en', messages: { en, zh } })],
+        stubs: { transition: false } },
+    })
+    await flushPromises()
+    await view.get(`#bank-review-${winter.id}`).trigger('click')
+    await flushPromises()
+    button(en.bankBusinessLinks.open).click()
+    await flushPromises()
+
+    const panel = drawer().querySelector('[aria-labelledby="bank-business-links-heading"]')!
+    const candidate = panel.querySelector<HTMLElement>('[role="checkbox"]')!
+    function setInput(id: string, value: string) {
+      const field = drawer().querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      return field
+    }
+    async function expectBlockedPaymentNavigation() {
+      const control = [...panel.querySelectorAll<HTMLElement>('a, button')]
+        .find(item => item.textContent?.trim() === en.bankBusinessLinks.openPayments)!
+      expect(control).toBeInstanceOf(HTMLButtonElement)
+      expect((control as HTMLButtonElement).disabled).toBe(true)
+      expect(control.closest('[href]')).toBeNull()
+      const address = location.href
+      control.click()
+      await flushPromises()
+      expect(location.href).toBe(address)
+      expect(router.currentRoute.value.name).toBe('bank-ledger')
+      expect(fetchForNavigation).not.toHaveBeenCalledWith(invoicePath, expect.anything())
+    }
+
+    button(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const classificationReason = setInput('bank-entry-reason', 'Synthetic classification draft')
+    await flushPromises()
+    await expectBlockedPaymentNavigation()
+    expect(classificationReason.value).toBe('Synthetic classification draft')
+    button(en.common.cancel).click()
+    await flushPromises()
+
+    setInput('bank-business-search', 'Synthetic search')
+    await flushPromises()
+    button(en.bankBusinessLinks.search).click()
+    await flushPromises()
+    await expectBlockedPaymentNavigation()
+    finishSearch(json({ ...empty, entry_id: winter.id }))
+    await flushPromises()
+
+    candidate.click()
+    await flushPromises()
+    await expectBlockedPaymentNavigation()
+    expect(candidate.getAttribute('aria-checked')).toBe('true')
+
+    const reason = setInput('bank-business-reason', 'Synthetic association reason')
+    await flushPromises()
+    candidate.click()
+    await flushPromises()
+    await expectBlockedPaymentNavigation()
+    expect(candidate.getAttribute('aria-checked')).toBe('false')
+    expect(reason.value).toBe('Synthetic association reason')
+
+    candidate.click()
+    await flushPromises()
+    button(en.bankBusinessLinks.confirm).click()
+    await flushPromises()
+    expect(fetchForNavigation).toHaveBeenCalledWith(linksPath, expect.objectContaining({ method: 'POST' }))
+    await expectBlockedPaymentNavigation()
+    finishSave(json({}, 422))
+    await flushPromises()
+    expect(candidate.getAttribute('aria-checked')).toBe('true')
+    expect(reason.value).toBe('Synthetic association reason')
+    button(en.bankBusinessLinks.cancelDraft).click()
+    await flushPromises()
+
+    const link = [...drawer().querySelectorAll<HTMLAnchorElement>('a[href]')]
+      .find(anchor => anchor.textContent?.trim() === en.bankBusinessLinks.openPayments)!
+    expect(link.getAttribute('href')).toBe(`/invoices/${invoice.id}/edit#invoice-payments`)
+    expect(link.tabIndex).toBe(0)
+    link.focus()
+    expect(document.activeElement).toBe(link)
+    // happy-dom does not synthesize the native anchor click from Enter.
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    if (link.dispatchEvent(enter)) link.click()
+    // The lazy route may need a cold transform before it starts the invoice request.
+    await invoiceRequested
+    expect(router.currentRoute.value.hash).toBe('#invoice-payments')
+    expect(view.find('#invoice-payments').exists()).toBe(false)
+    finishInvoice(json({
+      id: invoice.id, invoice_number: invoice.number, document_kind: 'STANDARD', status: 'SENT',
+      paid_status: 'UNPAID', customer_id: 'synthetic-buyer', currency: 'EUR', invoice_date: '2026-01-02',
+      tax_mode: 'LINE', discount_type: 'NONE', discount_value: '0', due_amount: '120.00',
+      total_incl_vat: '120.00', lines: [],
+    }))
+    await flushPromises()
+    const payments = view.get('#invoice-payments')
+    expect(document.activeElement).toBe(payments.element)
+    expect(payments.findAll('button').map(control => control.text())).toContain(en.payments.addPayment)
+    expect(fetchForNavigation).toHaveBeenCalledWith(`${invoicePath}/payments`, expect.anything())
+
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual(ledgerScope)
+    expect(view.get('[data-name="high_confidence"]').attributes('aria-pressed')).toBe('true')
+    expect(view.get('.bank-worklist-pages [aria-current="page"]').text()).toBe('2')
+    expect(worklistRead).toHaveBeenCalledTimes(2)
+    for (const [url] of worklistRead.mock.calls) {
+      expect(Object.fromEntries(new URL(url, location.href).searchParams)).toMatchObject(ledgerScope)
+    }
+    expect(unexpected).toEqual([])
+  })
+
   it.each([false, true])('synchronizes annual evidence on a classification conflict (advance=%s)', async advance => {
     const annualPath = `${reviewPath}/${winter.id}?year=2026`
     const classificationPath = `/api/v1/bank/entries/${winter.id}/classification`
@@ -677,8 +966,8 @@ describe('review queue inside the real Naive UI drawer', () => {
     const fetchWorklist = globalThis.fetch
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
       if (input === annualPath) return annual()
-      if (input === linksPath) return init?.method === 'POST' ? write() : links()
-      if (input === `${linksPath}/search`) return Promise.resolve(json(removed))
+      if (input === linksPath) return write()
+      if (input === `${linksPath}/search`) return init?.body === '{}' ? links() : Promise.resolve(json(removed))
       return fetchWorklist(input, init)
     })
     await wrapper.get(`#bank-review-${winter.id}`).trigger('click')
@@ -762,7 +1051,7 @@ describe('review queue inside the real Naive UI drawer', () => {
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
       if (input === `${reviewPath}/${winter.id}?year=2026`) return annual()
       if (input === `${entryPath}/classification`) return classification()
-      if (input === `${entryPath}/links`) return links()
+      if (input === `${entryPath}/links/search`) return links()
       if (input === `${entryPath}/review`) return write()
       return fetchWorklist(input, init)
     })
@@ -810,6 +1099,13 @@ describe('review queue inside the real Naive UI drawer', () => {
     const linked = {
       ...unlinked, link_status: 'linked', link_version: 1, reasons: [], close_severity: null,
     } satisfies BankReviewDetail
+    const receipt: BankBusinessLinkCandidate = {
+      ...payment, match_sources: ['REFERENCE'], reasons: ['linked_invoice_reference', 'amount_difference'],
+      available_amount: '120.00', difference: '-2.00',
+    }
+    const document: BankBusinessLinkCandidate = {
+      ...invoice, match_sources: ['DESCRIPTION'], payment_invoice_id: invoice.id,
+    }
     let activeLinks = { ...suggestions, entry_id: winter.id }
     let finishOldRead!: (response: Response) => void
     const reads = vi.fn()
@@ -831,7 +1127,12 @@ describe('review queue inside the real Naive UI drawer', () => {
         activeLinks = { ...removed, entry_id: winter.id, version: activeLinks.version + 1 }
         return json(activeLinks)
       }
-      if (input === linksPath) return json(activeLinks)
+      if (input === `${linksPath}/search`) return json({
+        ...activeLinks, ...(activeLinks.confirmed ? {} : {
+          match: { rule_version: 'v1', status: 'needs_review', reasons: [], competing_entry_ids: [] },
+          candidates: [document, { ...receipt, available_amount: activeLinks.version ? '75.00' : '120.00' }],
+        }),
+      })
       return fetchWorklist(input, init)
     })
     vi.stubGlobal('fetch', fetchLinksAndReview)
@@ -846,6 +1147,8 @@ describe('review queue inside the real Naive UI drawer', () => {
     expectNotice()
     button(en.bankBusinessLinks.open).click()
     await flushPromises()
+    const panel = drawer().querySelector('[aria-labelledby="bank-business-links-heading"]')!
+    expect(panel.textContent).toContain('Available to link EUR 120.00')
 
     async function submit(label: string, reasonId: string) {
       const field = drawer().querySelector<HTMLTextAreaElement>(`#${reasonId}`)!
@@ -881,6 +1184,10 @@ describe('review queue inside the real Naive UI drawer', () => {
     expectNoNotice()
     await removeLink()
     expect(reads).toHaveBeenCalledTimes(3)
+    expect(panel.textContent).toContain(en.bankBusinessLinks.reasons.linked_invoice_reference)
+    expect(panel.textContent).toContain('Difference (bank − business) EUR -2.00')
+    expect(panel.textContent).toContain('Available to link EUR 75.00')
+    expect(panel.textContent).toContain(en.bankBusinessLinks.openPayments)
     await confirmLink()
     expect(reads).toHaveBeenCalledTimes(4)
     finishOldRead(json({ ...unlinked, link_version: 2 }))
@@ -1152,32 +1459,41 @@ describe('review queue inside the real Naive UI drawer', () => {
     await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${summer.id}`))
   })
 
-  it('moves to a related entry using the same drawer and restores list focus', async () => {
-    const result = worklistSnapshot([winter, summer])
-    reviewMock.mockImplementation(async () => json(result))
-    const related = { ...summer, description: 'SYNTHETIC-LONG-REFERENCE-'.repeat(50) }
-    const readEvidence = async (id: string) => json({
-      ...result.items.find(item => item.id === id), observations: [],
-      ...(id === winter.id ? {
-        risk_groups: [{ reason: 'possible_counter_entry', related_entry_ids: [summer.id], signed_total: '0.00' }],
-        related_entries: [related], review_actions: ['defer'],
-      } : {}),
-    })
-    const { wrapper } = await setup(readEvidence)
-    const origin = wrapper.get<HTMLButtonElement>(`#bank-review-${winter.id}`)
-    await origin.trigger('click')
-    await flushPromises()
-    const label = drawer().querySelector<HTMLButtonElement>('.bank-related-action')!
-    expect(label.textContent).toContain(related.description)
-    expect(drawer().textContent).toContain('Net amount EUR 0.00')
-    label.click()
-    await flushPromises()
-    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
-    expect(drawer().textContent).toContain('Second page')
-    expect(document.activeElement?.id).toBe('bank-entry-review-heading')
-    button('Close bank entry review').click()
-    await vi.waitFor(() => expect(document.activeElement).toBe(origin.element))
-  })
+  it.each(['possible_counter_entry', 'confirmed_reversal'] as const)(
+    'shows %s evidence, opens the related entry in the same drawer and restores list focus',
+    async reason => {
+      const result = worklistSnapshot([winter, summer])
+      reviewMock.mockImplementation(async () => json(result))
+      const related = { ...summer, description: 'SYNTHETIC-LONG-REFERENCE-'.repeat(50) }
+      const readEvidence = async (id: string) => json({
+        ...result.items.find(item => item.id === id), observations: [],
+        ...(id === winter.id ? {
+          risk_groups: [{ reason, related_entry_ids: [summer.id], signed_total: '0.00' }],
+          related_entries: [related], review_actions: ['defer'],
+        } : {}),
+      })
+      const { i18n, wrapper } = await setup(readEvidence)
+      const origin = wrapper.get<HTMLButtonElement>(`#bank-review-${winter.id}`)
+      await origin.trigger('click')
+      await flushPromises()
+      const label = drawer().querySelector<HTMLButtonElement>('.bank-related-action')!
+      expect(label.textContent).toContain(related.description)
+      expect(drawer().textContent).toContain('Net amount EUR 0.00')
+      expect(drawer().textContent).toContain(en.bankWorklist.reasons[reason])
+      i18n.global.locale.value = 'zh'
+      await flushPromises()
+      expect(drawer().textContent).toContain(zh.bankWorklist.reasons[reason])
+      i18n.global.locale.value = 'en'
+      await flushPromises()
+      label.click()
+      await flushPromises()
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(drawer().textContent).toContain('Second page')
+      expect(document.activeElement?.id).toBe('bank-entry-review-heading')
+      button('Close bank entry review').click()
+      await vi.waitFor(() => expect(document.activeElement).toBe(origin.element))
+    },
+  )
 
   it('explains why a deferred closed-year review is read-only', async () => {
     const snapshot = worklistSnapshot([winter])
@@ -1260,6 +1576,6 @@ describe('review queue inside the real Naive UI drawer', () => {
     expect(audit.textContent).toContain(second.reference)
     expect(audit.textContent).toContain(messages.bankReview.documentEntries)
     expect(audit.textContent).toContain(first.reference)
-    expect(drawer().textContent).toContain(messages.bankReview.automaticCandidates)
+    expect(drawer().textContent).toContain(messages.bankReview.relatedBankEntries)
   })
 })

@@ -232,7 +232,7 @@ async function save() {
       </n-card>
       <n-card v-if="candidateRows.length" size="small">
         <section class="bank-decision-stack" aria-labelledby="bank-queue-related">
-          <h4 id="bank-queue-related">{{ t('bankReview.automaticCandidates') }}</h4>
+          <h4 id="bank-queue-related">{{ t('bankReview.relatedBankEntries') }}</h4>
           <ul class="bank-decision-history">
             <li v-for="row in candidateRows" :key="row.id">
               <n-button text class="bank-related-action" :disabled="blocked || !!draft || loading"

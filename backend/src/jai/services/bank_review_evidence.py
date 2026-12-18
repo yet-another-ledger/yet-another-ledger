@@ -123,7 +123,7 @@ def _camt_fields(raw: BankCandidateRead, camt: BankCamtEntryRead) -> list[BankRe
     return fields
 
 
-def evidence_fields(
+def raw_evidence_fields(
     candidate: Candidate, camt: BankCamtEntryRead | None
 ) -> list[BankReviewEvidenceField]:
     reviewed = candidate.observation
@@ -154,6 +154,13 @@ def evidence_fields(
                 kind=kind, location=reviewed.location, value=value, reviewed=True,
             ))
 
+    return [
+        field for field in fields
+        if field.kind != "reference" or meaningful_reference(field.value.strip())
+    ]
+
+
+def display_evidence_fields(fields: list[BankReviewEvidenceField]) -> list[BankReviewEvidenceField]:
     result = []
     for field in fields:
         value = display_text(field.value)
@@ -216,9 +223,10 @@ def evidence_reasons(
     return reasons
 
 
-def _add_reference(values: ComparableValues, key: tuple[str, ...], raw: str) -> None:
-    if (value := display_text(raw)) and meaningful_reference(value):
-        values[key].add(search_key(value))
+def _add_reference(values: ComparableValues, key: tuple[str, ...], raw: str | None) -> None:
+    value = search_key(raw or "")
+    if meaningful_reference(value):
+        values[key].add(value)
 
 
 def _creditor_references(
@@ -239,12 +247,11 @@ def _document_reference(values: ComparableValues, doc: BankCamtRemittanceDocumen
         item.kind == "Prtry" for item in doc.type_fields
     ):
         return
-    code = display_text(codes[0])
-    issuer = display_text(issuers[0]) if issuers else ""
-    if code and meaningful_reference(code) and issuer is not None:
+    code = search_key(codes[0])
+    issuer = search_key(issuers[0]) if issuers else ""
+    if meaningful_reference(code) and (issuer or not issuers):
         _add_reference(
-            values, ("transaction", "document_number", search_key(code), search_key(issuer)),
-            doc.number,
+            values, ("transaction", "document_number", code, issuer), doc.number,
         )
 
 
@@ -272,9 +279,8 @@ def _comparable_values(
     raw = candidate.original
     if raw is not None and raw.csv is not None:
         header = raw.csv.text_columns.get("reference")
-        reference = display_text(candidate.observation.reference)
-        if header is not None and reference and meaningful_reference(reference):
-            values["csv", header].add(search_key(reference))
+        if header is not None:
+            _add_reference(values, ("csv", header), candidate.observation.reference)
 
     if not batch:
         for field in fields:
@@ -283,7 +289,8 @@ def _comparable_values(
                 amount = candidate.observation.amount
                 if role == "party" and amount:
                     role = "debtor" if amount > 0 else "creditor"
-                values["party", role].add(search_key(field.value))
+                if name := search_key(field.value):
+                    values["party", role].add(name)
     return values
 
 
@@ -292,6 +299,6 @@ def review_observation(
 ) -> BankReviewObservation:
     fact = display_observation(candidate)
     return BankReviewObservation(
-        original=fact.original, reviewed=fact.reviewed, fields=fields,
+        original=fact.original, reviewed=fact.reviewed, fields=display_evidence_fields(fields),
         dates=_dates(candidate, camt),
     )

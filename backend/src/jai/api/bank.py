@@ -337,6 +337,7 @@ def _raise_bank_business_link_error(
 @router.get(
     "/entries/{entry_id}/links",
     response_model=BankBusinessLinksRead,
+    response_model_exclude_unset=True,
     responses={404: {"model": BankBusinessLinkNotFoundResponse}},
 )
 async def read_bank_business_links(
@@ -364,7 +365,7 @@ async def search_bank_business_links(
 ) -> BankBusinessLinksRead:
     try:
         return await bank_links.read_links(
-            session, _company(user), entry_id, filters.kind, filters.text,
+            session, _company(user), entry_id, filters.kind, filters.text, storage=get_storage(),
         )
     except bank_links.BankBusinessLinkNotFound as exc:
         _raise_bank_business_link_error(exc)
@@ -373,6 +374,7 @@ async def search_bank_business_links(
 @router.post(
     "/entries/{entry_id}/links",
     response_model=BankBusinessLinksRead,
+    response_model_exclude_unset=True,
     responses={
         404: {"model": BankBusinessLinkNotFoundResponse},
         409: {"model": BankBusinessLinkConflictResponse | ClosedBookYearConflictResponse},
@@ -393,6 +395,7 @@ async def confirm_bank_business_links(
 @router.post(
     "/entries/{entry_id}/links/remove",
     response_model=BankBusinessLinksRead,
+    response_model_exclude_unset=True,
     responses={
         404: {"model": BankBusinessLinkNotFoundResponse},
         409: {"model": BankBusinessLinkConflictResponse | ClosedBookYearConflictResponse},

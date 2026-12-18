@@ -3,7 +3,7 @@ import type { BankReviewView } from '../api/bank'
 import { useAuthStore } from '../stores/auth'
 
 const bankReviewViews: readonly BankReviewView[] = [
-  'all', 'unclassified', 'high_confidence', 'needs_review', 'deferred', 'classified',
+  'all', 'unclassified', 'high_confidence', 'no_match', 'needs_review', 'deferred', 'classified',
 ]
 
 function wholeNumber(value: unknown, min: number, max: number): number | undefined {

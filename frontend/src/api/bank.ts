@@ -167,6 +167,7 @@ export function readBankBusinessLinkConflict(error: unknown): BankBusinessLinkCo
     case 'BANK_BUSINESS_LINK_DIRECTION_MISMATCH':
     case 'BANK_BUSINESS_LINK_INVALID_ALLOCATION':
     case 'BANK_BUSINESS_LINK_OVERLAPPING_TARGETS':
+    case 'BANK_BUSINESS_LINK_CAPACITY_EXCEEDED':
       return { code: detail.code, current_version: detail.current_version }
     default:
       return null

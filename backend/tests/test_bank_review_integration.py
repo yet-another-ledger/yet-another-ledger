@@ -325,6 +325,7 @@ async def test_camt_compares_references_between_observations_at_the_same_level(
         ("initial", "REF&amp;copy2026", False),
         ("placeholder", "NOTPROVIDED", False),
         ("same", "REF&amp;copy2026", False),
+        ("display collision", "REF&amp;copy‮2026", True),
         ("conflict", "B1000", True),
     ):
         synthetic = _camt(Statement(label, ALPHA, JAN, 100, (JAN_ROW,))).replace(

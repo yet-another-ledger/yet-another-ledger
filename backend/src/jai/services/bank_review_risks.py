@@ -15,6 +15,7 @@ from jai.schemas.bank_review import (
     BankReviewReason,
     BankReviewRiskGroup,
 )
+from jai.services.bank_evidence_text import display_text
 from jai.services.bank_owner_history import (
     EntryFacts,
     manual_link_dates,
@@ -26,8 +27,10 @@ from jai.services.bank_review_evidence import search_key
 _TRANSFER = re.compile(r"\b(?:transfer|overboeking|eigen rekening|test payment|testbetaling)\b")
 _TAX = re.compile(r"\b(?:belastingdienst|btw|omzetbelasting|vat|tax authority)\b")
 _PRIVATE = re.compile(r"\b(?:privé|privéopname|privéstorting|private|owner drawing)\b")
+_PLATFORM = re.compile(r"\b(?:platform|payout|uitbetaling|marketplace settlement)\b")
 _REVERSAL = re.compile(r"\b(?:storno|stornering|reversal|terugboeking|chargeback)\b")
 _PARTY = {"party", "debtor", "creditor"}
+_WORD_FIELDS = _PARTY | {"description", "reference", "remittance"}
 
 
 def _day(entry: BankEntryRead) -> int:
@@ -40,9 +43,12 @@ class ReviewRiskIndex:
         self, entries: dict[UUID, BankEntryRead],
         fields: dict[UUID, list[list[BankReviewEvidenceField]]],
         reversals: set[UUID],
+        source_ibans: dict[UUID, str] | None = None,
     ) -> None:
         self.entries = entries
-        self.reversals = reversals
+        self.reversals = reversals.copy()
+        self.source_ibans = source_ibans or {}
+        self.identifiers: dict[UUID, str] = {}
         self.parties: dict[UUID, set[str]] = {}
         self.references: dict[UUID, set[str]] = {}
         self.words: dict[UUID, str] = {}
@@ -59,10 +65,17 @@ class ReviewRiskIndex:
             } - {"", "notprovided", "nonref", "n/a", "unknown", "-"}
             self.words[key] = " ".join(
                 [search_key(entry.description or ""), *(
-                    search_key(field.value) for field in flattened
-                    if field.kind in _PARTY or field.kind in {"description", "remittance"}
+                    search_key(display_text(field.value) or "") for field in flattened
+                    if field.kind in _WORD_FIELDS
                 )]
             )
+            if _REVERSAL.search(self.words[key]):
+                self.reversals.add(key)
+            self.identifiers[key] = re.sub(r"\s+", "", " ".join(
+                [search_key(entry.description or ""), *(
+                    search_key(field.value) for field in flattened
+                )],
+            ))
             if entry.amount and (day := _day(entry)):
                 by_amount[entry.amount].append((day, key))
                 for party in self.parties[key]:
@@ -79,7 +92,13 @@ class ReviewRiskIndex:
             signed_total=entry.amount + sum((self.entries[key].amount for key in ids), Decimal(0)),
         )
 
-    def groups(self, entry_id: UUID) -> list[BankReviewRiskGroup]:
+    def _mentions_source(self, entry_id: UUID, source_id: UUID) -> bool:
+        iban = re.sub(r"\s+", "", self.source_ibans.get(source_id, "")).casefold()
+        return bool(iban and iban in self.identifiers[entry_id])
+
+    def groups(
+        self, entry_id: UUID, confirmed_reversals: set[UUID] | None = None,
+    ) -> list[BankReviewRiskGroup]:
         entry = self.entries[entry_id]
         words = self.words[entry_id]
         groups = [
@@ -87,9 +106,11 @@ class ReviewRiskIndex:
             for reason, pattern in _KEYWORDS
             if pattern.search(words)
         ]
-        reversal = entry_id in self.reversals or bool(_REVERSAL.search(words))
+        reversal = entry_id in self.reversals
         if reversal:
             groups.append(BankReviewRiskGroup(reason="reversal_indicator"))
+        if confirmed_reversals:
+            groups.append(self._group(confirmed_reversals, "confirmed_reversal", entry))
         if not entry.amount or not (day := _day(entry)):
             return groups
         parties = self.parties[entry_id]
@@ -101,16 +122,23 @@ class ReviewRiskIndex:
             key for key in cross_account if (
                 _TRANSFER.search(words) or _TRANSFER.search(self.words[key])
                 or self.references[entry_id] & self.references[key]
+                or self._mentions_source(entry_id, self.entries[key].source_id)
+                or self._mentions_source(key, entry.source_id)
             )
         }
         if likely:
             groups.append(self._group(likely, "possible_own_transfer", entry))
         weak = cross_account - likely
-        if entry.amount > 0 and reversal:
+        if self.reversals:
             weak.update(
                 key for key in _within(self.by_amount.get(-entry.amount, []), day, 7)
-                if self.entries[key].source_id == entry.source_id and _day(self.entries[key]) <= day
+                if self.entries[key].source_id == entry.source_id and (
+                    (reversal and _day(self.entries[key]) <= day)
+                    or (key in self.reversals and _day(self.entries[key]) >= day)
+                )
             )
+        if confirmed_reversals:
+            weak.difference_update(confirmed_reversals)
         if weak:
             groups.append(self._group(weak, "possible_counter_entry", entry))
 
@@ -127,7 +155,7 @@ class ReviewRiskIndex:
 
 
 _KEYWORDS: tuple[tuple[BankReviewReason, re.Pattern[str]], ...] = (
-    ("tax_indicator", _TAX), ("private_indicator", _PRIVATE),
+    ("tax_indicator", _TAX), ("private_indicator", _PRIVATE), ("platform_indicator", _PLATFORM),
 )
 
 

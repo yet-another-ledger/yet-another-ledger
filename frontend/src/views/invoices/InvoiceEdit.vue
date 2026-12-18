@@ -960,6 +960,14 @@ const receiptCustomer = computed(() =>
   persistedReceiptCustomer(existingInvoice.value?.customer_id, customers.value),
 )
 
+const paymentSection = ref<HTMLElement | null>(null)
+watch([() => route.hash, paymentSection], ([hash, section]) => {
+  if (hash === '#invoice-payments' && section) {
+    section.scrollIntoView({ block: 'start' })
+    section.focus({ preventScroll: true })
+  }
+}, { flush: 'post' })
+
 const handlePaymentsChanged = createDocumentChainPaymentChangeHandler<InvoicePaymentsResponse>(
   refreshAfterPayment,
   (aggregate) => {
@@ -1629,16 +1637,17 @@ function handleReceiptSent(log: EmailLogRead) {
             </n-card>
 
             <!-- Payment panel (only for existing SENT/COMPLETED/DRAFT/CANCELLED invoices – panel guards internally) -->
-            <InvoicePaymentPanel
-              v-if="showPaymentPanel && existingInvoice"
-              :invoice-id="existingInvoice.id"
-              :invoice-status="existingInvoice.status"
-              :invoice-version="existingInvoice.updated_at"
-              :customer-email="receiptCustomer?.email ?? null"
-              :customer-locale="receiptCustomer?.locale ?? null"
-              @payments-changed="handlePaymentsChanged"
-              @receipt-sent="handleReceiptSent"
-            />
+            <div v-if="showPaymentPanel && existingInvoice" id="invoice-payments" ref="paymentSection" tabindex="-1">
+              <InvoicePaymentPanel
+                :invoice-id="existingInvoice.id"
+                :invoice-status="existingInvoice.status"
+                :invoice-version="existingInvoice.updated_at"
+                :customer-email="receiptCustomer?.email ?? null"
+                :customer-locale="receiptCustomer?.locale ?? null"
+                @payments-changed="handlePaymentsChanged"
+                @receipt-sent="handleReceiptSent"
+              />
+            </div>
 
             <!-- Email log (only for existing invoices) -->
             <EmailLogPanel

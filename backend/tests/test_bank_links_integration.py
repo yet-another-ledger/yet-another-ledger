@@ -237,7 +237,12 @@ async def test_confirmation_and_removal_are_trace_only_and_audited(
     private = await db_client.post(f"{path}/search", json={
         "kind": "PAYMENT", "text": str(invoice["invoice_number"]),
     })
-    assert private.status_code == 200 and private.json() == manual.json()
+    assert private.status_code == 200, private.text
+    candidate, = private.json()["candidates"]
+    assert candidate["id"] == manual.json()["candidates"][0]["id"]
+    assert Decimal(candidate["difference"]) == Decimal("-2")
+    assert candidate["related_settlement_id"] == invoice["id"]
+    assert "linked_invoice_reference" in candidate["reasons"]
 
     command = {"expected_version": 0, "reason": "Compared the settlement with the actual receipt",
                "targets": [{"kind": "PAYMENT", "id": payment["id"]}]}

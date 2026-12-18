@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { NAlert, NButton, NCheckbox, NFormItem, NInput, NSelect, type InputInst } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NFormItem, NInput, NSelect, NTag, type InputInst } from 'naive-ui'
 import {
   confirmBankBusinessLinks,
   readBankBusinessLinkConflict,
-  readBankBusinessLinks,
   searchBankBusinessLinks,
   removeBankBusinessLinks,
   type BankBusinessLinkCandidate,
@@ -16,10 +15,17 @@ import {
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
+import RouteButton from '../../components/RouteButton.vue'
+import { formatDate } from '../../utils/date'
 import BankBusinessLinkSnapshot from './BankBusinessLinkSnapshot.vue'
 import BankBusinessLinkTargetFacts from './BankBusinessLinkTargetFacts.vue'
 
-const props = defineProps<{ entryId: string; advancing?: boolean; version?: number }>()
+const props = defineProps<{
+  entryId: string
+  advancing?: boolean
+  version?: number
+  paymentNavigationBlocked?: boolean
+}>()
 const emit = defineEmits<{ saving: [active: boolean]; dirty: [active: boolean]; changed: [version: number] }>()
 const { t } = useI18n()
 const kinds = ['INVOICE', 'PAYMENT', 'REFUND', 'PURCHASE'] as const satisfies readonly BankBusinessLinkKind[]
@@ -36,9 +42,8 @@ const writeError = ref<string | null>(null)
 const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
 const notice = ref<string | null>(null)
 const review = ref<{ version: number; message: string } | null>(null)
-const searchKind = ref<BankBusinessLinkKind | ''>('')
+const searchKind = ref<BankBusinessLinkKind | null>(null)
 const searchOptions = computed(() => [
-  { value: '', label: t('bankBusinessLinks.allTypes') },
   ...kinds.map(value => ({ value, label: t(`bankBusinessLinks.kind.${value}`) })),
 ])
 const searchText = ref('')
@@ -56,18 +61,24 @@ const controlsDisabled = computed(() => busy.value || loadFailed.value ||
   (detail.value?.version ?? 0) < minimumVersion.value)
 const canWrite = computed(() => !controlsDisabled.value && !review.value && !!detail.value)
 const hasLinkDraft = computed(() => !!selected.value.length || !!reason.value.trim())
+const paymentNavigationDisabled = computed(() => controlsDisabled.value || hasLinkDraft.value ||
+  removing.value || props.paymentNavigationBlocked)
 const canSearch = computed(() => !controlsDisabled.value && !!(searchKind.value || searchText.value.trim()))
 const canConfirm = computed(() => canWrite.value && !detail.value?.confirmed &&
   selected.value.length > 0 && !!reason.value.trim())
 const canRemove = computed(() => canWrite.value && !!detail.value?.confirmed && !!removalReason.value.trim())
-const candidateGroups = computed(() => [
-  {
-    key: 'suggestions', title: 'suggested', empty: 'noSuggestions', candidates: detail.value?.candidates ?? [],
-  },
-  {
-    key: 'manual', title: 'searchResults', empty: 'noSearchResults', candidates: searchResults.value,
-  },
-])
+const selectedSuggestion = computed(() => detail.value?.match?.suggested)
+const candidateGroups = computed(() => {
+  const suggested = selectedSuggestion.value
+  const alternatives = (detail.value?.candidates ?? []).filter(candidate =>
+    !suggested || targetKey(candidate) !== targetKey(suggested))
+  return [
+    ...(suggested ? [{ key: 'suggestion', title: 'suggestion', empty: 'noSuggestions', candidates: [suggested] }] : []),
+    { key: 'suggestions', title: suggested ? 'alternatives' : 'suggested',
+      empty: 'noSuggestions', candidates: suggested && !alternatives.length ? null : alternatives },
+    { key: 'manual', title: 'searchResults', empty: 'noSearchResults', candidates: searchResults.value },
+  ]
+})
 
 function observeVersion(version: number) {
   if (version <= Math.max(detail.value?.version ?? 0, observedVersion.value)) return
@@ -80,7 +91,7 @@ async function reload() {
   loading.value = true
   loadFailed.value = false
   try {
-    const next = await readBankBusinessLinks(props.entryId)
+    const next = await searchBankBusinessLinks(props.entryId, {})
     if (next.version < Math.max(detail.value?.version ?? 0, minimumVersion.value, review.value?.version ?? 0)) {
       loadFailed.value = true
       return
@@ -182,6 +193,7 @@ async function save(action: 'confirm' | 'remove') {
         expected_version: current.version, reason: removalReason.value.trim(),
       })
       clearRemoval()
+      await reload()
     }
     notice.value = action === 'confirm' ? 'bankBusinessLinks.confirmedNotice' : 'bankBusinessLinks.removedNotice'
     searchResults.value = null
@@ -213,6 +225,10 @@ async function save(action: 'confirm' | 'remove') {
   }
 }
 
+watch([searchText, searchKind], () => {
+  searchResults.value = null
+  searchFailed.value = false
+})
 watch(saving, active => emit('saving', active))
 watch(() => hasLinkDraft.value || removing.value, active => emit('dirty', active))
 watch([() => props.version, busy], () => {
@@ -267,14 +283,32 @@ onMounted(() => {
         </div>
       </form>
 
+      <section v-if="detail.match" class="bank-decision-stack" aria-labelledby="bank-match-summary">
+        <h5 id="bank-match-summary">{{ t('bankBusinessLinks.matchAssessment') }}</h5>
+        <div class="bank-decision-actions">
+          <n-tag :type="detail.match.status === 'high_confidence' ? 'success' : 'default'">
+            {{ t(`bankWorklist.views.${detail.match.status}`) }}
+          </n-tag>
+          <small>{{ t('bankBusinessLinks.ruleVersion', { version: detail.match.rule_version }) }}</small>
+        </div>
+        <ul v-if="detail.match.reasons?.length">
+          <li v-for="matchReason in detail.match.reasons" :key="matchReason">
+            {{ t(`bankBusinessLinks.reasons.${matchReason}`) }}
+          </li>
+        </ul>
+        <p v-if="detail.match.competing_entry_ids?.length">
+          {{ t('bankBusinessLinks.competingCount', { count: detail.match.competing_entry_ids.length }) }}
+        </p>
+      </section>
+
       <template v-if="!detail.confirmed || hasLinkDraft">
         <form class="bank-decision-stack bank-decision-form" @submit.prevent="searchManual">
           <n-form-item :label="t('bankBusinessLinks.recordType')" :label-props="{ for: 'bank-business-kind' }">
-            <n-select v-model:value="searchKind" :options="searchOptions" :disabled="controlsDisabled"
+            <n-select v-model:value="searchKind" clearable :placeholder="t('bankBusinessLinks.allTypes')" :options="searchOptions" :disabled="controlsDisabled"
               :input-props="{ id: 'bank-business-kind' }" filterable />
           </n-form-item>
           <n-form-item :label="t('bankBusinessLinks.searchLabel')" :label-props="{ for: 'bank-business-search' }">
-            <n-input v-model:value="searchText" :maxlength="200" :disabled="controlsDisabled"
+            <n-input v-model:value="searchText" clearable :maxlength="200" :disabled="controlsDisabled"
               :input-props="{ id: 'bank-business-search' }" />
           </n-form-item>
           <div class="bank-decision-actions">
@@ -300,6 +334,36 @@ onMounted(() => {
                     </small>
                   </span>
                 </n-checkbox>
+                <div class="bank-match-facts">
+                  <small v-for="matchReason in candidate.reasons" :key="matchReason">
+                    {{ t(`bankBusinessLinks.reasons.${matchReason}`) }}
+                  </small>
+                  <small v-if="candidate.related_settlement_number">
+                    {{ t('bankBusinessLinks.relatedInvoice', { number: candidate.related_settlement_number }) }}
+                  </small>
+                  <small v-if="candidate.bank_date && candidate.bank_date_kind">
+                    {{ t('bankBusinessLinks.dateBasis', {
+                      date: formatDate(candidate.bank_date),
+                      meaning: t(`bankBusinessLinks.bankDateKind.${candidate.bank_date_kind}`),
+                      days: candidate.date_gap,
+                    }) }}
+                  </small>
+                  <small v-if="candidate.available_amount != null">
+                    {{ t('bankBusinessLinks.available', { amount: candidate.available_amount }) }}
+                  </small>
+                  <small v-if="candidate.difference != null">
+                    {{ t('bankBusinessLinks.signedDifference', { amount: candidate.difference }) }}
+                  </small>
+                  <template v-if="candidate.payment_invoice_id">
+                    <n-button v-if="paymentNavigationDisabled" class="bank-payment-route-disabled" size="small" disabled>
+                      {{ t('bankBusinessLinks.openPayments') }}
+                    </n-button>
+                    <RouteButton v-else size="small" wrap
+                      :to="{ name: 'invoice-edit', params: { id: candidate.payment_invoice_id }, hash: '#invoice-payments' }">
+                      {{ t('bankBusinessLinks.openPayments') }}
+                    </RouteButton>
+                  </template>
+                </div>
               </li>
             </ul>
           </section>
@@ -389,6 +453,25 @@ h5 {
 
 .bank-business-match {
   display: block;
+}
+
+.bank-match-facts {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+  padding-inline-start: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.bank-payment-route-disabled {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--n-height);
+}
+
+.bank-payment-route-disabled :deep(.n-button__content) {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 details > summary {

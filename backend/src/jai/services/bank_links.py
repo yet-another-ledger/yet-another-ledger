@@ -23,13 +23,25 @@ from jai.schemas.bank_links import (
     BankBusinessLinksRead,
 )
 from jai.schemas.book_year import BookCloseSubsequentEvidence
-from jai.services import book_guard
-from jai.services.bank_link_candidates import list_candidates, lock_records
+from jai.services import bank_review, book_guard
+from jai.services.bank_link_allocations import (
+    AllocationIndex,
+    active_allocations,
+    historical_settlement_ids,
+    signed_link_difference,
+)
+from jai.services.bank_link_candidates import (
+    find_manual_keys,
+    list_candidates,
+    lock_records,
+    read_match_records,
+)
 from jai.services.bank_owner_history import entry_facts
 from jai.services.reporting.book_close_snapshot import (
     append_close_evidence_on_snapshot,
     read_active_closes,
 )
+from jai.services.storage import Storage
 
 _ENTRY_WRITE_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 
@@ -81,13 +93,30 @@ async def _detail(
 
 async def read_links(
     session: AsyncSession, company_id: UUID, entry_id: UUID,
-    kind: BankBusinessLinkKind | None, search: str | None,
+    kind: BankBusinessLinkKind | None, search: str | None, *, storage: Storage | None = None,
 ) -> BankBusinessLinksRead:
     await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     await set_rls_company(session, company_id)
     entry = await _entry(session, entry_id)
-    return await _detail(
-        session, company_id, entry, await _history(session, entry.id), kind, search,
+    history = await _history(session, entry.id)
+    if storage is None:
+        return await _detail(session, company_id, entry, history, kind, search)
+    scope = await bank_review.load_risk_scope(session, storage)
+    match_scope = await bank_review.load_match_scope(session, company_id, scope)
+    assessment = match_scope.matches[entry_id]
+    candidates = assessment.candidates
+    if kind is not None or search:
+        keys = await find_manual_keys(session, company_id, kind, search) if search else {
+            key for key in match_scope.index.allocations.records if key[0] == kind
+        }
+        candidates = match_scope.index.candidates(match_scope.facts[entry_id], keys)[:50]
+    current = history[-1] if history else None
+    return BankBusinessLinksRead(
+        entry_id=entry.id, bank_amount=entry.amount, currency="EUR",
+        version=current.version if current else 0,
+        candidates=candidates, match=assessment.match,
+        confirmed=current.link if current and current.action == "CONFIRM" else None,
+        history=history,
     )
 
 
@@ -125,7 +154,7 @@ def compare_amounts(
         )
         if bank_amount * business_amount < 0:
             raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_DIRECTION_MISMATCH", version)
-        difference = bank_amount - business_amount
+        difference = signed_link_difference(bank_amount, business_amount)
     return BankBusinessLinkRead(
         targets=allocations, bank_amount=bank_amount, business_amount=business_amount,
         difference=difference,
@@ -191,6 +220,26 @@ async def confirm_links(
         target=records[target.kind, target.id].target, allocated_amount=target.allocated_amount,
     ) for target in body.targets]
     link = compare_amounts(entry.amount, allocations, version)
+    live_records = await read_match_records(session, company_id)
+    active = await active_allocations(session)
+    historical = await historical_settlement_ids(session, live_records, active)
+    capacity = AllocationIndex(live_records, active, historical)
+    for part in allocations:
+        key = part.target.kind, part.target.id
+        record = records[key]
+        if part.target.amount * entry.amount <= 0:
+            raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_DIRECTION_MISMATCH", version)
+        if any(capacity.overlaps(record, prior.target.kind)
+               for _, prior in capacity.usage(record)):
+            raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_OVERLAPPING_TARGETS", version)
+        available = capacity.available(record)
+        requested = part.allocated_amount
+        if requested is None and part.target.comparable_amount is not None:
+            requested = abs(part.target.comparable_amount)
+        if (requested is not None and available is not None and requested > available
+            or available is None and bool(capacity.usage(record))):
+            raise BankBusinessLinkConflict("BANK_BUSINESS_LINK_CAPACITY_EXCEEDED", version)
+        capacity.add(entry.id, part, record)
     event = _append_revision(session, entry, actor_id, body, "CONFIRM", link)
     await session.flush()
     session.add_all([BankBusinessLinkTarget(
