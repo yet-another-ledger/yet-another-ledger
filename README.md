@@ -6,7 +6,7 @@ Self-hosted invoicing and small-business administration for freelancers and smal
 
 Built with **FastAPI + Vue 3 + PostgreSQL**.
 
-> **Status — pre-1.0 (`v0.17.0`).** Open source and self-hosted. Container images are published to the GitHub Container Registry (GHCR). Expect rough edges and possible breaking changes before `v1.0`.
+> **Status — pre-1.0 (`v0.18.0`).** Open source and self-hosted. Container images are published to the GitHub Container Registry (GHCR). Expect rough edges and possible breaking changes before `v1.0`.
 
 ## Features
 
@@ -19,6 +19,7 @@ Built with **FastAPI + Vue 3 + PostgreSQL**.
 - **Expenses** — receipt inbox for review before posting, AI extraction from image/PDF originals, recurring expenses, bookkeeping fields (paid-by / business-use % / depreciation years), independent P/L inclusion, and NET/GROSS/AUTO cost handling.
 - **Bank ledger (M21)** — import EUR statements, reconcile each account’s balances and coverage, link overlapping evidence, record owner contributions and drawings, and optionally link business records.
 - **Year-end close and income-tax worksheet (M21)** — reconcile the balance sheet and movements in equity, save and compare book versions after reopening, and trace revisions to NL 2026 filing inputs.
+- **Bank review and annual reconciliation (M22)** — search original evidence, confirm or correct matches in batches, follow up exceptions and trace reimbursement returns. Review private funding and distinguish year-end VAT from the current outstanding balance.
 - **Fixed assets (M20)** — register equipment from a saved or new purchase, estimate and confirm residual values, track pending in-service assets and straight-line depreciation, and review annual mixed-use projections. Depreciation flows into Profit & Loss and the dashboard; battery VAT adjustments remain separately confirmed.
 - **AI settings (M20)** — choose Responses or Chat Completions for receipt recognition, external sales, PDF checks and residual estimates. Fresh configurations default to Responses; legacy configurations without an explicit protocol retain Chat Completions. Residual suggestions are optional and remain subject to user review.
 - **External sales** — retain platform and energy originals with their original numbers, review optional AI suggestions, post multi-rate VAT summaries, and audit revisions, credits, settlement differences and voids; revenue can be excluded from P/L while remaining in VAT.
@@ -64,7 +65,7 @@ Open **http://localhost:8000**, register the first (owner) account, and set up T
 
 To stop: `docker compose down` (add `-v` to also drop the database volume).
 
-> `:latest` tracks the newest non-prerelease release. Pin this release by setting `JAI_IMAGE=ghcr.io/yet-another-ledger/yet-another-ledger:0.17.0` in `.env`. To build the image yourself instead of pulling, run `docker build -t ghcr.io/yet-another-ledger/yet-another-ledger:latest .` before `docker compose up -d`.
+> `:latest` tracks the newest non-prerelease release. Pin this release by setting `JAI_IMAGE=ghcr.io/yet-another-ledger/yet-another-ledger:0.18.0` in `.env`. To build the image yourself instead of pulling, run `docker build -t ghcr.io/yet-another-ledger/yet-another-ledger:latest .` before `docker compose up -d`.
 
 ## Configuration
 
@@ -117,9 +118,18 @@ Before upgrading from v0.16.1, back up PostgreSQL and `STORAGE_DIR` together, in
 3. Review the pre-close checks in **Income tax worksheet**, document unknown balances and reconcile movements in equity. The owner can close from 1 January of the following year in Europe/Amsterdam. Closing freezes the books. Further evidence can be attached. To correct book amounts, reopen with a reason and close again.
 4. The NL 2026 worksheet prepares business filing inputs with Dutch labels and English or Chinese explanations. General book figures remain available for unsupported countries or years. Explicit filing revisions retain previous and new values, reason, actor, time and the associated book version. Personal tax calculation and submission to the tax authority remain separate tasks.
 
+### Bank review, private funding and year-end VAT (v0.18.0)
+
+To upgrade from v0.17.0, pause writes and back up PostgreSQL and `STORAGE_DIR` together. Point `JAI_IMAGE` for the app and migration services at the same `0.18.0` image and update any explicit `APP_VERSION` to `0.18.0`. Check the mounted [role provisioning script](docker/postgres-init/provision-application-roles.sh), then run `docker compose pull app db-migration` and `docker compose up -d`. Verify that migrations `0076`–`0082` succeeded and check `/api/health`. Review the effect of historical private expenses on open years. Upgrading does not confirm matches, make payments or close books.
+
+1. In **Bank ledger**, use **Search entries** and expand a row to inspect match reasons and original evidence. Filter by **High confidence**, select rows and preview **Confirm matches**. Check targets and differences before committing. Use **Batch history** to correct eligible rows. Deferring a review preserves annual classification requirements.
+2. In **Owner movements → Review private funding**, check private purchases, unreimbursed mileage and amounts already covered. Eligible uncovered amounts count as owner contributions without creating bank movements. Link excess reimbursement returns to the original reimbursement.
+3. Open **Check VAT balance** from VAT Return or the annual worksheet. Review each quarter and its evidence, preview, then select **Use for year end**. Payable and receivable can coexist. Later bank settlements update outstanding balances and preserve the figures at close.
+4. Open findings from the pre-close checks and return to the same group. While the preceding year remains open, the following opening is provisional. Close the preceding year first.
+
 ## Agent access and upgrades
 
-The current image exposes Streamable HTTP MCP at `/api/v1/mcp` inside the existing app image, with 21 tools, ten scopes and migrations through `0075`, including M18 mileage intake. In **Settings → Agent access**, the MFA-authenticated owner creates a named token, selects its scopes, copies the secret once into the client's private environment, and can revoke it later. Configure the client's HTTP endpoint as `http://127.0.0.1:<JAI-port>/api/v1/mcp` with `Authorization: Bearer <token>` using its private secret configuration. Keep the endpoint on the same host/private network and set JAI's `BASE_URL` separately for browser review links.
+The current image exposes Streamable HTTP MCP at `/api/v1/mcp` inside the existing app image, with 21 tools, ten scopes and migrations through `0082`, including M18 mileage intake. In **Settings → Agent access**, the MFA-authenticated owner creates a named token, selects its scopes, copies the secret once into the client's private environment, and can revoke it later. Configure the client's HTTP endpoint as `http://127.0.0.1:<JAI-port>/api/v1/mcp` with `Authorization: Bearer <token>` using its private secret configuration. Keep the endpoint on the same host/private network and set JAI's `BASE_URL` separately for browser review links.
 
 The v0.14.0 scopes are `receipt:intake`, `customer:read`, `customer:create`, `catalog:read`, `quote:read`, `quote:write_draft`, `invoice:read`, `invoice:write_draft`, `expense:read` and `mileage:create`. Existing tokens retain their original grants; create a replacement token to grant a new scope. Receipt-only access uses `receipt:intake`. The v0.14.0 complete workflow exposes 21 tools across ten scopes, including read-only Expense list/detail and three bounded mileage-intake tools. The earlier `v0.13.0` image remains at 18 tools/nine scopes through migration `0057`; the historical M15 scope remains 16 tools/eight scopes, with the SI4 extension recorded separately. See [M15](docs/plan/milestones/M15.md), [SI4](docs/plan/improvements/SI4.md) and the [client-neutral M18 workflow](docs/plan/milestones/M18-agent-workflow.md). Every call checks authorization, including replay. Each mutation requires a caller-generated stable `request_id`; retry identical arguments with that same ID, and use a new ID for a new operation. Generic CLI clients omit Telegram `source` metadata.
 
@@ -139,7 +149,7 @@ Backend lives in `backend/` (`uv run ...`), frontend in `frontend/` (`npm run ..
 
 ## Roadmap
 
-M0–M21 are accepted within their recorded scopes. **M15 was accepted on 2026-11-09 and is included in v0.12.0**, following historical real receipt intake, automated Codex MCP acceptance and isolated real Hermes CLI validation. Author-skipped and deferred checks remain recorded in the [M15 acceptance conclusion](docs/plan/milestones/M15.md) and [roadmap](docs/plan/roadmap.md).
+M0–M22 are accepted within their recorded scopes. **M15 was accepted on 2026-11-09 and is included in v0.12.0**, following historical real receipt intake, automated Codex MCP acceptance and isolated real Hermes CLI validation. Author-skipped and deferred checks remain recorded in the [M15 acceptance conclusion](docs/plan/milestones/M15.md) and [roadmap](docs/plan/roadmap.md).
 
 The author accepted [M16](docs/plan/milestones/M16.md) on 2026-11-01 on its recorded representative walkthrough scope. External sales bookkeeping, VAT/P&L separation, annual battery private-use adjustment and the incorporated SI3 mileage/profit breakdown are delivered; skipped/unretested paths and known carryovers remain explicitly recorded.
 
@@ -154,6 +164,8 @@ SI1 (document ordering, Quote duplication and server-side Sent copies) was accep
 🟢 **M20 accepted for v0.16.0.** The author accepted the recorded development walkthrough on 2026-11-24, including purchase conversion and registration, mixed-use battery reporting, and live OpenRouter Responses. See the [M20 acceptance conclusion](docs/plan/milestones/M20.md#acceptance-conclusion).
 
 🟢 **M21 accepted for v0.17.0.** The synthetic walkthrough completed on 2026-12-04 covered multi-account imports, close, additional evidence, reopening and filing revisions. The production books will be reviewed separately. See the [M21 acceptance conclusion](docs/plan/milestones/M21.md#acceptance-conclusion).
+
+🟢 **M22 accepted for v0.18.0.** All nine development walkthrough checks passed on 2026-12-18, covering bank review, private funding, VAT reconciliation, pre-close checks and provisional carryforward. Formal close and later changes were verified in isolation. See the [M22 acceptance conclusion](docs/plan/milestones/M22.md#acceptance-conclusion).
 
 ## Documentation
 
