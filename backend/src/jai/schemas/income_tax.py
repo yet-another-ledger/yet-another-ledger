@@ -268,6 +268,9 @@ type BookSupplementInput = Annotated[
 
 
 class BookEvidence(BaseModel):
+    vat_reconciliation_reference: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     kind: BookEvidenceKind
     source_id: str
     reference: str | None
@@ -311,6 +314,9 @@ class BookAmount(BaseModel):
     explanation_key: str
     evidence: list[BookEvidence]
     supplement: BookSupplement | None
+    vat_reconciliation_basis: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     supplement_origin: Literal["local", "inherited"] | None = None
     supplement_status: BookSupplementStatus | None = None
     bank_accounts: list[BookBankAccountCoverage] = Field(default_factory=list)
@@ -429,6 +435,12 @@ class BookSupplementRevisionReference(BaseModel):
 
 
 class BookSupplementChange(BaseModel):
+    previous_vat_reconciliation_basis: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    vat_reconciliation_basis: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     row_id: BookRowId
     position: BookPosition
     previous_decision: BookSupplement | None
@@ -440,6 +452,9 @@ class BookSupplementChange(BaseModel):
 
 
 class BookSupplementRevision(BaseModel):
+    default_vat_reconciliation_reason: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     book_year: BookYearIdentity
     version: int
     previous_version: int

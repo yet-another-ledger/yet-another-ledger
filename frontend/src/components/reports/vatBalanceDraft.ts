@@ -42,7 +42,7 @@ export function periodFromValue(value: string | null): VatPeriod | null {
   return { tax_year: Number(year), quarter: Number(quarter) as VatPeriod['quarter'] }
 }
 
-export type VatFieldError = 'required' | 'decimal' | 'nonNegative' | 'date' | 'text' | 'tooMany' | 'rejected'
+export type VatFieldError = 'required' | 'decimal' | 'nonNegative' | 'date' | 'filingDate' | 'text' | 'tooMany' | 'rejected'
 export const vatFieldErrors: InjectionKey<Ref<Record<string, VatFieldError>>> = Symbol('vatFieldErrors')
 
 function isAmount(amount: string, nonNegative = false) {

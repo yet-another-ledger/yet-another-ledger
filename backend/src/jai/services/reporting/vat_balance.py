@@ -1,5 +1,6 @@
 """Reconcile signed VAT amounts on a single read snapshot."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -26,10 +27,12 @@ from jai.schemas.vat_balance import (
     VatBalancePreview,
     VatBalancePreviewCommand,
     VatBalanceQuarter,
+    VatBalanceSavedBasis,
     VatBalanceSettlement,
     VatBalanceView,
     VatCell,
     VatOpeningItem,
+    VatOpeningItemInput,
     VatPeriod,
     VatQuarterAmount,
     VatQuarterInput,
@@ -38,7 +41,7 @@ from jai.services.bank import read_sources
 from jai.services.bank_evidence_text import display_text
 from jai.services.bank_owner_history import entry_facts, read_vat_classified_entries
 from jai.services.reporting import book_balance, book_close
-from jai.services.reporting.book_balance_sources import ZERO, reference_key
+from jai.services.reporting.book_balance_sources import ZERO, money, reference_key
 from jai.services.reporting.book_close_snapshot import read_active_closes
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.private_funding_sources import digest
@@ -48,6 +51,8 @@ type PeriodKey = tuple[int, Quarter]
 type View = Literal["cutoff", "current"]
 CELLS: tuple[VatCell, VatCell] = ("vat_payable", "vat_receivable")
 QUARTERS: tuple[Quarter, ...] = (1, 2, 3, 4)
+# IncomeTaxEntryAmount supports up to 15 integer digits and two fractional digits.
+MAX_ENTRY_AMOUNT = Decimal("999999999999999.99")
 
 
 class StaleVatBalance(Exception):
@@ -84,7 +89,10 @@ class _Projection:
     settlements: list[VatBalanceSettlement]
     reports: list[VatReturnReport]
     command: VatBalancePreviewCommand
+    opening_items: list[VatOpeningItem]
     close_version: int | None = None
+    carried: dict[PeriodKey, VatOpeningItem] = field(default_factory=dict)
+    filing_adjustments: list[VatAdjustment] = field(default_factory=list)
     issues: list[VatBalanceIssue] = field(default_factory=list)
 
     @property
@@ -141,6 +149,8 @@ def _quarters(projection: _Projection) -> list[VatBalanceQuarter]:
                         "filing_difference", blocking=not decision.difference_evidence,
                         period=period, views=views,
                     )
+                    if decision.filed_on is None or decision.filed_on < _start(_key(period)):
+                        projection.issue("filing_date_required", period=period, views=("current",))
         private_use = report.boxes.box_1d
         if report.warnings or report.correction_warnings:
             projection.issue("calculator_warning", blocking=False, period=period, views=views)
@@ -165,16 +175,49 @@ def _adjustment_periods(adjustment: VatAdjustment) -> list[VatPeriod]:
     ]
 
 
+def _resolve_opening_items(
+    command: VatBalancePreviewCommand | None,
+    saved: VatBalanceSavedBasis | None,
+    carried: dict[PeriodKey, VatOpeningItem],
+) -> list[VatOpeningItem]:
+    items: list[VatOpeningItem] = []
+    supplied_items = command.opening_items if command else saved.opening_items if saved else []
+    for item in supplied_items:
+        frozen = carried.get(_key(item.period))
+        use_frozen = not isinstance(item, VatOpeningItemInput) or item.use_prior_close_consumed
+        consumed = frozen if frozen is not None and use_frozen else item
+        items.append(VatOpeningItem(
+            period=item.period, evidence=item.evidence,
+            amount=frozen.amount if frozen is not None and command is None else item.amount,
+            consumed_bank_ids=consumed.consumed_bank_ids,
+            consumed_adjustment_references=consumed.consumed_adjustment_references,
+        ))
+    supplied = {_key(item.period) for item in items}
+    items.extend(
+        item for period, item in carried.items()
+        if not supplied or (period not in supplied and item.amount == ZERO)
+    )
+    return items
+
+
 def _opening(
     projection: _Projection,
     adjustments: list[VatAdjustment],
     rows: dict[str, tuple[BookAmount, BookAmount]],
 ) -> dict[PeriodKey, VatOpeningItem]:
     opening = {}
+    seen: set[PeriodKey] = set()
     previous_cutoff = projection.sheet.opening_on - timedelta(days=1)
-    for item in projection.command.opening_items:
+    for supplied in projection.command.opening_items:
+        if supplied.use_prior_close_consumed and _key(supplied.period) not in projection.carried:
+            projection.issue("invalid_carry_source", period=supplied.period)
+    for item in projection.opening_items:
         period = _key(item.period)
-        if item.period.tax_year >= projection.year or period in opening:
+        if period in seen:
+            projection.issue("duplicate_opening", period=item.period)
+            continue
+        seen.add(period)
+        if item.period.tax_year >= projection.year:
             projection.issue("invalid_carry", period=item.period)
             continue
         opening[period] = item
@@ -189,10 +232,23 @@ def _opening(
         }
         bank_ids = set(item.consumed_bank_ids)
         consumed_adjustments = set(map(reference_key, item.consumed_adjustment_references))
+        carried = projection.carried.get(period)
+        if carried:
+            expected_bank = set(carried.consumed_bank_ids)
+            expected_adjustments = set(map(reference_key, carried.consumed_adjustment_references))
+            if item.amount != carried.amount:
+                projection.issue("invalid_carry", period=item.period)
         if (bank_ids != expected_bank or len(bank_ids) != len(item.consumed_bank_ids)
                 or consumed_adjustments != expected_adjustments
                 or len(consumed_adjustments) != len(item.consumed_adjustment_references)):
             projection.issue("consumed_mismatch", period=item.period)
+    for period, item in projection.carried.items():
+        if period not in opening:
+            projection.issue("invalid_carry", period=item.period)
+    if projection.carried:
+        for period, item in opening.items():
+            if period not in projection.carried:
+                projection.issue("invalid_carry", period=item.period)
     totals = _pair([item.amount for item in opening.values()])
     for cell, total in zip(CELLS, totals, strict=True):
         book_opening = rows[cell][0]
@@ -205,11 +261,13 @@ def _opening(
 
 
 def _read_adjustments(
-    projection: _Projection, through: date, view: View,
+    projection: _Projection, through: date, view: View, *,
+    additional: tuple[VatAdjustment, ...] = (),
 ) -> list[VatAdjustment]:
     adjustments: list[VatAdjustment] = []
     seen: set[str] = set()
-    applicable = (adj for adj in projection.command.adjustments if adj.effective_on <= through)
+    inputs = [*projection.command.adjustments, *projection.filing_adjustments, *additional]
+    applicable = (adj for adj in inputs if adj.effective_on <= through)
     for adjustment in sorted(applicable, key=lambda adj: adj.effective_on):
         ref = adjustment.evidence.reference
         key = reference_key(ref)
@@ -223,6 +281,44 @@ def _read_adjustments(
             adjustments.append(adjustment)
         seen.add(key)
     return adjustments
+
+
+def _successor_effects(
+    projection: _Projection, later: list[VatAdjustment], periods: set[PeriodKey],
+    submitted: list[VatAdjustment],
+) -> tuple[tuple[VatAdjustment, ...], bool]:
+    existing = {
+        reference_key(adj.evidence.reference): adj
+        for adj in [*projection.command.adjustments, *projection.filing_adjustments]
+    }
+    submitted_refs = {reference_key(adj.evidence.reference) for adj in submitted}
+    effects = []
+    conflicts = False
+    for adj in later:
+        ref = reference_key(adj.evidence.reference)
+        if (previous := existing.get(ref)) is not None:
+            facts = {"period", "offset_period", "effective_on", "amount"}
+            identical = previous.model_dump(include=facts) == adj.model_dump(include=facts)
+            if not identical or ref in submitted_refs:
+                projection.issue(
+                    "duplicate_adjustment", adjustment_reference=adj.evidence.reference,
+                    views=("current",),
+                )
+                conflicts |= ref in submitted_refs
+            continue
+        existing[ref] = adj
+        # A later offset can pair this obligation with a period that belongs only
+        # to the successor view. Keep the signed leg for the original period.
+        offset_period = adj.offset_period
+        if offset_period is not None:
+            if _key(adj.period) not in periods:
+                adj = adj.model_copy(update={
+                    "period": offset_period, "offset_period": None, "amount": -adj.amount,
+                })
+            elif _key(offset_period) not in periods:
+                adj = adj.model_copy(update={"offset_period": None})
+        effects.append(adj)
+    return tuple(effects), conflicts
 
 
 @dataclass
@@ -244,6 +340,7 @@ class _Effect:
     legs: tuple[tuple[PeriodKey, Decimal], ...]
     entry_id: UUID | None = None
     adjustment_reference: str | None = None
+    filing_variance: bool = False
 
 
 def _effects(
@@ -263,7 +360,9 @@ def _effects(
         if on is None:
             projection.issue("missing_booking", period=period, entry_id=row.entry_id, views=(view,))
             continue
-        if on <= prior_day and period.tax_year < projection.year:
+        carried = opening.get(_key(period))
+        if (on <= prior_day and period.tax_year < projection.year
+                or carried and row.entry_id in carried.consumed_bank_ids):
             continue
         if row.source_currency != projection.sheet.currency:
             projection.issue(
@@ -281,15 +380,37 @@ def _effects(
         if adj.effective_on > through:
             continue
         periods = _adjustment_periods(adj)
-        if adj.effective_on <= prior_day and all(_key(period) in opening for period in periods):
+        if adj.effective_on > prior_day and any(
+            (carried := opening.get(_key(period))) is not None
+            and reference_key(adj.evidence.reference) in map(
+                reference_key, carried.consumed_adjustment_references,
+            )
+            for period in periods
+        ):
+            projection.issue(
+                "duplicate_adjustment", adjustment_reference=adj.evidence.reference,
+                views=(view,),
+            )
+            continue
+        consumed = tuple(
+            _key(period) in opening and adj.effective_on <= prior_day for period in periods
+        )
+        if all(consumed):
+            continue
+        if any(consumed):
+            projection.issue(
+                "invalid_adjustment", adjustment_reference=adj.evidence.reference, views=(view,),
+            )
             continue
         amounts = (adj.amount, -adj.amount) if adj.offset_period else (adj.amount,)
         effects.append(_Effect(
             adj.effective_on, tuple(zip(map(_key, periods), amounts, strict=True)),
             adjustment_reference=adj.evidence.reference,
+            filing_variance=adj in projection.filing_adjustments,
         ))
     return sorted(effects, key=lambda value: (
-        value.on, str(value.entry_id or ""), value.adjustment_reference or "",
+        value.on, not value.filing_variance, str(value.entry_id or ""),
+        value.adjustment_reference or "",
     ))
 
 
@@ -302,10 +423,14 @@ def _apply(
         code: IssueCode | None = None
         if item is None or effect.on < _start(period):
             code = "unmatched_period"
-        elif not item.amount or (item.amount > 0) == (amount > 0):
-            code = "direction_conflict"
-        elif abs(amount) > abs(item.running):
-            code = "overpayment"
+        elif not effect.filing_variance:
+            if not item.running or (item.running > 0) == (amount > 0):
+                code = (
+                    "overpayment" if not item.running and item.amount
+                    and (item.amount > 0) != (amount > 0) else "direction_conflict"
+                )
+            elif abs(amount) > abs(item.running):
+                code = "overpayment"
         if code:
             failures.append((period, code))
     if failures:
@@ -367,9 +492,9 @@ def _view(
         through=through, basis=digest(
             source_basis, through, [item.model_dump_json() for item in results],
             [q.model_dump_json() for q in quarters], effects,
-            [adj.model_dump_json() for adj in projection.command.adjustments
-             if adj.effective_on <= through],
-        ), payable=None if incomplete else payable, receivable=None if incomplete else receivable,
+            [adj.model_dump_json() for adj in adjustments],
+        ), payable=None if incomplete else money(payable),
+        receivable=None if incomplete else money(receivable),
         kind="incomplete" if incomplete else "reconciled", items=results,
     )
 
@@ -389,8 +514,10 @@ def _manual_reference_conflict(projection: _Projection, reference: str) -> bool:
 def _manual_or_frozen(
     projection: _Projection, cutoff: VatBalanceView, current: VatBalanceView,
     rows: dict[str, tuple[BookAmount, BookAmount]],
+    frozen_basis: VatBalanceSavedBasis | None,
+    *, freeze: bool = True, apply_manual: bool = True,
 ) -> None:
-    manual = projection.command.manual_balance
+    manual = projection.command.manual_balance if apply_manual else None
     if manual is not None and _manual_reference_conflict(projection, manual.evidence.reference):
         projection.issue("duplicate_evidence", views=("cutoff", "current"))
         cutoff.payable = cutoff.receivable = current.payable = current.receivable = None
@@ -418,7 +545,7 @@ def _manual_or_frozen(
                 manual.current_payable, manual.current_receivable, manual.current_evidence,
             )):
                 projection.issue("manual_review", views=("current",))
-    if projection.close_version is None:
+    if not freeze or projection.close_version is None:
         return
     recorded_cells = [rows[cell][1] for cell in CELLS]
     frozen = tuple(cell.amount for cell in recorded_cells)
@@ -434,8 +561,12 @@ def _manual_or_frozen(
                 projection.issue("closed_difference", cell=cell)
     cutoff.payable, cutoff.receivable = frozen
     cutoff.kind = "frozen"
-    cutoff.items = []
-    cutoff.basis = digest(projection.sheet.basis_version, projection.close_version, frozen)
+    if frozen_basis is None:
+        cutoff.items = []
+        cutoff.basis = digest(projection.sheet.basis_version, projection.close_version, frozen)
+    else:
+        cutoff.items = frozen_basis.cutoff.items
+        cutoff.basis = frozen_basis.cutoff.basis
 
 
 def _relevant(
@@ -500,16 +631,77 @@ async def read(
 ) -> VatBalancePreview:
     await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     await set_rls_company(session, company_id)
+    return await project_on_snapshot(session, company_id, year, command, now=now)
+
+
+def duplicates_filing_variance(adj: VatAdjustment, filing: list[VatAdjustment]) -> bool:
+    return any(
+        adj.offset_period is None and adj.period == item.period
+        and adj.amount == item.amount and adj.effective_on == item.effective_on
+        and reference_key(adj.evidence.reference) == reference_key(item.evidence.reference)
+        for item in filing
+    )
+
+
+def _filing_variances(
+    projection: _Projection, quarters: list[VatBalanceQuarter],
+) -> list[VatAdjustment]:
+    filing = list(projection.filing_adjustments)
+    for row in quarters:
+        quarter = row.decision
+        if (
+            not isinstance(quarter, VatQuarterAmount)
+            or quarter.filed_amount is None or quarter.filed_amount == quarter.amount
+            or quarter.filed_on is None or quarter.filed_on <= projection.sheet.closing_on
+            or quarter.difference_evidence is None
+        ):
+            continue
+        period = VatPeriod(tax_year=projection.year, quarter=quarter.quarter)
+        amount = money(quarter.filed_amount - quarter.amount)
+        if abs(amount) > MAX_ENTRY_AMOUNT:
+            projection.issue(
+                "amount_out_of_range", period=period,
+                adjustment_reference=quarter.difference_evidence.reference, views=("current",),
+            )
+        else:
+            filing.append(VatAdjustment(
+                period=period, effective_on=quarter.filed_on, amount=amount,
+                evidence=quarter.difference_evidence,
+            ))
+    return filing
+
+
+async def project_on_snapshot(
+    session: AsyncSession, company_id: UUID, year: int,
+    command: VatBalancePreviewCommand | None = None, *, now: datetime | None = None,
+    sheet: BookBalanceSheet | None = None,
+) -> VatBalancePreview:
+    from jai.services.reporting.vat_balance_save import (
+        cell_revisions,
+        effective_basis,
+        financial_basis,
+        later_adjustments,
+        latest,
+        opening_from_snapshot,
+        successor_adjustments,
+    )
+
     today = (now or book_close.current_close_time()).astimezone(book_close.CLOSE_TIMEZONE).date()
     identity = book_balance.identify_book_year(company_id, year)
     close = (await read_active_closes(session, [year])).get(year)
     if close:
         sheet = close.snapshot.worksheet.balance_sheet
-    else:
+    elif sheet is None:
         sheet = (await book_balance.project_book_on_snapshot(
             session, identity, book_close.read_prior_close_basis,
             recognition_through=min(today, date(year, 12, 31)),
         )).worksheet.balance_sheet
+    assert sheet is not None
+    latest_basis = await latest(session, identity)
+    frozen_basis = close.snapshot.vat_basis if close else None
+    closing_version = close.version if close else None
+    saved = effective_basis(latest_basis, frozen_basis, closing_version)
+    carried = await opening_from_snapshot(session, sheet.opening_basis)
     company = await session.get(Company, company_id)
     assert company is not None
     tiers = await get_setting(
@@ -522,14 +714,19 @@ async def read(
     ]
     settlements = _relevant(await _read_settlements(session), year, today)
     calculation_bases = [digest(report.model_dump_json()) for report in reports]
-    closing_version = close.version if close else None
     book_basis = digest(sheet.basis_version, sheet.supplement_version, closing_version)
-    vat_basis = digest(book_basis, calculation_bases, [
+    basis_revision = latest_basis.revision.version if latest_basis else 0
+    inherited, inherited_filing = await later_adjustments(session, sheet.opening_basis)
+    vat_basis = digest(book_basis, calculation_bases, basis_revision, [
         # Reference-only classification revisions remain visible as evidence.
         # The financial preview follows the period, signed amount and booking fact.
         row.model_dump_json(exclude={"revision", "reference"}) for row in settlements
         if row.booking_on is None or row.booking_on <= sheet.closing_on
     ])
+    inherited_cutoff = [adj.model_dump_json() for adj in [*inherited, *inherited_filing]
+                        if adj.effective_on <= sheet.closing_on]
+    if inherited_cutoff:
+        vat_basis = digest(vat_basis, inherited_cutoff)
     current_basis = digest(vat_basis, today, [
         row.model_dump_json() for row in settlements
         if row.booking_on is None or row.booking_on <= today
@@ -540,20 +737,80 @@ async def read(
         raise StaleVatBalance(VatBalanceConflictDetail(
             book_basis=book_basis, vat_basis=vat_basis, rows=list(CELLS),
         ))
-    projection = _Projection(
-        sheet, today, settlements, reports, command or VatBalancePreviewCommand(
-            expected_book_basis=book_basis, expected_vat_basis=vat_basis,
-        ), closing_version,
+    effective = command or VatBalancePreviewCommand(
+        expected_book_basis=book_basis, expected_vat_basis=vat_basis,
+        quarters=[q.decision for q in saved.quarters if q.decision] if saved else [],
+        adjustments=saved.adjustments if saved else [],
+        manual_balance=saved.manual_balance if saved else None,
     )
+    opening_items = _resolve_opening_items(command, saved, carried)
+    projection = _Projection(
+        sheet, today, settlements, reports, effective, opening_items,
+        closing_version, carried, inherited_filing,
+    )
+    quarters = _quarters(projection)
+    filing = _filing_variances(projection, quarters)
+    projection.filing_adjustments = filing
+
+    inherited_references = {
+        reference_key(adj.evidence.reference) for adj in [*inherited, *inherited_filing]
+    }
+    filing_references = Counter(reference_key(adj.evidence.reference) for adj in filing)
+    reserved_references = inherited_references | filing_references.keys()
+    inherited = [adj for adj in inherited if not duplicates_filing_variance(adj, filing)]
+    own_adjustments = [
+        adj for adj in effective.adjustments if not duplicates_filing_variance(adj, filing)
+    ]
+    own_references = Counter(reference_key(adj.evidence.reference) for adj in effective.adjustments)
+    reference_conflicts = [
+        adj.evidence.reference for adj in effective.adjustments
+        if own_references[reference_key(adj.evidence.reference)] > 1
+        or (reference_key(adj.evidence.reference) in reserved_references
+            and not duplicates_filing_variance(adj, filing))
+    ]
+    inherited_conflicts = [
+        adj.evidence.reference for adj in inherited
+        if reference_key(adj.evidence.reference) in filing_references
+    ]
+    filing_conflicts = [
+        adj.evidence.reference for adj in filing
+        if filing_references[reference_key(adj.evidence.reference)] > 1
+    ]
+    effective = effective.model_copy(update={"adjustments": [
+        *own_adjustments, *inherited,
+    ]})
+    projection.command = effective
+    conflicts = dict.fromkeys([*reference_conflicts, *inherited_conflicts, *filing_conflicts])
     if company.country_code != "NL" or sheet.currency != "EUR":
         projection.issue("unsupported_basis")
-    if close:
+    if close and frozen_basis is None:
         projection.issue("legacy_close", blocking=False)
     rows = _rows(sheet)
-    quarters = _quarters(projection)
     cutoff_adjustments = _read_adjustments(projection, sheet.closing_on, "cutoff")
-    current_adjustments = _read_adjustments(projection, today, "current")
     opening = _opening(projection, cutoff_adjustments, rows)
+    current_periods = set(opening) | {
+        (year, quarter.quarter) for quarter in quarters
+        if isinstance(quarter.decision, VatQuarterAmount)
+    }
+    successor = await successor_adjustments(session, year, today, current_periods)
+    submitted = [
+        *command.adjustments, *(adj for adj in filing if adj.period.tax_year == year),
+    ] if command else []
+    successor_effects, successor_conflicts = _successor_effects(
+        projection, successor, current_periods, submitted,
+    )
+    current_adjustments = _read_adjustments(
+        projection, today, "current", additional=successor_effects,
+    )
+    reported_conflicts = {
+        reference_key(issue.adjustment_reference) for issue in projection.issues
+        if issue.code == "duplicate_adjustment" and issue.adjustment_reference is not None
+    }
+    for reference in conflicts:
+        if reference_key(reference) not in reported_conflicts:
+            projection.issue(
+                "duplicate_adjustment", adjustment_reference=reference, views=("current",),
+            )
     # A new January booking must never alter this split or the source basis of
     # the December view.
     cutoff = _view(
@@ -562,7 +819,32 @@ async def read(
     current = _view(
         projection, "current", today, opening, quarters, current_adjustments, current_basis,
     )
-    _manual_or_frozen(projection, cutoff, current, rows)
+    _manual_or_frozen(projection, cutoff, current, rows, None, freeze=False)
+    for cell, amount in zip(CELLS, (cutoff.payable, cutoff.receivable), strict=True):
+        if amount is not None and amount > MAX_ENTRY_AMOUNT:
+            projection.issue("amount_out_of_range", cell=cell, views=("cutoff",))
+    confirmed_financial_basis = financial_basis(
+        sheet, cutoff, quarters, settlements, cutoff_adjustments, opening_items,
+    )
+    saveable = cutoff.kind in {"reconciled", "manual"} and not conflicts and not successor_conflicts
+    if any(issue.blocking and (
+        issue.code in {
+            "duplicate_opening", "duplicate_quarter", "duplicate_adjustment", "amount_out_of_range",
+            "filing_date_required", "invalid_carry_source",
+        }
+        or effective.manual_balance is not None and issue.code == "filing_difference"
+    ) for issue in projection.issues):
+        saveable = False
+    if close:
+        if saveable and frozen_basis and frozen_basis.financial_basis != confirmed_financial_basis:
+            projection.issue("closed_difference", views=("cutoff",))
+        saveable = bool(
+            saveable and frozen_basis and frozen_basis.financial_basis == confirmed_financial_basis
+        )
+        _manual_or_frozen(projection, cutoff, current, rows, frozen_basis, apply_manual=False)
+    if any(issue.code == "filing_date_required" for issue in projection.issues):
+        current.payable = current.receivable = None
+        current.kind = "incomplete"
     cells = []
     for cell, proposal in zip(CELLS, (cutoff.payable, cutoff.receivable), strict=True):
         opening_cell, existing = rows[cell]
@@ -570,7 +852,7 @@ async def read(
             item.period for item in cutoff.items
             if item.residual is not None
             and (item.residual > 0 if cell == "vat_payable" else item.residual < 0)
-        ] if cutoff.kind == "reconciled" else []
+        ] if cutoff.kind in {"reconciled", "frozen"} else []
         cells.append(VatBalanceCell(
             row=cell, opening=opening_cell, existing=existing, proposed=proposal,
             difference=(
@@ -580,18 +862,42 @@ async def read(
             detail_reference=str(uuid5(identity.id, f"vat-balance/{cell}")), periods=periods,
         ))
     replacement_required = not close and any(
-        cell.proposed is not None and cell.existing.amount is not None
-        and cell.proposed != cell.existing.amount for cell in cells
+        cell.proposed is not None and (
+            cell.existing.status == "not_applicable" or
+            cell.existing.amount is not None and cell.proposed != cell.existing.amount
+        ) for cell in cells
     )
     book_difference, proposed_book_difference = _book_differences(sheet, cutoff)
+    references = await cell_revisions(session, identity) if saved and not close else {}
     return VatBalancePreview(
         year=year, currency=sheet.currency, book_basis=book_basis, vat_basis=vat_basis,
         active_close_version=closing_version, opening_basis=sheet.opening_basis, quarters=quarters,
         settlements=settlements,
-        adjustments=current_adjustments if today >= sheet.closing_on else cutoff_adjustments,
+        adjustments=(
+            own_adjustments if command is None else [
+                adj for adj in (
+                    current_adjustments if today >= sheet.closing_on else cutoff_adjustments
+                ) if adj in own_adjustments
+            ]
+        ),
+        inherited_adjustments=inherited,
+        filing_adjustments=filing,
         manual_balance=projection.command.manual_balance,
         cutoff=cutoff, current=current, cells=cells, issues=projection.issues,
         book_difference=book_difference, proposed_book_difference=proposed_book_difference,
         replacement_required=replacement_required,
         replacement_confirmed=replacement_required and projection.command.confirm_replacement,
+        opening_items=opening_items,
+        carried_opening_periods=[item.period for item in carried.values()],
+        saved_revision=saved.revision if saved else None,
+        can_save=saveable,
+        requires_reconfirmation=bool(not close and saved and (
+            not saveable or confirmed_financial_basis != saved.financial_basis
+            or any(
+                references.get(cell.row) != saved.revision.cell_revisions.get(cell.row)
+                or cell.proposed != cell.existing.amount
+                for cell in cells
+            )
+        )),
+        cutoff_financial_basis=confirmed_financial_basis,
     )

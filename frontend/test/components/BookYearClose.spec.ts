@@ -780,6 +780,128 @@ describe('formal book close and reasoned reopen', () => {
   })
 })
 
+describe('frozen VAT period details', () => {
+  it.each([false, true])('expands focusable details in both languages on the comparison=%s route', async (comparison) => {
+    const reference = 'Review synthetic quarter working paper ' + 'R'.repeat(160)
+    const userReason = en.vatBalance.defaultReason
+    const bankEntry = '10000000-0000-4000-8000-000000000051'
+    const period = { tax_year: 2026, quarter: 4 as const }
+    const baseQuarter = {
+      calculated: '126.40', private_use: '0', private_use_complete: true, private_use_missing_inputs: [],
+      calculation_basis: 'q', calculation_difference: null, filing_difference: null, warnings: [],
+    }
+    const evidence = { reference, explanation: 'Synthetic corroboration' }
+    const basis = {
+      revision: {
+        version: 1, previous_version: null, book_revision: 2, close_version: null, cell_revisions: {},
+        actor_id: savedVersion.metadata.actor_id, saved_at: '2027-01-03T13:00:00+01:00',
+        reason: 'Confirmed annual VAT reconciliation', default_reason: true,
+      },
+      financial_basis: 'synthetic-financial-basis', manual_balance: null,
+      opening_items: [], adjustments: [], cells: [],
+      quarters: [
+        { ...baseQuarter, quarter: 1, decision: null },
+        { ...baseQuarter, quarter: 2, decision: { quarter: 2, kind: 'estimate', amount: '0.00', evidence } },
+        { ...baseQuarter, quarter: 3, decision: { quarter: 3, kind: 'not_applicable', evidence } },
+        { ...baseQuarter, quarter: 4, decision: { quarter: 4, kind: 'filed', amount: '126.00', evidence } },
+      ],
+      cutoff: {
+        through: '2026-12-31', basis: 'cutoff', kind: 'reconciled', payable: '26.00', receivable: '0.00',
+        items: [{
+          period, amount: '126.00', residual: '26.00',
+          applied_bank_ids: [bankEntry], applied_adjustment_references: [],
+        }],
+      },
+      settlements: [{
+        period, entry_id: bankEntry, amount: '-100.00', revision: 1, source_id: 'bank',
+        classification: 'VAT_PAYMENT', booking_on: '2026-12-31', reference, source_currency: 'EUR',
+      }],
+    } satisfies S['VatBalanceSavedBasis']
+    const path = comparison ? '/2/compare/1' : '/1'
+    if (comparison) {
+      respond(`${api}/versions${path}`, {
+        book_year: readyPreview.book_year, previous: savedVersion.metadata, current: newerVersion.metadata,
+        filing_rows_comparable: true, source_changes: [], changes: [],
+        previous_vat_basis: basis, current_vat_basis: {
+          ...basis, revision: { ...basis.revision, reason: userReason, default_reason: false },
+        },
+      } satisfies S['BookCloseVersionComparison'])
+    } else {
+      respond(`${api}/versions${path}`, { ...savedVersion, vat_basis: basis })
+    }
+    const { view, i18n } = await open(`${versions}${path}`)
+    const card = view.get('.vat-history')
+    const toggle = card.get<HTMLButtonElement>('button[aria-expanded]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.element.tabIndex).toBe(0)
+    toggle.element.focus()
+    expect(document.activeElement).toBe(toggle.element)
+    // happy-dom does not synthesize the native button click on Enter.
+    await toggle.trigger('keydown', { key: 'Enter', code: 'Enter' })
+    toggle.element.click()
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(card.text()).toContain(en.vatBalance.defaultReason)
+    for (const kind of Object.values(en.vatBalance.quarterKind)) expect(card.text()).toContain(kind)
+    expect(card.text()).toContain(en.vatBalance.signedBookAmount + '126.00')
+    expect(card.text()).toContain(en.vatBalance.signedBookAmount + '0.00')
+    expect(card.text()).toContain(en.vatBalance.signedResidual + '26.00')
+    expect(card.text()).toContain(en.vatBalance.settlementAmount + ' -100.00')
+    expect(card.get(`a[href*="entry=${bankEntry}"]`).text()).toContain(reference)
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(toggle.text()).toBe(zh.vatBalance.itemDetails)
+    expect(card.text()).toContain(zh.vatBalance.defaultReason)
+    for (const kind of Object.values(zh.vatBalance.quarterKind)) expect(card.text()).toContain(kind)
+    expect(card.text()).toContain(zh.vatBalance.signedResidual + '26.00')
+    if (comparison) {
+      expect(view.findAll('.vat-history')[1]?.text()).toContain(userReason)
+      expect(view.findAll('.vat-history')[1]?.text()).not.toContain(zh.vatBalance.defaultReason)
+    }
+  })
+})
+
+it('localizes captured VAT supplement decisions by origin across before and after values', async () => {
+  const basis = en.vatBalance.supplementBasis
+  const reason = en.vatBalance.defaultReason
+  const decision = {
+    kind: 'amount', amount: '126.00', mode: 'documented_balance',
+    basis, source_reference: 'SYNTH-VAT',
+  } satisfies S['BookSupplement']
+  const change = {
+    row_id: 'vat_payable', position: 'closing', previous_decision: decision, decision,
+  } satisfies S['BookSupplementChange']
+  const revision = {
+    book_year: savedVersion.book_year, version: 1, previous_version: 0,
+    basis_version: savedVersion.metadata.basis_version, actor_id: savedVersion.metadata.actor_id,
+    reason, saved_at: savedVersion.metadata.closed_at,
+  } satisfies Omit<S['BookSupplementRevision'], 'changes'>
+  respond(`${api}/versions/1`, {
+    ...savedVersion,
+    at_close_evidence: {
+      ...savedVersion.at_close_evidence,
+      book_supplement_revisions: [
+        { ...revision, default_vat_reconciliation_reason: true,
+          changes: [{ ...change, vat_reconciliation_basis: true }] },
+        { ...revision, version: 2, previous_version: 1,
+          changes: [{ ...change, previous_vat_reconciliation_basis: true }] },
+      ],
+    },
+  })
+  const { view, i18n } = await open(`${versions}/1`)
+  const details = view.get<HTMLDetailsElement>('[data-captured-evidence="book-revisions"]')
+  details.element.open = true
+  const decisions = details.findAll('.revision-fields dd')
+  expect(decisions.map(node => node.text().includes(basis))).toEqual([true, true, true, true])
+  i18n.global.locale.value = 'zh'
+  await flushPromises()
+  expect(decisions.map(node => node.text().includes(zh.vatBalance.supplementBasis)))
+    .toEqual([false, true, true, false])
+  expect(decisions.map(node => node.text().includes(basis))).toEqual([true, false, false, true])
+  expect(details.findAll('li > p:first-of-type').map(node => node.text()))
+    .toEqual([zh.vatBalance.defaultReason, reason])
+})
+
 describe('saved annual book comparison', () => {
   it.each([false, true])('displays frozen funding source comparison when changed=%s', async (changed) => {
     const totals = {

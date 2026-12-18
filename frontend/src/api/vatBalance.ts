@@ -1,9 +1,12 @@
-import { get, post } from './http'
+import { get, post, put } from './http'
 import type { components } from './schema'
 
 type Schema = components['schemas']
 
 export type VatBalance = Schema['VatBalancePreview']
+export type VatBalanceSavedBasis = Schema['VatBalanceSavedBasis']
+export type VatBalanceSaveCommand = Schema['VatBalanceSaveCommand']
+export type VatBalanceConflict = Schema['VatBalanceConflict']
 export type VatBalanceCommand = Schema['VatBalancePreviewCommand']
 export type VatEvidence = Schema['VatEvidence']
 export type VatPeriod = Schema['VatPeriod']
@@ -20,4 +23,8 @@ export function fetchVatBalance(year: number) {
 
 export function previewVatBalance(year: number, draft: VatBalanceCommand) {
   return post<VatBalance>(`${path(year)}/preview`, draft)
+}
+
+export function saveVatBalance(year: number, draft: VatBalanceSaveCommand) {
+  return put<VatBalance>(path(year), draft)
 }

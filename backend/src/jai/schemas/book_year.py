@@ -33,12 +33,14 @@ from jai.schemas.income_tax import (
     IncomeTaxSourceKind,
 )
 from jai.schemas.private_funding import BookOwnerFundingTotals
+from jai.schemas.vat_balance import VatBalanceSavedBasis
 
 type BookYearState = Literal["open", "closed"]
 BookYearTransitionConflictCode = Literal[
     "version_conflict", "basis_conflict", "book_close_not_ready", "book_year_not_closed",
     "reopen_successor_first", "command_id_conflict",
 ]
+
 type BookCloseIssueCode = Literal[
     "too_early", "already_closed", "opening_undocumented", "predecessor_not_closed",
     "bank_boundary_missing",
@@ -48,15 +50,15 @@ type BookCloseIssueCode = Literal[
     "accounting_basis_unavailable", "profit_loss_input_needs_review", "classification_unresolved",
     "import_conflicts_with_books", "import_needed_for_books", "pending_import",
     "optional_business_link_missing", "filing_edition_unavailable", "filing_inputs_pending",
-    "private_funding_basis_missing", "private_funding_overlap",
+    "private_funding_basis_missing", "private_funding_overlap", "vat_balance_reconfirmation",
 ]
 type BookCloseSourceKind = Literal[
     "book_year", "book_row", "bank_source", "bank_import", "bank_entry", "fixed_asset",
-    "income_tax_row", "filing", "private_funding",
+    "income_tax_row", "filing", "private_funding", "vat_balance",
 ]
 type BookCloseResolutionKind = Literal[
     "book_year", "worksheet", "book_amount", "bank_source", "bank_import",
-    "bank_entry", "fixed_asset", "income_tax_row", "filing", "private_funding",
+    "bank_entry", "fixed_asset", "income_tax_row", "filing", "private_funding", "vat_balance",
 ]
 type BookBankCoverageStatus = Literal[
     "verified", "documented", "not_yet_open", "closed", "unresolved"
@@ -291,6 +293,10 @@ class BookCloseOwnerMovementChange(BaseModel):
 
 
 class BookCloseVersionComparison(BaseModel):
+    previous_vat_basis: VatBalanceSavedBasis | None = None
+    current_vat_basis: VatBalanceSavedBasis | None = None
+    vat_basis_changed: bool = False
+    vat_evidence_changed: bool = False
     book_year: BookYearIdentity
     previous: BookCloseVersionSummary
     current: BookCloseVersionSummary
@@ -391,6 +397,8 @@ class BookCloseSubsequentVatEvidence(BaseModel):
 
 
 class BookCloseVersionDetail(BaseModel):
+    vat_basis: VatBalanceSavedBasis | None = None
+    subsequent_vat_basis_revisions: list[VatBalanceSavedBasis] = Field(default_factory=list)
     book_year: BookYearIdentity
     metadata: BookCloseVersionSummary
     worksheet: AnnualIncomeTaxWorksheet

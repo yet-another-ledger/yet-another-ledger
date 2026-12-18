@@ -17,6 +17,7 @@ import {
 } from '../../components/reports/bookYearNavigation'
 import BookCloseComparison from '../../components/reports/BookCloseComparison.vue'
 import BookYearCoverage from '../../components/reports/BookYearCoverage.vue'
+import VatBalanceHistory from '../../components/reports/VatBalanceHistory.vue'
 import BookYearEvidence from '../../components/reports/BookYearEvidence.vue'
 import BookYearReadiness from '../../components/reports/BookYearReadiness.vue'
 import BookYearReopenAudit from '../../components/reports/BookYearReopenAudit.vue'
@@ -144,7 +145,8 @@ watch([() => route.hash, state], ([hash, current]) => {
     || hash.startsWith('#' + bookBankEntryAnchorPrefix)
     || hash.startsWith('#' + bookOwnerMovementAnchorPrefix)
     || hash.startsWith('#' + bookBankAccountAnchorPrefix)
-  if (!isEvidenceSource && !evidenceSections.some(section => section.anchor === hash)) return
+  if (!isEvidenceSource && hash !== '#vat-basis-at-close'
+    && !evidenceSections.some(section => section.anchor === hash)) return
   const evidence = document.getElementById(hash.slice(1))
   const details = isEvidenceSource ? evidence?.closest('details') : null
   if (details) details.open = true
@@ -412,6 +414,15 @@ async function confirmTransition() {
         </section>
         <BookYearCoverage :coverage="state.data.coverage" />
         <BookYearEvidence :detail="state.data" />
+        <section v-if="state.data.vat_basis" aria-labelledby="vat-basis-at-close">
+          <h2 id="vat-basis-at-close" tabindex="-1">{{ t('vatBalance.history') }}</h2>
+          <VatBalanceHistory :basis="state.data.vat_basis" />
+          <template v-if="state.data.subsequent_vat_basis_revisions?.length">
+            <h3>{{ t('bookYear.subsequentEvidence') }}</h3>
+            <VatBalanceHistory v-for="basis in state.data.subsequent_vat_basis_revisions"
+              :key="basis.revision.version" :basis="basis" />
+          </template>
+        </section>
         <IncomeTaxWorksheet :key="state.data.metadata.id" :snapshot="state.data.worksheet" />
       </template>
       <BookCloseComparison v-else-if="state.kind === 'comparison'" :comparison="state.data" />

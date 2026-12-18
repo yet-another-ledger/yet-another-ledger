@@ -1,23 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { dateEnUS, dateZhCN, enUS, zhCN, NConfigProvider, NAlert, NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NForm, NSpace, NSpin, NTag } from 'naive-ui'
+import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import { ApiError } from '../../api/http'
-import { fetchVatBalance, previewVatBalance, type VatBalance, type VatManualDraft } from '../../api/vatBalance'
+import { fetchVatBalance, previewVatBalance, saveVatBalance, type VatBalance, type VatBalanceConflict, type VatBalanceSaveCommand, type VatManualDraft } from '../../api/vatBalance'
 import { formatDate } from '../../utils/date'
+import { secureUuid } from '../../utils/uuid'
 import RouteButton from '../RouteButton.vue'
+import BookYearClosedAlert from './BookYearClosedAlert.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import VatBalanceAdditionalInputs from './VatBalanceAdditionalInputs.vue'
 import VatBalanceQuarterEditor from './VatBalanceQuarterEditor.vue'
 import { annualWorksheetLink, bankEntryLink, bookVersionLink } from './bookYearNavigation'
+import { useVatReconciliationText } from './useVatReconciliationText'
 import {
-  blankQuarters, previewInputs, rejectedVatFields, vatFieldErrors,
+  blankQuarters, periodValue, previewInputs, rejectedVatFields, vatFieldErrors,
   type AdjustmentForm, type OpeningForm, type VatFieldError,
 } from './vatBalanceDraft'
 
 const props = defineProps<{ year: number; inWorksheet?: boolean; bookVersion?: string; disabled?: boolean }>()
-const emit = defineEmits<{ editBook: [row: 'vat_payable' | 'vat_receivable'] }>()
+const emit = defineEmits<{ editBook: [row: 'vat_payable' | 'vat_receivable']; saved: [] }>()
+const route = useRoute()
 const { t, locale } = useI18n()
+const { vatBasisText } = useVatReconciliationText()
 const chinese = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const prefix = useId()
 const expanded = ref(false)
@@ -27,7 +34,11 @@ const trigger = ref<InstanceType<typeof NButton>>()
 const basis = ref<VatBalance | null>(null)
 const result = ref<VatBalance | null>(null)
 const pending = ref(false)
-const error = ref<'failed' | 'stale' | 'invalid' | null>(null)
+const error = ref<'failed' | 'stale' | 'invalid' | 'saveFailed' | 'closed' | 'duplicate' | null>(null)
+const conflictRows = ref<VatBalanceConflict['detail']['rows']>([])
+const closedYearConflict = ref<ClosedBookYearConflict | null>(null)
+const saved = ref<number | null>(null)
+const saveStatus = ref<HTMLElement>()
 const quarters = ref(blankQuarters())
 const opening = ref<OpeningForm[]>([])
 const adjustments = ref<AdjustmentForm[]>([])
@@ -40,9 +51,60 @@ const displayed = computed(() => result.value ?? basis.value)
 const submitted = ref('')
 const draftKey = computed(() => JSON.stringify([quarters.value, opening.value, adjustments.value, manual.value]))
 const draftChanged = computed(() => !!result.value && submitted.value !== draftKey.value)
-const canConfirm = computed(() => !!result.value?.replacement_required && !draftChanged.value && !pending.value && !error.value)
+const canConfirm = computed(() => !!result.value?.replacement_required && !draftChanged.value
+  && !pending.value && !error.value && !closedYearConflict.value)
 let request = 0
 let draftRevision = 0
+let loadedDraft = false
+let retry: VatBalanceSaveCommand | null = null
+
+function hydrate(data: VatBalance) {
+  for (const [index, item] of quarters.value.entries()) {
+    const decision = data.quarters[index]?.decision
+    if (!decision) continue
+    item.kind = decision.kind
+    item.evidence = { ...decision.evidence }
+    item.differenceEvidence = decision.difference_evidence ? { ...decision.difference_evidence } : null
+    if (decision.kind !== 'not_applicable') {
+      item.amount = decision.amount
+      item.filedAmount = decision.filed_amount ?? ''
+      item.filedOn = decision.filed_on ?? null
+      item.paymentReference = decision.payment_reference ?? ''
+    }
+  }
+  const carriedPeriods = new Set(data.carried_opening_periods?.map(periodValue))
+  opening.value = (data.opening_items ?? []).map(({ period, amount, evidence, ...consumed }) => {
+    const value = periodValue(period)
+    return carriedPeriods.has(value)
+      ? { period: value, amount, evidence, use_prior_close_consumed: true }
+      : { period: value, amount, evidence, ...consumed }
+  })
+  adjustments.value = data.adjustments.map(item => ({
+    ...item, period: periodValue(item.period),
+    offset_period: item.offset_period ? periodValue(item.offset_period) : null,
+  }))
+  manual.value = data.manual_balance ? structuredClone(data.manual_balance) : null
+}
+
+const canSave = computed(() => !!result.value?.can_save && !draftChanged.value && !props.disabled
+  && !pending.value && !closedYearConflict.value && (!error.value || error.value === 'saveFailed')
+  && (!result.value.replacement_required || confirmed.value))
+
+function clearError() {
+  error.value = null
+  conflictRows.value = []
+  closedYearConflict.value = null
+}
+
+function showConflict(reason: ApiError) {
+  closedYearConflict.value = readClosedBookYearConflict(reason)
+  if (closedYearConflict.value) return
+  const body = reason.detail as Partial<VatBalanceConflict> | null
+  const detail = body?.detail
+  conflictRows.value = detail?.rows ?? []
+  error.value = detail?.code === 'vat_balance_closed' ? 'closed'
+    : detail?.code === 'vat_balance_duplicate_evidence' ? 'duplicate' : 'stale'
+}
 
 async function showInvalid(errors: Record<string, VatFieldError>) {
   error.value = 'invalid'
@@ -62,17 +124,28 @@ async function showInvalid(errors: Record<string, VatFieldError>) {
 async function load() {
   const token = ++request
   pending.value = true
-  error.value = null
+  clearError()
+  retry = null
   fieldErrors.value = {}
   result.value = null
   confirmed.value = false
   try {
     const data = await fetchVatBalance(props.year)
-    if (token === request) basis.value = data
+    if (token === request) {
+      basis.value = data
+      if (!loadedDraft) hydrate(data)
+      loadedDraft = true
+    }
   } catch {
     if (token === request) error.value = 'failed'
   } finally {
     if (token === request) pending.value = false
+  }
+}
+
+function closeWithEscape(event: KeyboardEvent) {
+  if (expanded.value && (event.target === heading.value || event.target === event.currentTarget)) {
+    void toggle()
   }
 }
 
@@ -92,11 +165,13 @@ watch([() => props.year, () => props.bookVersion], ([year], [previousYear]) => {
   ++request
   basis.value = result.value = null
   submitted.value = ''
-  error.value = null
+  clearError()
   pending.value = false
   fieldErrors.value = {}
   confirmed.value = false
   if (year !== previousYear) {
+    loadedDraft = false
+    saved.value = null
     quarters.value = blankQuarters()
     opening.value = []
     adjustments.value = []
@@ -106,6 +181,10 @@ watch([() => props.year, () => props.bookVersion], ([year], [previousYear]) => {
   if (expanded.value) void load()
 })
 
+watch([() => route?.hash, () => props.inWorksheet], ([hash, inWorksheet]) => {
+  if (hash === '#book-vat-balance' && inWorksheet && !expanded.value) void toggle()
+}, { immediate: true, flush: 'post' })
+
 function setConfirmation(value: boolean) {
   confirmed.value = value
   if (!value && result.value?.replacement_confirmed) result.value.replacement_confirmed = false
@@ -113,6 +192,8 @@ function setConfirmation(value: boolean) {
 
 watch(draftKey, () => {
   ++draftRevision
+  retry = null
+  saved.value = null
   setConfirmation(false)
   if (error.value === 'invalid') error.value = null
   fieldErrors.value = {}
@@ -122,17 +203,20 @@ async function preview() {
   if (!basis.value || pending.value) return
   const { inputs, errors, fields } = previewInputs(quarters.value, opening.value, adjustments.value, manual.value)
   if (Object.keys(errors).length) {
+    clearError()
     confirmed.value = false
     await showInvalid(errors)
     return
   }
   const token = ++request
+  retry = null
+  saved.value = null
   const sent = draftKey.value
   const sentRevision = draftRevision
   const confirmReplacement = canConfirm.value && confirmed.value
   const comparedBasis = result.value?.cutoff.basis
   pending.value = true
-  error.value = null
+  clearError()
   fieldErrors.value = {}
   try {
     const data = await previewVatBalance(props.year, {
@@ -143,6 +227,18 @@ async function preview() {
       submitted.value = sent
       confirmed.value = confirmReplacement && comparedBasis === data.cutoff.basis && sentRevision === draftRevision
       result.value = { ...data, replacement_confirmed: data.replacement_confirmed && confirmed.value }
+      if (sentRevision === draftRevision) {
+        const filingErrors: Record<string, VatFieldError> = {}
+        for (const issue of data.issues) {
+          if (issue.code === 'filing_date_required' && issue.period) {
+            filingErrors[`q${issue.period.quarter}-filed-date`] = 'filingDate'
+          }
+        }
+        if (Object.keys(filingErrors).length) {
+          pending.value = false
+          await showInvalid(filingErrors)
+        }
+      }
     }
   } catch (reason) {
     if (token === request) {
@@ -151,10 +247,53 @@ async function preview() {
       if (reason instanceof ApiError && reason.status === 422) {
         pending.value = false
         await showInvalid(rejectedVatFields(reason.detail, fields))
+      } else if (reason instanceof ApiError && reason.status === 409) {
+        showConflict(reason)
       } else {
-        error.value = reason instanceof ApiError && reason.status === 409 ? 'stale' : 'failed'
+        error.value = 'failed'
       }
     }
+  } finally {
+    if (token === request) pending.value = false
+  }
+}
+async function save() {
+  if (!basis.value || !result.value || !canSave.value) return
+  const { inputs } = previewInputs(quarters.value, opening.value, adjustments.value, manual.value)
+  const command = retry ?? {
+    ...inputs,
+    expected_book_basis: result.value.book_basis,
+    expected_vat_basis: result.value.vat_basis,
+    expected_cutoff_basis: result.value.cutoff.basis,
+    command_id: secureUuid(),
+    confirm_replacement: confirmed.value,
+  }
+  retry = command
+  const token = ++request
+  pending.value = true
+  clearError()
+  try {
+    const data = await saveVatBalance(props.year, command)
+    if (token !== request) return
+    basis.value = data
+    result.value = null
+    retry = null
+    confirmed.value = false
+    saved.value = data.saved_revision?.version ?? null
+    await nextTick()
+    saveStatus.value?.focus()
+    emit('saved')
+  } catch (reason) {
+    if (token !== request) return
+    if (reason instanceof ApiError && reason.status === 409) {
+      showConflict(reason)
+      retry = null
+      confirmed.value = false
+    } else {
+      error.value = 'saveFailed'
+    }
+    await nextTick()
+    content.value?.querySelector<HTMLElement>('[data-vat-error]')?.focus()
   } finally {
     if (token === request) pending.value = false
   }
@@ -163,19 +302,31 @@ async function preview() {
 
 <template>
   <NConfigProvider :locale="chinese ? zhCN : enUS" :date-locale="chinese ? dateZhCN : dateEnUS">
-  <section class="vat-balance" :aria-labelledby="expanded ? prefix + '-heading' : undefined">
+  <section :id="inWorksheet ? 'book-vat-balance' : undefined" class="vat-balance" tabindex="-1" :aria-labelledby="expanded ? prefix + '-heading' : undefined" @keydown.esc="closeWithEscape">
     <NButton ref="trigger" :aria-expanded="expanded" :aria-controls="prefix + '-content'" @click="toggle">
       {{ t(expanded ? 'vatBalance.hide' : 'vatBalance.open') }}
     </NButton>
     <div v-if="expanded" :id="prefix + '-content'" ref="content" class="vat-balance-content">
       <h3 :id="prefix + '-heading'" ref="heading" tabindex="-1">{{ t('vatBalance.open') }}</h3>
       <p>{{ t('vatBalance.purpose') }}</p>
-      <NAlert v-if="error" type="error" role="alert" tabindex="-1" data-vat-error>
+      <BookYearClosedAlert v-if="closedYearConflict" :conflict="closedYearConflict" tabindex="-1" data-vat-error />
+      <NAlert v-else-if="error" type="error" role="alert" tabindex="-1" data-vat-error>
         {{ t('vatBalance.error.' + error) }}
+        <ul v-if="conflictRows.length">
+          <li v-for="row in conflictRows" :key="row">{{ t('incomeTax.balance.rows.' + row) }}</li>
+        </ul>
+        <RouteButton v-if="error === 'closed' && basis?.active_close_version"
+          :to="bookVersionLink(year, basis.active_close_version, '#vat-basis-at-close')" wrap>
+          {{ t('vatBalance.viewHistory') }}
+        </RouteButton>
         <NButton v-if="error !== 'invalid'" size="small" :loading="pending" @click="load">
           {{ t('vatBalance.reload') }}
         </NButton>
       </NAlert>
+      <p v-if="saved" ref="saveStatus" tabindex="-1" role="status">{{ t('vatBalance.saved', { version: saved }) }}</p>
+      <NAlert v-if="basis?.requires_reconfirmation" type="warning">{{ t('vatBalance.reconfirm') }}</NAlert>
+      <NAlert v-if="result?.active_close_version && result.issues.some(issue => issue.code === 'closed_difference')"
+        type="warning">{{ t('vatBalance.error.closed') }}</NAlert>
       <NAlert v-if="draftChanged" type="warning" role="status">{{ t('vatBalance.draftChanged') }}</NAlert>
       <NSpace v-if="pending" align="center" role="status">
         <NSpin size="small" />
@@ -184,8 +335,8 @@ async function preview() {
       <template v-if="basis && displayed">
         <NSpace v-if="displayed.active_close_version" align="center">
           <NTag type="info">{{ t('vatBalance.frozen') }}</NTag>
-          <RouteButton :to="bookVersionLink(year, displayed.active_close_version)" wrap>
-            {{ t('bookYear.version', { version: displayed.active_close_version }) }}
+          <RouteButton :to="bookVersionLink(year, displayed.active_close_version, '#vat-basis-at-close')" wrap>
+            {{ t(displayed.saved_revision ? 'vatBalance.viewHistory' : 'bookYear.version', { version: displayed.active_close_version }) }}
           </RouteButton>
         </NSpace>
         <div class="vat-balance-grid">
@@ -251,8 +402,9 @@ async function preview() {
                 <dt>{{ t('vatBalance.proposed') }}</dt><dd><IncomeTaxAmount :amount="cell.proposed" /></dd>
                 <dt>{{ t('vatBalance.difference') }}</dt><dd><IncomeTaxAmount :amount="cell.difference" /></dd>
               </dl>
+              <p v-if="displayed.saved_revision">{{ t('vatBalance.detailReference') }} · {{ cell.detail_reference }}</p>
               <p v-for="source in cell.opening.evidence" :key="source.source_id">
-                {{ source.reference || t(source.explanation_key) }}
+                {{ vatBasisText(source.reference ?? '', source.vat_reconciliation_reference) || t(source.explanation_key) }}
               </p>
               <RouteButton v-if="!inWorksheet" :to="annualWorksheetLink(year, `book-row-${cell.row}-closing`)" wrap>
                 {{ t('vatBalance.openWorksheetRow') }}
@@ -288,7 +440,9 @@ async function preview() {
                 {{ t('vatBalance.issue.' + issue.code) }}
                 <span v-if="issue.period"> · {{ t('vatBalance.period', { year: issue.period.tax_year, quarter: issue.period.quarter }) }}</span>
                 <span v-if="issue.cell"> · {{ t('incomeTax.balance.rows.' + issue.cell) }}</span>
-                <span v-if="issue.entry_id"> · {{ issue.entry_id }}</span>
+                <RouteButton v-if="issue.entry_id" :to="bankEntryLink(issue.entry_id)" size="tiny" wrap>
+                  {{ t('vatBalance.bankEntry') }}
+                </RouteButton>
                 <span v-if="issue.adjustment_reference"> · {{ issue.adjustment_reference }}</span>
                 · {{ issue.views.map(view => t('vatBalance.' + view)).join(' / ') }}
               </li>
@@ -315,7 +469,7 @@ async function preview() {
         </NCollapse>
 
         <div>
-          <NForm :disabled="pending" @submit.prevent>
+          <NForm :disabled="pending || disabled" @submit.prevent>
             <p>{{ t('vatBalance.signedHelp') }}</p>
             <div class="vat-balance-grid">
               <div v-for="(quarter, index) in displayed.quarters" :key="quarter.quarter">
@@ -336,8 +490,11 @@ async function preview() {
             <VatBalanceAdditionalInputs v-model:opening="opening" v-model:adjustments="adjustments" v-model:sections="sections"
               v-model:manual="manual" :basis="basis" :prefix="prefix" />
             <NSpace wrap class="vat-actions">
-              <NButton type="primary" attr-type="button" :loading="pending" :disabled="pending || error === 'stale'" @click="preview">
+              <NButton type="primary" attr-type="button" :loading="pending" :disabled="pending || error === 'stale' || disabled" @click="preview">
                 {{ t('vatBalance.preview') }}
+              </NButton>
+              <NButton v-if="result?.can_save" type="success" attr-type="button" :disabled="!canSave" @click="save">
+                {{ t(result.active_close_version ? 'vatBalance.saveEvidence' : 'vatBalance.save') }}
               </NButton>
               <NButton attr-type="button" :disabled="pending" @click="load">{{ t('vatBalance.reload') }}</NButton>
             </NSpace>

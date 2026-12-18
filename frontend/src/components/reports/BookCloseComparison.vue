@@ -6,6 +6,7 @@ import type { BookCloseVersionComparison } from '../../api/bookYears'
 import {
   bookAccrualSourceAnchor, bookBankAccountAnchor, bookBankEntryAnchor, bookOwnerMovementAnchor, bookVersionLink,
 } from './bookYearNavigation'
+import VatBalanceHistory from './VatBalanceHistory.vue'
 import BookYearTime from './BookYearTime.vue'
 import BookOwnerFundingTotals from './BookOwnerFundingTotals.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
@@ -83,6 +84,18 @@ function rowLabel(change: BookCloseVersionComparison['changes'][number]) {
         <BookOwnerFundingTotals v-if="comparison[`${side}_owner_funding`]"
           :funding="comparison[`${side}_owner_funding`]!" />
         <p v-else>{{ t('privateFunding.legacySnapshot') }}</p>
+      </template>
+    </section>
+
+    <section v-if="comparison.previous_vat_basis || comparison.current_vat_basis"
+      aria-labelledby="book-comparison-vat">
+      <h2 id="book-comparison-vat">{{ t('vatBalance.history') }}</h2>
+      <p v-if="comparison.vat_basis_changed">{{ t('vatBalance.basisChanged') }}</p>
+      <p v-if="comparison.vat_evidence_changed">{{ t('vatBalance.evidenceChanged') }}</p>
+      <template v-for="side in sides" :key="side">
+        <h3>{{ t('bookYear.version', { version: comparison[side].version }) }}</h3>
+        <VatBalanceHistory v-if="comparison[`${side}_vat_basis`]" :basis="comparison[`${side}_vat_basis`]!" />
+        <p v-else>{{ t('vatBalance.issue.legacy_close') }}</p>
       </template>
     </section>
 

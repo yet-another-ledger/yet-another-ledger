@@ -152,6 +152,16 @@ async function load(selectedYear: number, savedKind: WorksheetEdit['kind'] | nul
   }
 }
 
+async function refreshVatBook(selectedYear: number) {
+  const generation = ++loadGeneration
+  try {
+    const result = await fetchIncomeTaxWorksheet(selectedYear)
+    if (generation === loadGeneration) liveWorksheet.value = result
+  } catch {
+    if (generation === loadGeneration) failed.value = true
+  }
+}
+
 function loadYear(selectedYear: number | null) {
   if (!isValidYear(selectedYear) || busy.value || editing.value) return
   if (selectedYear === readYear(route.query.year)) {
@@ -352,6 +362,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         />
 
         <IncomeTaxBalanceSheet
+          @saved="refreshVatBook(worksheet.balance_sheet.book_year.year)"
           :sheet="worksheet.balance_sheet"
           :filing-rows="filingRows"
           :disabled="!!editing"

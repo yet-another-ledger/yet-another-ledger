@@ -281,7 +281,7 @@ async def test_refund_history_immutable_and_incompatible_with_business_links(
     async with admin_session_maker() as admin:
         await admin.execute(text(
             "GRANT UPDATE, DELETE, TRUNCATE ON bank_classification_vat, "
-            "book_close_vat_evidence TO jai_app"
+            "book_close_vat_evidence, annual_vat_settlement TO jai_app"
         ))
         await admin.commit()
     async with runtime_session_maker() as session:
@@ -291,7 +291,7 @@ async def test_refund_history_immutable_and_incompatible_with_business_links(
         for statement in (
             "UPDATE bank_classification_vat SET quarter = 3",
             "DELETE FROM bank_classification_vat",
-            "TRUNCATE bank_classification_vat, book_close_vat_evidence",
+            "TRUNCATE bank_classification_vat, book_close_vat_evidence, annual_vat_settlement",
         ):
             await set_rls_company(session, company)
             with pytest.raises(DBAPIError, match="append-only"):

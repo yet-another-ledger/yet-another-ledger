@@ -12,9 +12,11 @@ import BookYearDecision from './BookYearDecision.vue'
 import BookYearExpenseAttachment from './BookYearExpenseAttachment.vue'
 import BookYearTime from './BookYearTime.vue'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
+import { useVatReconciliationText } from './useVatReconciliationText'
 
 const props = defineProps<{ detail: BookCloseVersionDetail }>()
 const { t } = useI18n()
+const { vatBasisText, vatReasonText } = useVatReconciliationText()
 const captured = computed(() => props.detail.at_close_evidence)
 const hasCaptured = computed(() => Object.values(captured.value).some(items => items?.length))
 const filingLabels = computed(() => new Map(props.detail.worksheet.rows.map(row => [row.id, row.label])))
@@ -41,7 +43,7 @@ function bookLabel(id: string) {
               <RouterLink v-if="evidence.bank_import_id" :to="bankImportLink(evidence.bank_import_id)">
                 {{ evidence.reference ?? evidence.source_id }}
               </RouterLink>
-              <span v-else>{{ evidence.reference ?? evidence.source_id }}</span>
+              <span v-else>{{ vatBasisText(evidence.reference ?? evidence.source_id, evidence.vat_reconciliation_reference) }}</span>
               <span v-if="evidence.effective_on"> · <time :datetime="evidence.effective_on">{{ evidence.effective_on }}</time></span>
               <span v-if="evidence.period_start || evidence.period_end"> · {{ evidence.period_start ?? '—' }} – {{ evidence.period_end ?? '—' }}</span>
               <span v-if="evidence.amount !== null"> · <IncomeTaxAmount :amount="evidence.amount" /></span>
@@ -153,16 +155,16 @@ function bookLabel(id: string) {
           <strong>{{ t('bookYear.revisionChange', { before: revision.previous_version, after: revision.version }) }}</strong>
           · <BookYearTime :value="revision.saved_at" />
           · {{ t('bookYear.actor') }} <code>{{ revision.actor_id }}</code>
-          <p>{{ revision.reason }}</p>
+          <p>{{ vatReasonText(revision.reason, revision.default_vat_reconciliation_reason) }}</p>
           <p>{{ t('incomeTax.basisReference') }} · <code>{{ revision.basis_version }}</code></p>
           <ul>
             <li v-for="change in revision.changes" :key="`${change.row_id}-${change.position}`">
               <strong>{{ bookLabel(change.row_id) }} · {{ t(`incomeTax.balance.position.${change.position}`) }}</strong>
               <dl class="revision-fields">
                 <dt>{{ t('bookYear.before') }}</dt>
-                <dd><BookYearDecision :decision="change.previous_decision" /></dd>
+                <dd><BookYearDecision :decision="change.previous_decision" :vat-reconciliation-basis="change.previous_vat_reconciliation_basis" /></dd>
                 <dt>{{ t('bookYear.after') }}</dt>
-                <dd><BookYearDecision :decision="change.decision" /></dd>
+                <dd><BookYearDecision :decision="change.decision" :vat-reconciliation-basis="change.vat_reconciliation_basis" /></dd>
               </dl>
             </li>
           </ul>

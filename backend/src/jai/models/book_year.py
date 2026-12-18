@@ -71,6 +71,7 @@ class BookSupplementRevisionRecord(Base):
     previous_version: Mapped[int | None]
     basis_version: Mapped[str] = mapped_column(String(64))
     opening_provenance: Mapped[dict[str, object]] = mapped_column(JSONB)
+    default_vat_reconciliation_reason: Mapped[bool | None]
     reason: Mapped[str] = mapped_column(Text)
     actor_id: Mapped[UUID]
     saved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -103,6 +104,8 @@ class BookSupplementDecisionRecord(Base):
     version: Mapped[int] = mapped_column(primary_key=True)
     row_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     position: Mapped[str] = mapped_column(String(8), primary_key=True)
+    previous_vat_reconciliation_basis: Mapped[bool | None]
+    vat_reconciliation_basis: Mapped[bool | None]
     previous_kind: Mapped[str | None] = mapped_column(String(16))
     previous_mode: Mapped[str | None] = mapped_column(String(20))
     previous_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 3))

@@ -5,9 +5,11 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import type { BookAmount, BookEvidence } from '../../api/incomeTax'
 import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import { bankAccountLink, useBookBankAccountDisplay } from './useBookBankAccountDisplay'
+import { useVatReconciliationText } from './useVatReconciliationText'
 
 const props = defineProps<{ value: BookAmount; year: number; detailed?: boolean }>()
 const { t } = useI18n()
+const { vatBasisText } = useVatReconciliationText()
 const formatBankAccount = useBookBankAccountDisplay()
 const open = ref(false)
 const bankAccountsById = computed(() => new Map(props.value.bank_accounts?.map(account => [account.source_id, account])))
@@ -38,7 +40,7 @@ function evidenceReference(evidence: BookEvidence) {
   const accountId = bankEvidenceAccountId(evidence)
   return accountId
     ? formatBankAccount(accountId, bankAccountsById.value.get(accountId), evidence.reference)
-    : evidence.reference || evidence.source_id
+    : vatBasisText(evidence.reference || evidence.source_id, evidence.vat_reconciliation_reference)
 }
 
 function sourceLink(evidence: BookEvidence): RouteLocationRaw | undefined {
@@ -136,7 +138,7 @@ function sourceLink(evidence: BookEvidence): RouteLocationRaw | undefined {
             </template>
           </template>
           <dt>{{ t('incomeTax.balance.editor.evidenceBasis') }}</dt>
-          <dd>{{ value.supplement.basis }}</dd>
+          <dd>{{ vatBasisText(value.supplement.basis, value.vat_reconciliation_basis) }}</dd>
           <dt>{{ t('incomeTax.supplement.reference') }}</dt>
           <dd>{{ value.supplement.source_reference }}</dd>
         </template>

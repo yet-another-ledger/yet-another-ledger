@@ -4590,7 +4590,8 @@ export interface paths {
         };
         /** Get Vat Balance */
         get: operations["get_vat_balance_api_v1_reports_income_tax__year__vat_balance_get"];
-        put?: never;
+        /** Save Vat Balance */
+        put: operations["save_vat_balance_api_v1_reports_income_tax__year__vat_balance_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -8934,6 +8935,8 @@ export interface components {
             /** Evidence */
             evidence: components["schemas"]["BookEvidence"][];
             supplement: components["schemas"]["BookSupplement"] | null;
+            /** Vat Reconciliation Basis */
+            vat_reconciliation_basis?: boolean | null;
             /** Supplement Origin */
             supplement_origin?: ("local" | "inherited") | null;
             supplement_status?: components["schemas"]["BookSupplementStatus"] | null;
@@ -9433,7 +9436,7 @@ export interface components {
             period_end?: string | null;
         };
         /** @enum {string} */
-        BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending" | "private_funding_basis_missing" | "private_funding_overlap";
+        BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending" | "private_funding_basis_missing" | "private_funding_overlap" | "vat_balance_reconfirmation";
         /** BookCloseOwnerMovementChange */
         BookCloseOwnerMovementChange: {
             /**
@@ -9484,7 +9487,7 @@ export interface components {
             bank_source_id?: string | null;
         };
         /** @enum {string} */
-        BookCloseResolutionKind: "book_year" | "worksheet" | "book_amount" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding";
+        BookCloseResolutionKind: "book_year" | "worksheet" | "book_amount" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding" | "vat_balance";
         /** BookCloseRowEvidence */
         BookCloseRowEvidence: {
             row_id: components["schemas"]["BookRowId"];
@@ -9508,7 +9511,7 @@ export interface components {
             bank_import_id?: string | null;
         };
         /** @enum {string} */
-        BookCloseSourceKind: "book_year" | "book_row" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding";
+        BookCloseSourceKind: "book_year" | "book_row" | "bank_source" | "bank_import" | "bank_entry" | "fixed_asset" | "income_tax_row" | "filing" | "private_funding" | "vat_balance";
         /** BookCloseSubsequentEvidence */
         BookCloseSubsequentEvidence: {
             /**
@@ -9621,6 +9624,18 @@ export interface components {
         };
         /** BookCloseVersionComparison */
         BookCloseVersionComparison: {
+            previous_vat_basis?: components["schemas"]["VatBalanceSavedBasis"] | null;
+            current_vat_basis?: components["schemas"]["VatBalanceSavedBasis"] | null;
+            /**
+             * Vat Basis Changed
+             * @default false
+             */
+            vat_basis_changed?: boolean;
+            /**
+             * Vat Evidence Changed
+             * @default false
+             */
+            vat_evidence_changed?: boolean;
             book_year: components["schemas"]["BookYearIdentity"];
             previous: components["schemas"]["BookCloseVersionSummary"];
             current: components["schemas"]["BookCloseVersionSummary"];
@@ -9649,6 +9664,9 @@ export interface components {
         };
         /** BookCloseVersionDetail */
         BookCloseVersionDetail: {
+            vat_basis?: components["schemas"]["VatBalanceSavedBasis"] | null;
+            /** Subsequent Vat Basis Revisions */
+            subsequent_vat_basis_revisions?: components["schemas"]["VatBalanceSavedBasis"][];
             book_year: components["schemas"]["BookYearIdentity"];
             metadata: components["schemas"]["BookCloseVersionSummary"];
             worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];
@@ -9803,6 +9821,8 @@ export interface components {
         };
         /** BookEvidence */
         BookEvidence: {
+            /** Vat Reconciliation Reference */
+            vat_reconciliation_reference?: boolean | null;
             kind: components["schemas"]["BookEvidenceKind"];
             /** Source Id */
             source_id: string;
@@ -9909,6 +9929,10 @@ export interface components {
         BookSupplement: components["schemas"]["BookAmountSupplement-Output"] | components["schemas"]["BookNotApplicableSupplement"];
         /** BookSupplementChange */
         BookSupplementChange: {
+            /** Previous Vat Reconciliation Basis */
+            previous_vat_reconciliation_basis?: boolean | null;
+            /** Vat Reconciliation Basis */
+            vat_reconciliation_basis?: boolean | null;
             row_id: components["schemas"]["BookRowId"];
             position: components["schemas"]["BookPosition"];
             previous_decision: components["schemas"]["BookSupplement"] | null;
@@ -9966,6 +9990,8 @@ export interface components {
         BookSupplementIssueCode: "invalid_position" | "duplicate_edit" | "duplicate_evidence" | "no_change" | "negative_amount" | "native_evidence_conflict" | "prior_close_locked" | "bank_allocation_required" | "invalid_bank_allocation";
         /** BookSupplementRevision */
         BookSupplementRevision: {
+            /** Default Vat Reconciliation Reason */
+            default_vat_reconciliation_reason?: boolean | null;
             book_year: components["schemas"]["BookYearIdentity"];
             /** Version */
             version: number;
@@ -15911,7 +15937,7 @@ export interface components {
             lines: components["schemas"]["InvoiceLineInput"][];
         };
         /** @enum {string} */
-        IssueCode: "unsupported_basis" | "legacy_close" | "unknown_opening" | "opening_mismatch" | "before_opening_cutoff" | "invalid_carry" | "consumed_mismatch" | "unknown_quarter" | "duplicate_quarter" | "calculation_difference" | "filing_difference" | "calculator_warning" | "incomplete_1d" | "missing_period" | "missing_booking" | "currency_mismatch" | "unmatched_period" | "direction_conflict" | "overpayment" | "duplicate_adjustment" | "invalid_adjustment" | "closed_difference" | "manual_review" | "duplicate_evidence";
+        IssueCode: "unsupported_basis" | "legacy_close" | "unknown_opening" | "opening_mismatch" | "before_opening_cutoff" | "invalid_carry" | "invalid_carry_source" | "duplicate_opening" | "consumed_mismatch" | "unknown_quarter" | "duplicate_quarter" | "calculation_difference" | "filing_difference" | "filing_date_required" | "calculator_warning" | "incomplete_1d" | "missing_period" | "missing_booking" | "currency_mismatch" | "unmatched_period" | "direction_conflict" | "overpayment" | "duplicate_adjustment" | "invalid_adjustment" | "amount_out_of_range" | "closed_difference" | "manual_review" | "duplicate_evidence";
         /** LaterFundingConflict */
         LaterFundingConflict: {
             /**
@@ -18880,9 +18906,9 @@ export interface components {
             /**
              * Code
              * @default vat_balance_stale
-             * @constant
+             * @enum {string}
              */
-            code?: "vat_balance_stale";
+            code?: "vat_balance_stale" | "vat_balance_invalid" | "vat_balance_replacement_required" | "vat_balance_closed" | "vat_balance_command_conflict" | "vat_balance_duplicate_evidence";
             /** Book Basis */
             book_basis: string;
             /** Vat Basis */
@@ -18911,7 +18937,7 @@ export interface components {
             amount: string;
             /** Residual */
             residual: string | null;
-            opening_item?: components["schemas"]["VatOpeningItem-Output"] | null;
+            opening_item?: components["schemas"]["VatOpeningItem"] | null;
             /** Previous Cutoff */
             previous_cutoff?: string | null;
             /** Source Close Id */
@@ -18940,6 +18966,10 @@ export interface components {
             settlements: components["schemas"]["VatBalanceSettlement"][];
             /** Adjustments */
             adjustments: components["schemas"]["VatAdjustment-Output"][];
+            /** Inherited Adjustments */
+            inherited_adjustments?: components["schemas"]["VatAdjustment-Output"][];
+            /** Filing Adjustments */
+            filing_adjustments?: components["schemas"]["VatAdjustment-Output"][];
             manual_balance: components["schemas"]["VatManualBalance-Output"] | null;
             cutoff: components["schemas"]["VatBalanceView"];
             current: components["schemas"]["VatBalanceView"];
@@ -18955,6 +18985,26 @@ export interface components {
             replacement_required: boolean;
             /** Replacement Confirmed */
             replacement_confirmed: boolean;
+            saved_revision?: components["schemas"]["VatBalanceRevision"] | null;
+            /**
+             * Requires Reconfirmation
+             * @default false
+             */
+            requires_reconfirmation?: boolean;
+            /**
+             * Can Save
+             * @default false
+             */
+            can_save?: boolean;
+            /** Opening Items */
+            opening_items?: components["schemas"]["VatOpeningItem"][];
+            /** Carried Opening Periods */
+            carried_opening_periods?: components["schemas"]["VatPeriod"][];
+            /**
+             * Cutoff Financial Basis
+             * @default
+             */
+            cutoff_financial_basis?: string;
         };
         /**
          * VatBalancePreviewCommand
@@ -18986,7 +19036,7 @@ export interface components {
             /** Quarters */
             quarters?: components["schemas"]["VatQuarterInput-Input"][];
             /** Opening Items */
-            opening_items?: components["schemas"]["VatOpeningItem-Input"][];
+            opening_items?: components["schemas"]["VatOpeningItemInput"][];
             /** Adjustments */
             adjustments?: components["schemas"]["VatAdjustment-Input"][];
             manual_balance?: components["schemas"]["VatManualBalance-Input"] | null;
@@ -19016,6 +19066,101 @@ export interface components {
             decision: components["schemas"]["VatQuarterInput-Output"] | null;
             /** Warnings */
             warnings: string[];
+        };
+        /** VatBalanceRevision */
+        VatBalanceRevision: {
+            /** Version */
+            version: number;
+            /** Previous Version */
+            previous_version: number | null;
+            /** Book Revision */
+            book_revision: number;
+            /** Close Version */
+            close_version: number | null;
+            /**
+             * Actor Id
+             * Format: uuid
+             */
+            actor_id: string;
+            /**
+             * Saved At
+             * Format: date-time
+             */
+            saved_at: string;
+            /** Reason */
+            reason: string;
+            /** Default Reason */
+            default_reason?: boolean | null;
+            /** Cell Revisions */
+            cell_revisions: {
+                [key: string]: components["schemas"]["BookSupplementRevisionReference"] | null;
+            };
+        };
+        /**
+         * VatBalanceSaveCommand
+         * @example {
+         *       "command_id": "75811df8-4396-4bdb-93ef-a1d4efaf04a9",
+         *       "confirm_replacement": true,
+         *       "expected_book_basis": "book-basis-from-get",
+         *       "expected_cutoff_basis": "cutoff-basis-from-preview",
+         *       "expected_vat_basis": "vat-basis-from-get",
+         *       "manual_balance": {
+         *         "evidence": {
+         *           "explanation": "Approved reconciliation",
+         *           "reference": "SYNTH-VAT"
+         *         },
+         *         "payable": "126.00",
+         *         "receivable": "80.00"
+         *       }
+         *     }
+         */
+        VatBalanceSaveCommand: {
+            /** Expected Book Basis */
+            expected_book_basis: string;
+            /** Expected Vat Basis */
+            expected_vat_basis: string;
+            /** Quarters */
+            quarters?: components["schemas"]["VatQuarterInput-Input"][];
+            /** Opening Items */
+            opening_items?: components["schemas"]["VatOpeningItemInput"][];
+            /** Adjustments */
+            adjustments?: components["schemas"]["VatAdjustment-Input"][];
+            manual_balance?: components["schemas"]["VatManualBalance-Input"] | null;
+            /**
+             * Confirm Replacement
+             * @default false
+             */
+            confirm_replacement?: boolean;
+            /**
+             * Command Id
+             * Format: uuid
+             */
+            command_id: string;
+            /** Expected Cutoff Basis */
+            expected_cutoff_basis: string;
+            reason?: components["schemas"]["IncomeTaxReferenceText"] | null;
+        };
+        /** VatBalanceSavedBasis */
+        VatBalanceSavedBasis: {
+            revision: components["schemas"]["VatBalanceRevision"];
+            /** Financial Basis */
+            financial_basis: string;
+            cutoff: components["schemas"]["VatBalanceView"];
+            /** Quarters */
+            quarters: components["schemas"]["VatBalanceQuarter"][];
+            /** Opening Items */
+            opening_items: components["schemas"]["VatOpeningItem"][];
+            /** Settlements */
+            settlements: components["schemas"]["VatBalanceSettlement"][];
+            /** Adjustments */
+            adjustments: components["schemas"]["VatAdjustment-Output"][];
+            /** Inherited Adjustments */
+            inherited_adjustments?: components["schemas"]["VatAdjustment-Output"][];
+            /** Filing Adjustments */
+            filing_adjustments?: components["schemas"]["VatAdjustment-Output"][];
+            manual_balance: components["schemas"]["VatManualBalance-Output"] | null;
+            /** Cells */
+            cells: components["schemas"]["VatBalanceCell"][];
         };
         /** VatBalanceSettlement */
         VatBalanceSettlement: {
@@ -19170,17 +19315,7 @@ export interface components {
             current_evidence?: components["schemas"]["VatEvidence"] | null;
         };
         /** VatOpeningItem */
-        "VatOpeningItem-Input": {
-            period: components["schemas"]["VatPeriod"];
-            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
-            evidence: components["schemas"]["VatEvidence"];
-            /** Consumed Bank Ids */
-            consumed_bank_ids?: string[];
-            /** Consumed Adjustment References */
-            consumed_adjustment_references?: components["schemas"]["IncomeTaxReferenceText"][];
-        };
-        /** VatOpeningItem */
-        "VatOpeningItem-Output": {
+        VatOpeningItem: {
             period: components["schemas"]["VatPeriod"];
             amount: components["schemas"]["IncomeTaxEntryAmount-Output"];
             evidence: components["schemas"]["VatEvidence"];
@@ -19188,6 +19323,21 @@ export interface components {
             consumed_bank_ids?: string[];
             /** Consumed Adjustment References */
             consumed_adjustment_references?: components["schemas"]["IncomeTaxReferenceText"][];
+        };
+        /**
+         * VatOpeningItemInput
+         * @description Use a compact reference to frozen consumed history, or supply bounded manual evidence.
+         */
+        VatOpeningItemInput: {
+            period: components["schemas"]["VatPeriod"];
+            amount: components["schemas"]["IncomeTaxEntryAmount-Input"];
+            evidence: components["schemas"]["VatEvidence"];
+            /** Consumed Bank Ids */
+            consumed_bank_ids?: string[];
+            /** Consumed Adjustment References */
+            consumed_adjustment_references?: components["schemas"]["IncomeTaxReferenceText"][];
+            /** Use Prior Close Consumed */
+            use_prior_close_consumed?: true | null;
         };
         /** VatPeriod */
         VatPeriod: {
@@ -31295,6 +31445,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VatBalancePreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_vat_balance_api_v1_reports_income_tax__year__vat_balance_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                year: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VatBalanceSaveCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VatBalancePreview"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VatBalanceConflict"] | components["schemas"]["ClosedBookYearConflictResponse"];
                 };
             };
             /** @description Validation Error */

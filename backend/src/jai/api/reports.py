@@ -62,7 +62,12 @@ from jai.schemas.report import (
     VatReturnReport,
 )
 from jai.schemas.setting import SETTING_KEY_VAT_RATE_TIERS, VatRateTiers
-from jai.schemas.vat_balance import VatBalanceConflict, VatBalancePreview, VatBalancePreviewCommand
+from jai.schemas.vat_balance import (
+    VatBalanceConflict,
+    VatBalancePreview,
+    VatBalancePreviewCommand,
+    VatBalanceSaveCommand,
+)
 from jai.services.book_guard import BookYearWriteConflict
 from jai.services.reporting import (
     book_balance,
@@ -71,6 +76,7 @@ from jai.services.reporting import (
     income_tax,
     private_funding,
     vat_balance,
+    vat_balance_save,
 )
 from jai.services.reporting.btw import compute_vat_return
 from jai.services.reporting.dashboard import compute_dashboard
@@ -690,4 +696,22 @@ async def preview_vat_balance(
     try:
         return await vat_balance.read(session, actor[0], year, command)
     except vat_balance.StaleVatBalance as exc:
+        raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc
+
+
+@router.put(
+    "/reports/income-tax/{year}/vat-balance",
+    responses={409: {"model": VatBalanceConflict | ClosedBookYearConflictResponse}},
+)
+async def save_vat_balance(
+    year: IncomeTaxYear,
+    command: VatBalanceSaveCommand,
+    actor: tuple[uuid.UUID, uuid.UUID] = Depends(_income_tax_actor),
+    session: AsyncSession = Depends(get_session),
+) -> VatBalancePreview:
+    try:
+        return await vat_balance_save.save(session, *actor, year, command)
+    except vat_balance.StaleVatBalance as exc:
+        raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc
+    except BookYearWriteConflict as exc:
         raise HTTPException(409, detail=exc.detail.model_dump(mode="json")) from exc

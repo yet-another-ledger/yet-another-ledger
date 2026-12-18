@@ -18,7 +18,7 @@ const props = defineProps<{
   readOnly?: boolean
   filingLabelLanguage?: string
 }>()
-const emit = defineEmits<{ edit: [row: BookBalanceRow, position: BookPosition] }>()
+const emit = defineEmits<{ edit: [row: BookBalanceRow, position: BookPosition]; saved: [] }>()
 const { t } = useI18n()
 const positionColumns = ['opening', 'closing'] as const
 const balanceSections = ['assets', 'liabilities', 'equity'] as const
@@ -104,7 +104,7 @@ function editLabel(row: BookBalanceRow, position: BookPosition) {
       </dl>
     </details>
     <VatBalancePanel v-if="!readOnly" in-worksheet :year="sheet.book_year.year" :disabled="disabled"
-      :book-version="sheet.basis_version" @edit-book="editVatBook" />
+      :book-version="sheet.basis_version" @edit-book="editVatBook" @saved="emit('saved')" />
     <NAlert v-if="missingInputs" type="warning" role="status">{{ t('incomeTax.balance.missingInputs') }}</NAlert>
 
     <section v-if="sheet.private_funding" class="funding-summary" aria-labelledby="book-funding-heading">

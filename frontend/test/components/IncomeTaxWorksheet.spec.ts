@@ -893,6 +893,55 @@ describe('annual book balance sheet', () => {
     expect(router.currentRoute.value.query).toEqual({ account: bankAccountId })
   })
 
+  it('localizes a generated VAT supplement and leaves the same user basis verbatim', async () => {
+    const basisText = en.vatBalance.supplementBasis
+    const sheet: BookSheet = {
+      ...empty2026Book,
+      rows: empty2026Book.rows.map(row => {
+        if (row.id !== 'vat_payable' && row.id !== 'vat_receivable') return row
+        const generated = row.id === 'vat_payable'
+        const source = generated ? 'SYNTH-VAT' : 'SYNTH-MANUAL'
+        return {
+          ...row,
+          closing: {
+            ...row.closing!, amount: '126.00', status: 'calculated', can_edit: true,
+            supplement: {
+              kind: 'amount', amount: '126.00', mode: 'documented_balance',
+              basis: basisText, source_reference: source,
+            },
+            vat_reconciliation_basis: generated ? true : undefined,
+            evidence: [{
+              kind: 'book_supplement', source_id: source, reference: basisText,
+              effective_on: '2026-12-31', amount: '126.00',
+              explanation_key: 'incomeTax.balance.evidence.book_supplement',
+              vat_reconciliation_reference: generated ? true : undefined,
+            }],
+          },
+        }
+      }),
+    }
+    const { view, i18n } = await open(withBook(supported, sheet), '/reports/income-tax?year=2026')
+    const generated = await showBookEvidence(view, 'vat_payable')
+    const manual = await showBookEvidence(view, 'vat_receivable')
+    expect(generated.text()).toContain(basisText)
+    expect(manual.text()).toContain(basisText)
+    i18n.global.locale.value = 'zh'
+    await nextTick()
+    expect(generated.text()).toContain(zh.vatBalance.supplementBasis)
+    expect(generated.text()).not.toContain(basisText)
+    expect(generated.get('[data-book-evidence="SYNTH-VAT"]').text()).toContain(zh.vatBalance.supplementBasis)
+    expect(manual.text()).toContain(basisText)
+    expect(manual.text()).not.toContain(zh.vatBalance.supplementBasis)
+    i18n.global.locale.value = 'en'
+    await nextTick()
+    const editor = await editBook(view, 'vat_payable')
+    const basisInput = editor.get<HTMLTextAreaElement>('#book-supplement-basis')
+    expect(basisInput.element.value).toBe(basisText)
+    i18n.global.locale.value = 'zh'
+    await nextTick()
+    expect(basisInput.element.value).toBe(basisText)
+  })
+
   it('identifies the last active day and exact bank certificate behind a closed account’s closing zero', async () => {
     const proof: components['schemas']['BookEvidence'] = {
       kind: 'bank_account_closed', source_id: bankAccountId, bank_source_id: bankAccountId,

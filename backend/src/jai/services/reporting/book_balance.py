@@ -232,6 +232,7 @@ def _decision_columns(decision: BookSupplement | None, prefix: str = "") -> dict
 class _VersionedDecision:
     value: BookSupplement
     revision: BookSupplementRevisionReference
+    vat_reconciliation_basis: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +284,7 @@ async def _latest_decisions(
             BookSupplementRevisionReference(
                 book_year=identity, version=row.version, position=cast(BookPosition, row.position),
             ),
+            row.vat_reconciliation_basis,
         )
         for row in rows
         if (decision := _decision(row)) is not None
@@ -876,6 +878,7 @@ def _amount(
     native = facts.native.get(cell, NativeAmount())
     effective = facts.effective_decision(cell)
     decision = effective.value if effective is not None else None
+    vat_basis = effective.vat_reconciliation_basis if effective else None
     day = (
         date(facts.identity.year, 1, 1)
         if position == "opening"
@@ -978,11 +981,13 @@ def _amount(
                 for allocation in allocations
             )
         else:
-            proofs.append(evidence(
+            proof = evidence(
                 "book_supplement", decision.source_reference, decision.basis, day,
                 decision.amount
                 if decision.kind == "amount" and supplemental_amount is not None else None,
-            ))
+            )
+            proof.vat_reconciliation_reference = vat_basis
+            proofs.append(proof)
     if overdraft is not None:
         proofs.extend(overdraft.evidence)
         if overdraft.native is not None:
@@ -1020,6 +1025,7 @@ def _amount(
         explanation_key=f"incomeTax.balance.status.{status}",
         evidence=proofs,
         supplement=decision,
+        vat_reconciliation_basis=vat_basis,
         supplement_origin=("inherited" if inherited else "local") if decision is not None else None,
         supplement_status=supplement_status,
         bank_accounts=native.bank_accounts,
@@ -1394,6 +1400,8 @@ def _validate(
     facts: _BookFacts,
     command: BookSupplementCommand,
     current: BookBalanceSheet,
+    *,
+    vat_reconciliation_basis: bool | None = None,
 ) -> tuple[list[BookSupplementChange], BookBalanceSheet]:
     if command.expected_version != current.supplement_version:
         raise _reject(409, "version_conflict", current)
@@ -1421,6 +1429,10 @@ def _validate(
                     row_id=edit.row_id,
                     position=edit.position,
                     previous_decision=previous.value if previous is not None else None,
+                    previous_vat_reconciliation_basis=(
+                        previous.vat_reconciliation_basis if previous else None
+                    ),
+                    vat_reconciliation_basis=vat_reconciliation_basis if decision else None,
                     previous_amount=amounts[cell].amount,
                     previous_supplement_revision=previous.revision if previous else None,
                     decision=decision,
@@ -1438,6 +1450,7 @@ def _validate(
                 BookSupplementRevisionReference(
                     book_year=facts.identity, version=facts.version + 1, position=change.position,
                 ),
+                change.vat_reconciliation_basis,
             )
     duplicates = _duplicate_references(facts)
     for change in changes:
@@ -1477,6 +1490,8 @@ async def _record(
     changes: list[BookSupplementChange],
     reason: str,
     actor_id: UUID,
+    *,
+    default_vat_reconciliation_reason: bool | None = None,
 ) -> bool:
     has_monetary_basis = facts.has_monetary_basis or any(
         isinstance(change.decision, BookAmountSupplement) for change in changes
@@ -1498,6 +1513,7 @@ async def _record(
             basis_version=current.basis_version,
             opening_provenance=proposed.opening_basis.model_dump(mode="json"),
             reason=reason,
+            default_vat_reconciliation_reason=default_vat_reconciliation_reason,
             actor_id=actor_id,
             saved_at=datetime.now(UTC),
         )
@@ -1520,6 +1536,8 @@ async def _record(
         decisions.append({
             **decision_key,
             "previous_value": change.previous_amount,
+            "previous_vat_reconciliation_basis": change.previous_vat_reconciliation_basis,
+            "vat_reconciliation_basis": change.vat_reconciliation_basis,
             "previous_book_year_id": previous.book_year.id if previous is not None else None,
             "previous_revision_version": previous.version if previous is not None else None,
             "previous_revision_position": previous.position if previous is not None else None,
@@ -1541,7 +1559,6 @@ async def _record(
     await session.execute(insert(DecisionRecord), decisions)
     if allocations:
         await session.execute(insert(AllocationRecord), allocations)
-    await session.commit()
     facts.version = version
     return True
 
@@ -1626,6 +1643,8 @@ async def review_supplements(
         inserted = await _record(
             session, facts, current, proposed, changes, command.reason, actor_id
         )
+        if inserted:
+            await session.commit()
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) != "40001":
             raise
@@ -1689,6 +1708,7 @@ async def read_supplement_revision_on_snapshot(
         previous_version=record.previous_version or 0,
         basis_version=record.basis_version,
         reason=record.reason,
+        default_vat_reconciliation_reason=record.default_vat_reconciliation_reason,
         actor_id=record.actor_id,
         saved_at=record.saved_at,
         changes=[
@@ -1696,6 +1716,8 @@ async def read_supplement_revision_on_snapshot(
                 row_id=cast(BookRowId, row.row_id),
                 position=cast(BookPosition, row.position),
                 previous_decision=_decision(row, previous=True),
+                previous_vat_reconciliation_basis=row.previous_vat_reconciliation_basis,
+                vat_reconciliation_basis=row.vat_reconciliation_basis,
                 previous_amount=(
                     money(row.previous_value) if row.previous_value is not None else None
                 ),

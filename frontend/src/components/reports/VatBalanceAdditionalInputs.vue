@@ -3,6 +3,8 @@ import { computed } from 'vue'
 import { NButton, NCard, NCheckbox, NCollapse, NCollapseItem, NDatePicker, NInput, NSelect, NSpace } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import type { VatBalance, VatManualDraft } from '../../api/vatBalance'
+import { formatDate } from '../../utils/date'
+import IncomeTaxAmount from './IncomeTaxAmount.vue'
 import VatBalanceField from './VatBalanceField.vue'
 import VatBalanceEvidenceFields from './VatBalanceEvidenceFields.vue'
 import { blankEvidence, periodValue, type AdjustmentForm, type OpeningForm } from './vatBalanceDraft'
@@ -35,18 +37,22 @@ const periods = computed(() => {
 const earlierPeriods = computed(() => periods.value.filter(item => item.year < props.basis.year))
 
 function consumedBankOptions(item: OpeningForm) {
-  return props.basis.settlements.filter(row => row.booking_on && row.booking_on < `${props.basis.year}-01-01`
-    && row.period && periodValue(row.period) === item.period)
-    .map(row => ({
-      value: row.entry_id,
-      label: [row.booking_on, row.amount, row.reference || row.entry_id].join(' · '),
-    }))
+  const options = new Map((item.consumed_bank_ids ?? []).map(id => [id, id]))
+  for (const row of props.basis.settlements) {
+    if (row.booking_on && row.booking_on < `${props.basis.year}-01-01`
+      && row.period && periodValue(row.period) === item.period) {
+      options.set(row.entry_id, [row.booking_on, row.amount, row.reference || row.entry_id].join(' · '))
+    }
+  }
+  return [...options].map(([value, label]) => ({ value, label }))
 }
 
 function consumedAdjustmentOptions(item: OpeningForm) {
-  return adjustments.value.filter(adj => adj.effective_on && adj.effective_on < `${props.basis.year}-01-01`
+  const references = adjustments.value.filter(adj => adj.effective_on && adj.effective_on < `${props.basis.year}-01-01`
     && (adj.period === item.period || adj.offset_period === item.period) && adj.evidence.reference.trim())
-    .map(adj => ({ label: adj.evidence.reference, value: adj.evidence.reference }))
+    .map(adj => adj.evidence.reference)
+  return [...new Set([...(item.consumed_adjustment_references ?? []), ...references])]
+    .map(reference => ({ label: reference, value: reference }))
 }
 
 function toggleManual(enabled: boolean) {
@@ -71,7 +77,7 @@ function toggleCurrent(enabled: boolean) {
         <p>{{ t('vatBalance.openingHelp') }}</p>
         <NCard v-for="(item, index) in opening" :key="key(item)" size="small">
           <VatBalanceField :label="t('vatBalance.originalPeriod')" :prefix="prefix" :name="'opening-' + index + '-period'" v-slot="{ id, aria }">
-            <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.period" :options="earlierPeriods" filterable
+            <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.period" :options="earlierPeriods" :disabled="item.use_prior_close_consumed === true" filterable
               :aria-label="t('vatBalance.originalPeriod')" />
           </VatBalanceField>
           <VatBalanceField :label="t('vatBalance.signedResidual')" :prefix="prefix" :name="'opening-' + index + '-amount'" v-slot="{ id, aria }">
@@ -79,14 +85,17 @@ function toggleCurrent(enabled: boolean) {
               :input-props="{ id, ...aria, inputmode: 'decimal' }" />
           </VatBalanceField>
           <VatBalanceEvidenceFields v-model="item.evidence" :prefix="prefix" :name="'opening-' + index + '-evidence'" />
-          <VatBalanceField :label="t('vatBalance.consumedBank')" :prefix="prefix" :name="'opening-' + index + '-bank'" v-slot="{ id, aria }">
-            <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.consumed_bank_ids" :options="consumedBankOptions(item)"
-              :aria-label="t('vatBalance.consumedBank')" multiple filterable />
-          </VatBalanceField>
-          <VatBalanceField :label="t('vatBalance.consumedAdjustments')" :prefix="prefix" :name="'opening-' + index + '-adjustments'" v-slot="{ id, aria }">
-            <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.consumed_adjustment_references" :options="consumedAdjustmentOptions(item)"
-              :aria-label="t('vatBalance.consumedAdjustments')" multiple filterable />
-          </VatBalanceField>
+          <p v-if="item.use_prior_close_consumed">{{ t('vatBalance.consumedFromClose') }}</p>
+          <template v-else>
+            <VatBalanceField :label="t('vatBalance.consumedBank')" :prefix="prefix" :name="'opening-' + index + '-bank'" v-slot="{ id, aria }">
+              <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.consumed_bank_ids" :options="consumedBankOptions(item)"
+                :aria-label="t('vatBalance.consumedBank')" multiple filterable />
+            </VatBalanceField>
+            <VatBalanceField :label="t('vatBalance.consumedAdjustments')" :prefix="prefix" :name="'opening-' + index + '-adjustments'" v-slot="{ id, aria }">
+              <NSelect :id="id" v-bind="aria" :placeholder="t('vatBalance.select')" v-model:value="item.consumed_adjustment_references" :options="consumedAdjustmentOptions(item)"
+                :aria-label="t('vatBalance.consumedAdjustments')" multiple filterable />
+            </VatBalanceField>
+          </template>
           <NButton @click="opening.splice(index, 1)">{{ t('vatBalance.removeOpening') }}</NButton>
         </NCard>
         <NButton :disabled="opening.length >= 100" @click="opening.push({
@@ -100,6 +109,14 @@ function toggleCurrent(enabled: boolean) {
               <NButton text attr-type="button" class="vat-collapse-trigger" :aria-expanded="!collapsed">{{ t('vatBalance.adjustments') }}</NButton>
             </template>
       <NSpace vertical>
+        <template v-if="basis.inherited_adjustments?.length">
+          <h4>{{ t('vatBalance.inheritedAdjustments') }}</h4>
+          <p v-for="item in basis.inherited_adjustments" :key="item.evidence.reference">
+            {{ t('vatBalance.period', { year: item.period.tax_year, quarter: item.period.quarter }) }}
+            · {{ formatDate(item.effective_on) }} · <IncomeTaxAmount :amount="item.amount" />
+            · {{ item.evidence.reference }} · {{ item.evidence.explanation }}
+          </p>
+        </template>
         <p>{{ t('vatBalance.adjustmentsHelp') }}</p>
         <NCard v-for="(item, index) in adjustments" :key="key(item)" size="small">
           <VatBalanceField :label="t('vatBalance.originalPeriod')" :prefix="prefix" :name="'adjustments-' + index + '-period'" v-slot="{ id, aria }">

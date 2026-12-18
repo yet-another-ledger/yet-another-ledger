@@ -112,6 +112,7 @@ declare module 'vue' {
     VatBalanceAdditionalInputs: typeof import('./components/reports/VatBalanceAdditionalInputs.vue')['default']
     VatBalanceEvidenceFields: typeof import('./components/reports/VatBalanceEvidenceFields.vue')['default']
     VatBalanceField: typeof import('./components/reports/VatBalanceField.vue')['default']
+    VatBalanceHistory: typeof import('./components/reports/VatBalanceHistory.vue')['default']
     VatBalancePanel: typeof import('./components/reports/VatBalancePanel.vue')['default']
     VatBalanceQuarterEditor: typeof import('./components/reports/VatBalanceQuarterEditor.vue')['default']
   }

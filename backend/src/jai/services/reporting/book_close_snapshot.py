@@ -30,6 +30,7 @@ from jai.schemas.income_tax import (
     IncomeTaxAvailability,
     IncomeTaxEdition,
 )
+from jai.schemas.vat_balance import VatBalanceSavedBasis
 from jai.services.bank_evidence_text import display_text
 
 
@@ -46,6 +47,7 @@ class FrozenBooks(BaseModel):
     coverage: list[BookCloseBankCoverage]
     at_close_evidence: BookCloseEvidence
     receipt_expense_ids: list[UUID] | None = None
+    vat_basis: VatBalanceSavedBasis | None = None
 
 
 async def read_version_record(

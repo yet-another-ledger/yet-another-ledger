@@ -70,6 +70,7 @@ from jai.schemas.income_tax import (
     IncomeTaxSourceKind,
 )
 from jai.schemas.private_funding import BookOwnerFundingTotals
+from jai.schemas.vat_balance import VatBalanceSavedBasis
 from jai.services import book_guard
 from jai.services.reporting import book_balance, filing, income_tax
 from jai.services.reporting.book_balance_sources import ZERO
@@ -122,6 +123,7 @@ class BookYearEvaluation:
     projection: book_balance.BookSnapshotProjection | None
     bank: BookBankReview | None
     fixed_assets: list[BookCloseFixedAssetEvidence]
+    vat_basis: VatBalanceSavedBasis | None = None
 
 
 def current_close_time() -> datetime:
@@ -230,7 +232,13 @@ async def read_version_detail(
             subsequent.append(BookCloseSubsequentExpenseAttachment.model_validate(
                 {**metadata.model_dump(), "kind": "expense_attachment"},
             ))
+    from jai.services.reporting.vat_balance_save import subsequent as subsequent_vat
+
     return BookCloseVersionDetail(
+        vat_basis=snapshot.vat_basis,
+        subsequent_vat_basis_revisions=await subsequent_vat(
+            session, identity, version, snapshot.vat_basis,
+        ),
         book_year=identity,
         metadata=version_summary(year, record).model_copy(update={"reopened": audits.get(version)}),
         worksheet=snapshot.worksheet,
@@ -488,7 +496,23 @@ async def compare_versions(
             ))
     before_funding = previous_books.worksheet.balance_sheet.private_funding
     after_funding = current_books.worksheet.balance_sheet.private_funding
+    before_vat = previous_books.vat_basis
+    after_vat = current_books.vat_basis
     return BookCloseVersionComparison(
+        previous_vat_basis=before_vat, current_vat_basis=after_vat,
+        vat_basis_changed=(before_vat.financial_basis if before_vat else None)
+        != (after_vat.financial_basis if after_vat else None),
+        vat_evidence_changed=bool(
+            before_vat and after_vat and (
+                before_vat.quarters != after_vat.quarters
+                or before_vat.opening_items != after_vat.opening_items
+                or before_vat.adjustments != after_vat.adjustments
+                or before_vat.inherited_adjustments != after_vat.inherited_adjustments
+                or before_vat.filing_adjustments != after_vat.filing_adjustments
+                or before_vat.settlements != after_vat.settlements
+                or before_vat.manual_balance != after_vat.manual_balance
+            )
+        ),
         previous_owner_funding=(
             BookOwnerFundingTotals.model_validate(before_funding.model_dump())
             if before_funding else None
@@ -788,6 +812,7 @@ def _basis(
     bank: BookBankReview,
     issues: list[BookCloseIssue],
     assets: list[BookCloseFixedAssetEvidence],
+    vat_basis: VatBalanceSavedBasis | None = None,
 ) -> str:
     """Hash accounting facts and attribution. Eligibility time and optional links are separate."""
     worksheet = projection.worksheet
@@ -858,6 +883,7 @@ def _basis(
          for source in worksheet.sources],
         accounting_issues,
         book_funding_basis(sheet.private_funding) if sheet.private_funding else None,
+        vat_basis.financial_basis if vat_basis else None,
     ])
 
 
@@ -898,15 +924,32 @@ async def evaluate_book_year_on_snapshot(
         *_balance_issues(worksheet), *bank.issues, *filing_issues,
         *_asset_issues(projection, assets),
     ]
+    from jai.services.reporting import vat_balance
+    from jai.services.reporting.vat_balance_save import latest as latest_vat_basis
+
+    accepted_vat = await latest_vat_basis(session, identity)
+    if accepted_vat is not None:
+        vat_review = await vat_balance.project_on_snapshot(
+            session, identity.company_id, year, now=now, sheet=worksheet.balance_sheet,
+        )
+        if vat_review.requires_reconfirmation:
+            issues.extend(
+                _issue(
+                    identity, "vat_balance_reconfirmation", kind="vat_balance",
+                    target="vat_balance", row_id=cell.row, position="closing",
+                ) for cell in vat_review.cells
+            )
+            accepted_vat = None
     if local_time < earliest:
         issues.insert(0, _issue(identity, "too_early", target="book_year"))
     issues.sort(key=lambda issue: issue.severity != "blocker")
     return BookYearEvaluation(BookYearPreview(
         book_year=identity, state="open", active_version=None, latest_version=latest,
-        basis_version=_basis(projection, bank, issues, assets), earliest_close_at=earliest,
+        basis_version=_basis(projection, bank, issues, assets, accepted_vat),
+        earliest_close_at=earliest,
         ready=not any(issue.severity == "blocker" for issue in issues),
         issues=issues, coverage=bank.coverage, worksheet=worksheet,
-    ), projection, bank, assets)
+    ), projection, bank, assets, accepted_vat)
 
 
 async def read_preview(
@@ -1149,9 +1192,14 @@ async def _store_book_close(
     expense_ids = await resolve_receipt_expense_ids(
         session, identity.company_id, identity.year, evidence,
     )
+    vat_basis = evaluation.vat_basis
+    if vat_basis is not None:
+        from jai.services.reporting.vat_balance_save import for_cutoff
+
+        vat_basis = for_cutoff(vat_basis)
     snapshot = FrozenBooks(
         worksheet=worksheet, coverage=evaluation.bank.coverage, at_close_evidence=evidence,
-        receipt_expense_ids=expense_ids,
+        receipt_expense_ids=expense_ids, vat_basis=vat_basis,
     )
     await book_balance.ensure_book_year(session, identity, worksheet.balance_sheet.currency)
     new_version = (await session.execute(

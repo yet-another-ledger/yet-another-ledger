@@ -78,6 +78,8 @@ export function bookCloseIssueLink(issue: BookCloseIssue, returnYear = issue.yea
       return { name: 'fixed-asset-register', query: { asset: resource, year: String(year) } }
     case 'book_amount':
       return annualWorksheetLink(year, row && position ? `book-row-${row}-${position}` : 'book-balance-heading')
+    case 'vat_balance':
+      return annualWorksheetLink(year, 'book-vat-balance')
     case 'private_funding':
       return {
         name: 'bank-ledger',
