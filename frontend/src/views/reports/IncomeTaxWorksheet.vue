@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { bookCloseReturn } from '../../router/bookCloseNavigation'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -41,6 +42,7 @@ const year = ref<number | null>(readYear(route.query.year) ?? currentYear)
 const yearInput = ref<{ focus: () => void } | null>(null)
 const liveWorksheet = ref<AnnualIncomeTaxWorksheet | null>(null)
 const worksheet = computed(() => props.snapshot ?? liveWorksheet.value)
+const precloseReturn = computed(() => bookCloseReturn(route.query))
 const fundingReturn = computed(() => privateFundingReturn(route.query))
 const selectedYear = computed(() => readYear(route.query.year))
 const busy = ref(false)
@@ -204,6 +206,7 @@ function applyRefreshed(result: AnnualIncomeTaxWorksheet) {
         <template v-else>
           <h1>{{ t('incomeTax.title') }}</h1>
           <nav v-if="selectedYear && !editing" class="annual-navigation" :aria-label="t('bookYear.navigation')">
+            <RouteButton v-if="precloseReturn" :to="precloseReturn" wrap>{{ t('bankReview.returnToClose') }}</RouteButton>
             <RouteButton v-if="fundingReturn" :to="fundingReturn" wrap>{{ t('privateFunding.return') }}</RouteButton>
             <RouterLink :to="filingWorksheetLink(selectedYear)" custom v-slot="{ href, navigate }">
               <NButton tag="a" :href="href" data-filing-action="open" @click="navigate">{{ t('incomeTax.filing.title') }}</NButton>

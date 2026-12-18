@@ -2,20 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import { NConfigProvider, dateEnUS, enUS } from 'naive-ui'
+import { NConfigProvider, NDialogProvider, NMessageProvider, dateEnUS, enUS } from 'naive-ui'
 import { h } from 'vue'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createWebHistory, createRouter, RouterView } from 'vue-router'
 import type { components } from '../../src/api/schema'
 import en from '../../src/locales/en.json'
 import zh from '../../src/locales/zh.json'
+import { useCompanyStore } from '../../src/stores/company'
 import { useAuthStore } from '../../src/stores/auth'
+import { useSettingsPanel } from '../../src/composables/useSettingsPanel'
+import AppLayout from '../../src/components/AppLayout.vue'
+import ExpenseList from '../../src/views/expenses/ExpenseList.vue'
+import ExpenseEdit from '../../src/views/expenses/ExpenseEdit.vue'
+import MileageExpenseEdit from '../../src/views/expenses/MileageExpenseEdit.vue'
 import BookYearClose from '../../src/views/reports/BookYearClose.vue'
 import BankLedger from '../../src/views/bank/BankLedger.vue'
 import IncomeTaxWorksheet from '../../src/views/reports/IncomeTaxWorksheet.vue'
 import { bankAccountId, bankEntryId, bankImportId, carriedBook, withBook } from '../fixtures/bookBalance'
 import { expense } from '../fixtures/incomeTax'
 import { worklistSnapshot } from '../fixtures/bankWorklist'
-import { blockedPreview, emptyHistory, fixedAssetEvidence, history, manualMovementId, newerVersion, readyPreview, savedVersion, worksheet } from '../fixtures/bookYearClose'
+import { bankReviewScope } from '../../src/router/bankReviewNavigation'
+import { blockedPreview, closeIssueGroup, emptyHistory, fixedAssetEvidence, history, manualMovementId, newerVersion, readyPreview, savedVersion, worksheet } from '../fixtures/bookYearClose'
 
 type S = components['schemas']
 const report = '/reports/income-tax'
@@ -26,6 +33,7 @@ const worksheetApi = '/api/v1/reports/income-tax/2026'
 const placeholder = { render: () => null }
 const fetchMock = vi.fn<typeof fetch>()
 let wrapper: VueWrapper | undefined
+let destroyHistory: (() => void) | undefined
 
 function reply(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status })
@@ -67,9 +75,17 @@ function hasButton(view: VueWrapper, name: string) {
   return view.findAll('button').some(item => item.text() === name)
 }
 
-async function open(path: string, role = 'owner') {
+async function openCloseGroup(view: VueWrapper, key: string) {
+  const toggle = view.get(`#close-${key}-heading button.n-button`)
+  if (toggle.attributes('aria-expanded') === 'false') await toggle.trigger('click')
+}
+
+async function open(path: string, role = 'owner', appLayout = false) {
+  window.history.replaceState(null, '', '/')
+  const history = createWebHistory()
+  destroyHistory = history.destroy
   const router = createRouter({
-    history: createMemoryHistory(),
+    history,
     routes: [
       { name: 'report-income-tax', path: report, component: IncomeTaxWorksheet },
       { name: 'report-income-tax-filing', path: `${report}/:year/filing`, component: placeholder },
@@ -84,12 +100,15 @@ async function open(path: string, role = 'owner') {
       {
         name: 'bank-ledger', path: '/bank-ledger', component: BankLedger,
         props: ({ query }) => ({
-          linkedAccountId: query.account, linkedEntryId: query.entry, year: Number(query.year), view: query.view,
+          linkedAccountId: query.account, linkedEntryId: query.entry, linkedMovementId: query.movement,
+          fundingYear: query.funding_year ? Number(query.funding_year) : undefined, ...bankReviewScope(query),
         }),
       },
       { name: 'bank-imports', path: '/bank-ledger/imports', component: placeholder },
       { name: 'bank-import-preview', path: '/bank-ledger/imports/:id', component: placeholder },
-      { name: 'expense-edit', path: '/expenses/:id/edit', component: placeholder },
+      { name: 'expense-list', path: '/expenses', component: ExpenseList },
+      { name: 'expense-edit', path: '/expenses/:id/edit', component: ExpenseEdit },
+      { name: 'mileage-expense-edit', path: '/expenses/mileage/:id/edit', component: MileageExpenseEdit },
       { name: 'invoice-edit', path: '/invoices/:id/edit', component: placeholder },
       { name: 'external-sales-detail', path: '/external-sales/:id', component: placeholder },
       { name: 'login', path: '/login', component: placeholder },
@@ -99,9 +118,11 @@ async function open(path: string, role = 'owner') {
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.user = { id: savedVersion.metadata.actor_id, email: 'synthetic@example.test', role }
+  if (appLayout) useCompanyStore(pinia).loading = true
   await router.push(path)
   const view = mount({
-    render: () => h(NConfigProvider, { locale: enUS, dateLocale: dateEnUS }, () => h(RouterView)),
+    render: () => h(NConfigProvider, { locale: enUS, dateLocale: dateEnUS }, () =>
+      h(NMessageProvider, () => h(NDialogProvider, () => h(appLayout ? AppLayout : RouterView)))),
   }, { attachTo: document.body, global: { plugins: [router, i18n, pinia], stubs: { transition: false } } })
   wrapper = view
   await flushPromises()
@@ -116,15 +137,27 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  destroyHistory?.()
+  destroyHistory = undefined
   vi.unstubAllGlobals()
 })
 
-it('returns from a funding overlap’s closed year to the original target and preflight scope', async () => {
+it.each(['legacy', 'scoped', 'malformed'] as const)('returns from funding history with %s context', async mode => {
   respond(`${api}/versions`, history)
   const query = new URLSearchParams({
     return_funding_year: '2027', return_funding_scope: '2025', view: 'deferred', page: '2',
     return_funding_source: manualMovementId, return_close_year: '2027', return_close_group: 'blocker',
   })
+  if (mode === 'scoped') {
+    query.set('return_funding_account', bankAccountId)
+    query.set('return_funding_review_account', 'all')
+  } else if (mode === 'malformed') {
+    query.set('return_funding_account', 'NL00TEST0123456789')
+    query.set('return_funding_review_account', 'Synthetic private memo')
+    query.set('account', bankAccountId)
+    query.set('entry', bankEntryId)
+    query.set('movement', manualMovementId)
+  }
   const { view, router } = await open(`${versions}?${query}`)
   const link = view.findAll<HTMLAnchorElement>('nav a').find(node => node.text() === en.privateFunding.return)!
   link.element.focus()
@@ -135,6 +168,7 @@ it('returns from a funding overlap’s closed year to the original target and pr
   expect(router.currentRoute.value.query).toEqual({
     funding_year: '2027', year: '2025', view: 'deferred', page: '2',
     funding_source: manualMovementId, return_close_year: '2027', return_close_group: 'blocker',
+    ...(mode === 'scoped' ? { account: bankAccountId, review_account: 'all' } : {}),
   })
 })
 
@@ -161,7 +195,7 @@ describe('annual book pre-close checks', () => {
     expect(totals.get(`a[href="${versions}/1"]`).text()).toBe('Book version 1')
     expect(totals.get('a[href="/bank-ledger?funding_year=2026"]').classes()).toContain('n-button')
     respond(`${api}/preview`, {
-      ...blockedPreview, issues: [{
+      ...blockedPreview, issue_groups: [closeIssueGroup('funding', [[0]])], issues: [{
         code: 'private_funding_overlap', severity: 'blocker', year: 2026, amount: '121.00',
         source: { kind: 'private_funding', id: source, reference: 'SYNTHETIC PURCHASE' },
         resolution: { kind: 'private_funding', year: 2026, resource_id: source },
@@ -169,13 +203,14 @@ describe('annual book pre-close checks', () => {
     } satisfies S['BookYearPreview'])
     await view.get(`a[href="${preview}"]`).trigger('click')
     await flushPromises()
+    await openCloseGroup(view, 'funding')
     const issue = view.get('[data-close-issue="private_funding_overlap"]')
     expect(issue.text()).toContain(en.bookYear.issue.private_funding_overlap)
     const link = issue.get<HTMLAnchorElement>('a.n-button')
     link.element.focus()
     expect(document.activeElement).toBe(link.element)
     expect(router.resolve(link.attributes('href')!).query).toEqual({
-      funding_year: '2026', funding_source: source, return_close_year: '2026', return_close_group: 'blocker',
+      funding_year: '2026', funding_source: source, return_close_year: '2026', return_close_group: 'funding',
     })
     i18n.global.locale.value = 'zh'
     await flushPromises()
@@ -194,13 +229,15 @@ describe('annual book pre-close checks', () => {
     expect(view.get('h1').text()).toBe('Pre-close checks · 2026')
     expect(view.get(`a.n-button[href="${report}?year=2026"]`).text()).toBe('Annual income tax worksheet')
     expect(view.get('[data-close-status="ready"]').text()).toBe('Ready to close')
-    expect(view.get('[aria-labelledby="close-blocker-heading"]').text()).toContain('No blockers found.')
+    expect(view.get('[aria-labelledby="close-blocker-heading"]').text()).toContain('No outstanding checks.')
+    expect(view.find('[data-close-issue="optional_business_link_missing"]').exists()).toBe(false)
+    await openCloseGroup(view, 'optional_links')
     const notice = view.get('[data-close-issue="optional_business_link_missing"][data-severity="notice"]')
     expect(notice.text()).toContain('Classified Mollie payout')
     expect(notice.text()).toContain('118.00')
     expect(router.resolve(notice.get('a.n-button').attributes('href')!).query).toEqual({
       entry: bankEntryId, account: bankAccountId, year: '2026', view: 'classified',
-      return_close_year: '2026', return_close_group: 'notice',
+      return_close_year: '2026', return_close_group: 'optional_links',
     })
 
     const cutoff = view.get('[data-close-time]')
@@ -229,9 +266,10 @@ describe('annual book pre-close checks', () => {
     respond(`${api}/preview`, blocked)
     const { view } = await open(preview)
     expect(view.get('[data-close-status="blocked"]').text()).toBe('Closing is blocked')
+    await openCloseGroup(view, 'balances')
     const blocker = view.get('[data-close-issue="closing_balance_difference"][data-severity="blocker"]')
     expect(blocker.text()).toContain('1.00')
-    expect(blocker.get('a').attributes('href')).toBe(`${report}?year=2026#book-total-difference-closing`)
+    expect(blocker.get('a').attributes('href')).toBe(`${report}?year=2026&return_close_year=2026&return_close_group=balances#book-total-difference-closing`)
     const opening = view.get('[data-coverage-position="opening"]')
     expect(opening.get('[data-coverage-amount="signed_balance"]').text()).toBe('-17.00')
     expect(opening.get('[data-coverage-amount="asset_amount"]').text()).toBe('0.00')
@@ -241,7 +279,389 @@ describe('annual book pre-close checks', () => {
     await blocker.get('a').trigger('click')
     await flushPromises()
     expect(document.activeElement?.id).toBe('book-total-difference-closing')
+    respond(`${api}/preview`, blocked)
+    await view.get(`a[href="${preview}#close-balances-heading"]`).trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('close-balances-heading')
+    expect(view.get('[data-close-group="balances"]').text()).toContain('1.00')
   })
+
+  it('retains the account across pagination and review, then restores the changed group on browser Back', async () => {
+    const groupKey = `classification-${bankAccountId}`
+    const otherAccount = '10000000-0000-4000-8000-000000000033'
+    const otherKey = `classification-${otherAccount}`
+    const previousGroup = closeIssueGroup('balances', [[0]])
+    const source = {
+      kind: 'bank_entry', id: bankEntryId, bank_source_id: bankAccountId, reference: 'Long'.repeat(60),
+    } as const
+    const resolution = { kind: 'bank_entry', year: 2026, resource_id: bankEntryId, bank_source_id: bankAccountId } as const
+    const balanceIssue = blockedPreview.issues[0]!
+    const classification = { code: 'classification_unresolved', severity: 'blocker', year: 2026, source, resolution } as const
+    const cutoff = { ...classification, code: 'bank_cutoff_unresolved' } as const
+    const later = { ...classification, source: { ...source, id: bankImportId } }
+    const other = { ...classification, source: { ...source, bank_source_id: otherAccount } }
+    const currentPreview: S['BookYearPreview'] = {
+      ...blockedPreview, issues: [balanceIssue, classification, cutoff, later, other],
+      coverage: [readyPreview.coverage[0]!, { ...readyPreview.coverage[0]!, source_id: otherAccount, label: 'Second account' }],
+      issue_groups: [
+        closeIssueGroup('classification', [[1, 2], [3]], { account: bankAccountId, deferred: true }),
+        closeIssueGroup('classification', [[4]], { account: otherAccount }), previousGroup,
+      ],
+    }
+    respond(`${api}/preview`, currentPreview)
+    const { view, router, i18n } = await open(`${preview}#close-balances-heading`)
+    const heading = view.get(`#close-${groupKey}-heading`)
+    const toggle = heading.get<HTMLButtonElement>('button.n-button')
+    toggle.element.focus()
+    expect(document.activeElement).toBe(toggle.element)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const group = view.get(`[data-close-group="${groupKey}"]`)
+    expect(heading.text()).toContain('2 sources')
+    expect(group.text()).toContain('2026-01-01 to 2026-12-31')
+    expect(group.text()).toContain(en.bankWorklist.views.deferred)
+    expect(group.findAll('li')).toHaveLength(2)
+    expect(group.get('[data-close-issue="bank_cutoff_unresolved"]').text()).toContain(source.reference)
+    expect(view.get(`#close-${otherKey}-heading`).text()).toContain('Second account')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    expect(group.text()).toContain(zh.bankWorklist.views.deferred)
+
+    const bank = '/api/v1/bank'
+    const entries = Array.from({ length: 28 }, (_, index) => ({
+      id: index === 25 ? bankEntryId : `80000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      source_id: bankAccountId, booking_date: '2026-07-01', amount: '1.00',
+    }))
+    const worklist = worklistSnapshot(entries)
+    const accountRequests: string[] = []
+    const refreshed = {
+      ...currentPreview, issues: [balanceIssue, later, other], issue_groups: [
+        closeIssueGroup('classification', [[1]], { account: bankAccountId }),
+        closeIssueGroup('classification', [[2]], { account: otherAccount }), previousGroup,
+      ],
+    }
+    fetchMock.mockImplementation(async url => {
+      const request = new URL(String(url), 'http://example.test')
+      if (request.pathname === `${api}/preview`) return reply(refreshed)
+      if (request.pathname === `${bank}/entries`) return reply({
+        entries: [], balances: [], sources: [
+          { id: bankAccountId, label: 'Synthetic savings', currency: 'EUR', opening: null },
+          { id: otherAccount, label: 'Second account', currency: 'EUR', opening: null },
+        ],
+      })
+      if (request.pathname === `${bank}/review`) {
+        const scope = request.searchParams
+        if (scope.get('view') === 'unclassified') accountRequests.push(scope.get('source_id') ?? '')
+        const page = Number(scope.get('page') ?? '1')
+        return reply({ ...worklist, page, items: worklist.items.slice((page - 1) * 25, page * 25), page_size: 25 })
+      }
+      if (request.pathname === `${bank}/review/${bankEntryId}`) {
+        return reply({ ...worklist.items[25], observations: [] })
+      }
+      return reply({}, 503)
+    })
+    await group.findAll('a.n-button').find(link => link.text() === zh.bookYear.groups.open)!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject({
+      account: bankAccountId, year: '2026', view: 'unclassified', return_close_group: groupKey,
+    })
+    expect(document.activeElement?.id).toBe('bank-entries')
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    await view.get('[aria-label="Page 2"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.page).toBe('2')
+    expect(router.currentRoute.value.hash).toBe('#bank-entries')
+    expect(view.findAll('[id^="bank-review-"]').filter(item => item.element.tagName === 'BUTTON')).toHaveLength(3)
+    await view.get(`#bank-review-${bankEntryId}`).trigger('click')
+    await flushPromises()
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(drawer).toBeTruthy()
+    Array.from(drawer.querySelectorAll('button'))
+      .find(button => button.textContent?.trim() === en.bankDecision.closeEntry)!.click()
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${bankEntryId}`))
+    expect(accountRequests.length).toBeGreaterThanOrEqual(2)
+    expect(accountRequests.every(account => account === bankAccountId)).toBe(true)
+
+    router.back()
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`close-${groupKey}-heading`))
+    expect(view.get(`#close-${groupKey}-heading`).text()).toContain('1 source')
+    expect(view.get(`[data-close-group="${groupKey}"]`).findAll('li')).toHaveLength(1)
+    expect(router.currentRoute.value.hash).toBe('#close-balances-heading')
+    await openCloseGroup(view, otherKey)
+    const secondGroup = view.get(`[data-close-group="${otherKey}"]`)
+    await secondGroup.findAll('a.n-button').find(link => link.text() === en.bookYear.groups.open)!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject({
+      account: otherAccount, year: '2026', view: 'unclassified', return_close_group: otherKey,
+    })
+    expect(router.currentRoute.value.query.page).toBeUndefined()
+    expect(accountRequests.at(-1)).toBe(otherAccount)
+  }, 15_000)
+
+  it('keeps top bar controls focusable on a narrow pre-close page', async () => {
+    vi.stubGlobal('innerWidth', 320)
+    const matchMedia = window.matchMedia.bind(window)
+    vi.stubGlobal('matchMedia', (query: string) => {
+      const media = matchMedia(query)
+      if (query === '(min-width: 992px)') Object.defineProperty(media, 'matches', { value: false })
+      return media
+    })
+    respond(`${api}/preview`, readyPreview)
+    const { view, i18n } = await open(preview, 'owner', true)
+    const topbar = view.get('.app-topbar')
+    const settings = useSettingsPanel()
+    const names = [en.nav.openMenu, en.settings.panel.open, en.settings.panel.company,
+      en.nav.contentLibrary, en.auth.logout]
+    const controls = [
+      ...names.map(name => topbar.get<HTMLButtonElement>(`button.n-button[aria-label="${name}"]`)),
+      topbar.get<HTMLButtonElement>(`button.n-button[aria-label^="${en.settings.preferences.language} · "]`),
+    ]
+    for (const { element } of controls) {
+      element.focus()
+      expect(document.activeElement).toBe(element)
+    }
+
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    const preferences = topbar.get(`button[aria-label="${zh.settings.panel.open}"]`)
+    expect(topbar.get(`button[aria-label="${zh.auth.logout}"]`).exists()).toBe(true)
+    try {
+      await preferences.trigger('click')
+      expect(settings.isOpen.value).toBe(true)
+    } finally {
+      settings.close()
+    }
+  })
+
+  it.each(['switch account', 'clear account', 'coverage source'])('restores page two after pre-close and purchase returns: %s', async mode => {
+    const secondAccount = '10000000-0000-4000-8000-000000000033'
+    const fromCoverage = mode === 'coverage source'
+    const group = fromCoverage ? 'coverage' : `classification-${bankAccountId}`
+    const selectedAccount = mode === 'switch account' ? secondAccount : null
+    const bank = '/api/v1/bank'
+    const entry: S['BankEntryRead'] = {
+      id: bankEntryId, source_id: secondAccount, booking_date: '2026-07-01',
+      amount: '-118.00', description: 'Synthetic private reimbursement',
+    }
+    const classification: S['BankEntryClassificationRead'] = {
+      entry, current: {
+        version: 1, classification: 'PRIVATE_REIMBURSEMENT', action: 'CLASSIFY', reason: null,
+        actor_id: null, changed_at: null, manual_movement_id: null, counterpart_entry_id: null,
+        recognized_date: null, opening_version: null,
+      },
+      observations: [], history: [], bank_effect: 'UNKNOWN', manual_candidates: [], transfer_candidates: [],
+      manual_link_dates: [], linked_manual_movement: null, transfer_counterpart: null,
+    }
+    const coverageIssue: S['BookCloseIssue'] = {
+      code: 'bank_coverage_gap', severity: 'blocker', year: 2026,
+      source: { kind: 'bank_source', id: bankAccountId },
+      resolution: { kind: 'bank_source', year: 2026, resource_id: bankAccountId },
+    }
+    const opening = {
+      ...blockedPreview, issues: [fromCoverage ? coverageIssue : blockedPreview.issues[0]!],
+      issue_groups: [fromCoverage ? closeIssueGroup('coverage', [[0]])
+        : closeIssueGroup('classification', [[0]], { account: bankAccountId })],
+    }
+    const worklist = worklistSnapshot([entry])
+    const row = { ...worklist.items[0]!, classification: 'PRIVATE_REIMBURSEMENT', classification_version: 1 }
+    const requests: { source: string | null; year: string | null; view: string | null; page: string | null }[] = []
+    fetchMock.mockImplementation(async url => {
+      const request = new URL(String(url), 'http://example.test')
+      const params = request.searchParams
+      if (request.pathname === `${api}/preview`) return reply(opening)
+      if (request.pathname === `${bank}/entries`) return reply({
+        entries: [], balances: [], sources: [
+          { id: bankAccountId, label: 'Synthetic savings', currency: 'EUR', opening: null },
+          { id: secondAccount, label: 'Second account', currency: 'EUR', opening: null },
+        ],
+      })
+      if (request.pathname === `${bank}/review`) {
+        const scope = {
+          source: params.get('source_id'), year: params.get('year'), view: params.get('view'), page: params.get('page'),
+        }
+        requests.push(scope)
+        return reply({ ...worklist, total: 26, page: Number(scope.page),
+          items: scope.source === selectedAccount && scope.view === 'classified' && scope.page === '2' ? [row] : [] })
+      }
+      if (request.pathname === `${bank}/review/${entry.id}`) return reply({ ...row, observations: [] })
+      if (request.pathname === `${bank}/entries/${entry.id}/classification`) return reply(classification)
+      return reply({ items: [], total: 0 })
+    })
+    const { view, router } = await open(preview)
+    await openCloseGroup(view, group)
+    if (fromCoverage) {
+      await view.get('[data-close-issue="bank_coverage_gap"] a.n-button').trigger('click')
+      await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-account-${bankAccountId}`))
+      expect(requests.at(-1)?.source).toBeNull()
+      const year = view.get('.n-select[aria-labelledby="bank-review-year-label"]')
+      await year.get('.n-base-selection').trigger('click')
+      const input = year.get<HTMLInputElement>('input.n-base-selection-input')
+      await input.setValue('2026')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.trigger('keydown', { key: 'Enter' })
+    } else {
+      await view.findAll('a.n-button').find(link => link.text() === en.bookYear.groups.open)!.trigger('click')
+      await flushPromises()
+      expect(requests.at(-1)).toMatchObject({ source: bankAccountId, view: 'unclassified' })
+      const select = view.get('.n-select[aria-labelledby="bank-review-account-label"]')
+      if (selectedAccount) {
+        const trigger = select.get<HTMLElement>('.n-base-selection')
+        trigger.element.focus()
+        await trigger.trigger('keydown', { key: 'ArrowDown' })
+        await trigger.trigger('keydown', { key: 'ArrowDown' })
+        await trigger.trigger('keydown', { key: 'Enter' })
+      } else {
+        await select.get('.n-base-selection').trigger('mouseenter')
+        await select.get('[data-clear]').trigger('click')
+      }
+    }
+    await flushPromises()
+    await view.findAll('.n-tabs-tab').find(tab => tab.text().startsWith(en.bankWorklist.views.classified))!.trigger('click')
+    await flushPromises()
+    await view.get('[aria-label="Page 2"]').trigger('click')
+    await flushPromises()
+    const expected = { source: selectedAccount, year: '2026', view: 'classified', page: '2' }
+    expect(requests.at(-1)).toEqual(expected)
+    const returnToPreview = view.findAll('a.n-button').find(link => link.text() === en.bankReview.returnToClose)!
+    await returnToPreview.trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`close-${group}-heading`))
+
+    const rowId = `bank-review-${entry.id}`
+    const requestCount = requests.length
+    router.back()
+    await vi.waitFor(() => expect(view.find(`#${rowId}`).exists()).toBe(true))
+    expect(requests.slice(requestCount)).toEqual([expected])
+    await view.get(`#${rowId}`).trigger('click')
+    await flushPromises()
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+    const purchases = [...dialog().querySelectorAll<HTMLAnchorElement>('a.n-button')]
+      .find(link => link.textContent?.trim() === en.bankDecision.openPurchaseExpenses)!
+    expect(purchases).toBeDefined()
+    purchases.click()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('expense-list')
+    const requestCountBeforePurchaseReturn = requests.length
+    await view.findAll('a.n-button').find(link => link.text() === en.bankDecision.returnToBankReview)!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toMatchObject({
+      account: bankAccountId, entry: entry.id, return_close_group: group, return_close_year: '2026', page: '2',
+    })
+    expect(requests.slice(requestCountBeforePurchaseReturn)).toEqual([expected])
+    expect(dialog().textContent).toContain(entry.description)
+    const close = [...dialog().querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === en.bankDecision.closeEntry)!
+    close.click()
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(rowId))
+    await view.findAll('a.n-button').find(link => link.text() === en.bankReview.returnToClose)!.trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`close-${group}-heading`))
+  }, 15_000)
+
+  it.each(['original', 'switched', 'cleared'] as const)('restores the %s classification account through a funding source edit', async scope => {
+    const secondAccount = '10000000-0000-4000-8000-000000000033'
+    const group = `classification-${bankAccountId}`
+    const selected = scope === 'original' ? bankAccountId : scope === 'switched' ? secondAccount : null
+    const mileage = scope === 'switched'
+    const trip = '10000000-0000-4000-8000-000000000034'
+    const purchase = '10000000-0000-4000-8000-000000000035'
+    const subtotal = { gross: '25.00', covered: '0.00', net: '25.00', unresolved_sources: 1 }
+    const funding: S['PrivateFundingPreview'] = {
+      year: 2026, basis: 'a'.repeat(64), closed: false, base_currency: 'EUR',
+      bank_contributions: '0.00', manual_contributions: '0.00', purchases: subtotal, mileage: subtotal,
+      items: [{
+        source: {
+          expense_id: purchase, trip_id: mileage ? trip : null, asset_id: null, date: '2026-03-15',
+          recurring_expense_id: null, reference: 'Synthetic private expense', exchange_rate: '1.000',
+          original_gross: '25.00', currency: 'EUR', base_currency: 'EUR', locked_base_gross: '25.00',
+          amount: '25.00', version: 'a'.repeat(64),
+        },
+        covered_amount: '0.00', net_amount: null, overlaps: [],
+      }],
+    }
+    const opening = {
+      ...blockedPreview, issues: [blockedPreview.issues[0]!],
+      issue_groups: [closeIssueGroup('classification', [[0]], { account: bankAccountId })],
+    }
+    const requests: (string | null)[][] = []
+    fetchMock.mockImplementation(async url => {
+      const { pathname, searchParams } = new URL(String(url), window.location.origin)
+      if (pathname === `${api}/preview`) return reply(opening)
+      if (pathname === `${worksheetApi}/private-funding`) return reply(funding)
+      if (pathname === '/api/v1/bank/entries') return reply({
+        entries: [], balances: [], sources: [
+          { id: bankAccountId, label: 'Synthetic savings', currency: 'EUR', opening: null },
+          { id: secondAccount, label: 'Second account', currency: 'EUR', opening: null },
+        ],
+      })
+      if (pathname === '/api/v1/bank/review') {
+        requests.push(['source_id', 'year', 'view', 'page'].map(key => searchParams.get(key)))
+        return reply({ ...worklistSnapshot([]), total: 26, page: Number(searchParams.get('page')) })
+      }
+      if (pathname === `/api/v1/expenses/${purchase}`) return reply({
+        id: purchase, kind: 'PURCHASE', expense_date: '2026-03-15', supplier_name: 'Synthetic supplier',
+        vat_treatment_code: 'NO_VAT', vat_treatment_label: 'No VAT', vat_treatment_effect: 'NONE',
+        vat_rate_percent: '0.00', vat_rate_label: '0%', net_amount: '25.00', vat_amount: '0.00',
+        gross_amount: '25.00', deductible: false, currency: 'EUR', exchange_rate: '1.000',
+        base_net_amount: '25.00', base_vat_amount: '0.00', base_gross_amount: '25.00',
+        paid_by: 'PRIVATE', business_percentage: '100.00', depreciation_years: 0, include_in_pl: true,
+        pl_cost_basis: 'GROSS', is_draft: false, created_at: '2026-03-15T12:00:00Z', updated_at: '2026-03-15T12:00:00Z',
+      } satisfies S['ExpenseRead'])
+      if (pathname === `/api/v1/mileage-expenses/${trip}`) return reply({
+        id: trip, expense_id: purchase, trip_date: '2026-03-15', transport_type_name: 'Synthetic transport',
+        one_way_distance_km: '125.00', total_distance_km: '125.00', rate_effective_from: '2026-01-01',
+        rate_per_km: '0.20', amount: '25.00', currency: 'EUR',
+        created_at: '2026-03-15T12:00:00Z', updated_at: '2026-03-15T12:00:00Z',
+      } satisfies S['MileageExpenseRead'])
+      return reply({ items: [], total: 0 })
+    })
+    const { view, router } = await open(preview)
+    const link = (label: string) => {
+      const control = view.findAll<HTMLAnchorElement>('a.n-button').find(anchor => anchor.text() === label)
+      if (!control) throw new Error(`Missing route button ${label}`)
+      return control
+    }
+    await openCloseGroup(view, group)
+    await link(en.bookYear.groups.open).trigger('click')
+    await flushPromises()
+    const select = view.get('.n-select[aria-labelledby="bank-review-account-label"]')
+    if (scope === 'switched') {
+      const trigger = select.get<HTMLElement>('.n-base-selection')
+      trigger.element.focus()
+      await trigger.trigger('keydown', { key: 'ArrowDown' })
+      await trigger.trigger('keydown', { key: 'ArrowDown' })
+      await trigger.trigger('keydown', { key: 'Enter' })
+    } else if (scope === 'cleared') {
+      await select.get('.n-base-selection').trigger('mouseenter')
+      await select.get('[data-clear]').trigger('click')
+    }
+    await flushPromises()
+    await view.get('[aria-label="Page 2"]').trigger('click')
+    await flushPromises()
+    const expected = [selected, '2026', 'unclassified', '2']
+    expect(requests.at(-1)).toEqual(expected)
+
+    await view.get('[data-bank-movements]').trigger('click')
+    await button(view, en.privateFunding.open).trigger('click')
+    await flushPromises()
+    await link(mileage ? en.privateFunding.openMileage : en.privateFunding.openExpense).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe(mileage ? 'mileage-expense-edit' : 'expense-edit')
+    expect(router.currentRoute.value.params.id).toBe(mileage ? trip : purchase)
+    const back = link(en.privateFunding.return)
+    back.element.focus()
+    expect(document.activeElement).toBe(back.element)
+    const before = requests.length
+    await back.trigger('click')
+    await flushPromises()
+    expect(requests.slice(before)).toEqual([expected])
+    expect(router.currentRoute.value.query).toMatchObject({
+      account: bankAccountId, funding_year: '2026', return_close_group: group,
+    })
+    expect(document.activeElement?.id).toBe('private-funding-heading')
+    await link(en.bankReview.returnToClose).trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(`close-${group}-heading`))
+  }, 15_000)
 
   it.each([
     'same page', 'page two', 'filtered successor', 'changed filters',
@@ -297,9 +717,10 @@ describe('annual book pre-close checks', () => {
       if (request.pathname === `${bank}/review/${bankEntryId}`) return reply({ ...row, observations: [] })
       return reply({}, 503)
     })
+    await openCloseGroup(view, 'optional_links')
     await view.get('[data-close-issue="optional_business_link_missing"] a').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.query.return_close_group).toBe('notice')
+    expect(router.currentRoute.value.query.return_close_group).toBe('optional_links')
     expect(view.find(`#bank-review-${bankEntryId}`).exists()).toBe(false)
     expect(view.get('[data-name="classified"]').attributes('aria-pressed')).toBe('true')
     const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!
@@ -331,11 +752,11 @@ describe('annual book pre-close checks', () => {
     }
     await vi.waitFor(() => expect(document.activeElement?.id).toBe(`bank-review-${target.id}`))
     expect(router.currentRoute.value.query.year).toBe('2026')
-    expect(router.currentRoute.value.query.return_close_group).toBe('notice')
-    respond(`${api}/preview`, { ...readyPreview, issues: [] })
-    await view.get(`a[href="${preview}#close-notice-heading"]`).trigger('click')
+    expect(router.currentRoute.value.query.return_close_group).toBe('optional_links')
+    respond(`${api}/preview`, { ...readyPreview, issues: [], issue_groups: [] })
+    await view.get(`a[href="${preview}#close-optional_links-heading"]`).trigger('click')
     await flushPromises()
-    expect(view.get('[aria-labelledby="close-notice-heading"]').text()).toContain('No notices')
+    expect(view.get('[aria-labelledby="close-notice-heading"]').text()).toContain('No optional notices')
     expect(document.activeElement?.id).toBe('close-notice-heading')
     expect(fetchMock.mock.calls.filter(([url]) => url === `${api}/preview`)).toHaveLength(2)
   })
@@ -349,7 +770,7 @@ describe('annual book pre-close checks', () => {
     })
     const bank = '/api/v1/bank'
     const entryApi = `${bank}/review/${bankEntryId}?year=2026`
-    const listApi = `${bank}/review?year=2026&view=classified&page=1`
+    const listApi = `${bank}/review?source_id=${bankAccountId}&year=2026&view=classified&page=1`
     const entry: S['BankEntryRead'] = {
       id: bankEntryId, source_id: bankAccountId, booking_date: '2026-07-01',
       amount: '118.00', description: 'Classified Mollie payout',
@@ -409,6 +830,7 @@ describe('annual book pre-close checks', () => {
       })
       router.back()
     })
+    await openCloseGroup(view, 'optional_links')
     await view.get('[data-close-issue="optional_business_link_missing"] a').trigger('click')
     await flushPromises()
     const bankPath = router.currentRoute.value.fullPath
@@ -474,35 +896,87 @@ describe('annual book pre-close checks', () => {
       code: 'profit_loss_input_needs_review', severity: 'blocker', year: 2026,
       source: { kind: 'income_tax_row', id: 'purchases' }, resolution: { kind: 'income_tax_row', year: 2026, row_id: 'purchases' },
     }]
-    respond(`${api}/preview`, { ...blockedPreview, issues })
+    respond(`${api}/preview`, { ...blockedPreview, issues, issue_groups: [
+      closeIssueGroup('coverage', [[0], [1]]), closeIssueGroup('assets', [[2]]),
+      closeIssueGroup('book_inputs', [[3], [4]]),
+    ] })
     const { view } = await open(preview)
+    for (const key of ['coverage', 'assets', 'book_inputs']) await openCloseGroup(view, key)
     const target = (issue: string) => view.get(`[data-close-issue="${issue}"] a.n-button`).attributes('href')
-    expect(target('bank_coverage_gap')).toBe(`/bank-ledger?account=${bankAccountId}`)
-    expect(target('import_needed_for_books')).toBe(`/bank-ledger/imports/${bankImportId}`)
-    expect(target('asset_use_missing')).toBe(`/fixed-assets?asset=${fixedAsset}&year=2026`)
-    expect(target('book_input_needs_review')).toBe(`${report}?year=2026#book-row-trade_creditors-closing`)
-    expect(target('profit_loss_input_needs_review')).toBe(`${report}?year=2026#income-tax-row-purchases`)
+    expect(target('bank_coverage_gap')).toBe(`/bank-ledger?account=${bankAccountId}&return_close_year=2026&return_close_group=coverage`)
+    expect(target('import_needed_for_books')).toBe(`/bank-ledger/imports/${bankImportId}?return_close_year=2026&return_close_group=coverage`)
+    expect(target('asset_use_missing')).toBe(`/fixed-assets?asset=${fixedAsset}&year=2026&return_close_year=2026&return_close_group=assets`)
+    expect(target('book_input_needs_review')).toBe(`${report}?year=2026&return_close_year=2026&return_close_group=book_inputs#book-row-trade_creditors-closing`)
+    expect(target('profit_loss_input_needs_review')).toBe(`${report}?year=2026&return_close_year=2026&return_close_group=book_inputs#income-tax-row-purchases`)
     const payable = view.get('[data-close-issue="book_input_needs_review"][data-close-position="closing"]')
     expect(payable.text()).toContain('Trade payables')
     expect(payable.text()).toContain('Closing')
     expect(view.get(`[data-coverage-source="${bankAccountId}"] a.n-button[href="/bank-ledger?account=${bankAccountId}"]`).exists()).toBe(true)
   })
 
-  it('explains a preceding open-year blocker and opens that year’s pre-close checks', async () => {
+  function precedingYearPreview(): S['BookYearPreview'] {
     const balanceSheet = carriedBook(true)
     const predecessor = readyPreview.book_year
-    const preview2027: S['BookYearPreview'] = {
+    return {
       ...readyPreview, book_year: balanceSheet.book_year, ready: false,
       earliest_close_at: '2028-01-01T00:00:00+01:00', coverage: [],
       worksheet: withBook({ ...worksheet, year: 2027 }, balanceSheet),
+      issue_groups: [closeIssueGroup('opening', [[0]], { year: 2027 })],
       issues: [{
         code: 'predecessor_not_closed', severity: 'blocker', year: 2027,
         source: { kind: 'book_year', id: predecessor.id, reference: '2026', position: 'opening' },
         resolution: { kind: 'book_year', year: 2026, resource_id: predecessor.id },
       }],
     }
-    respond('/api/v1/book-years/2027/preview', preview2027)
+  }
+
+  it.each([
+    { mode: 'browser Back', groupGone: false },
+    { mode: 'explicit return', groupGone: false },
+    { mode: 'explicit return after resolving the group', groupGone: true },
+  ])('restores both preview history entries via $mode', async ({ mode, groupGone }) => {
+    const outer = precedingYearPreview()
+    const previewPath = `${report}/2027/pre-close`
+    const outerApi = '/api/v1/book-years/2027/preview'
+    respond(outerApi, outer)
+    const { view, router } = await open(previewPath, 'owner', true)
+    const outerReturn = () => view.get('.preclose-return a.n-button')
+    await openCloseGroup(view, 'opening')
+
+    respond(`${api}/preview`, blockedPreview)
+    await view.get('[data-close-issue="predecessor_not_closed"] a').trigger('click')
+    await flushPromises()
+    expect(outerReturn().attributes('href')).toBe(`${previewPath}#close-opening-heading`)
+    await openCloseGroup(view, 'balances')
+
+    respond(worksheetApi, blockedPreview.worksheet)
+    await view.get('[data-close-issue="closing_balance_difference"] a').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('report-income-tax')
+
+    respond(`${api}/preview`, groupGone ? readyPreview : blockedPreview)
+    if (mode === 'browser Back') router.back()
+    else await view.findAll('a.n-button').find(link => link.text() === en.bankReview.returnToClose)!.trigger('click')
+    const restoredHeading = groupGone ? 'close-blocker-heading' : 'close-balances-heading'
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe(restoredHeading))
+    if (!groupGone) expect(view.get('#close-balances-heading button').attributes('aria-expanded')).toBe('true')
+    expect(outerReturn().attributes('href')).toBe(`${previewPath}#close-opening-heading`)
+
+    respond(outerApi, outer)
+    if (mode === 'browser Back') router.back()
+    else await outerReturn().trigger('click')
+    await vi.waitFor(() => expect(document.activeElement?.id).toBe('close-opening-heading'))
+    expect(view.get('#close-opening-heading button').attributes('aria-expanded')).toBe('true')
+    expect(view.get('[data-close-issue="predecessor_not_closed"]').exists()).toBe(true)
+    expect(view.find('.preclose-return').exists()).toBe(false)
+    expect(fetchMock.mock.calls.filter(([url]) => url === `${api}/preview`)).toHaveLength(2)
+    expect(fetchMock.mock.calls.filter(([url]) => url === outerApi)).toHaveLength(2)
+  })
+
+  it('explains a preceding open-year blocker and opens that year’s pre-close checks', async () => {
+    respond('/api/v1/book-years/2027/preview', precedingYearPreview())
     const { view, router, i18n } = await open(`${report}/2027/pre-close`)
+    await openCloseGroup(view, 'opening')
     const blocker = view.get('[data-close-issue="predecessor_not_closed"][data-severity="blocker"]')
     expect(view.get('[data-close-status="blocked"]').exists()).toBe(true)
     expect(blocker.get('strong').text()).toBe('Close the preceding book year before closing this year.')
@@ -510,7 +984,7 @@ describe('annual book pre-close checks', () => {
     const reconciliation = view.get('[aria-labelledby="close-balance-heading"]')
     expect(reconciliation.text()).toContain('Provisional amounts from the preceding open year.')
     const link = blocker.get('a')
-    expect(link.attributes('href')).toBe(preview)
+    expect(link.attributes('href')).toBe(`${preview}?return_close_year=2027&return_close_group=opening`)
 
     i18n.global.locale.value = 'zh'
     await flushPromises()
@@ -532,7 +1006,7 @@ describe('annual book pre-close checks', () => {
     expect(view.text()).toContain('Loading annual books')
     const bookYear = { ...readyPreview.book_year, year: 2027 }
     respond('/api/v1/book-years/2027/preview', {
-      ...readyPreview, book_year: bookYear, coverage: [], issues: [],
+      ...readyPreview, book_year: bookYear, coverage: [], issues: [], issue_groups: [],
       earliest_close_at: '2028-01-01T00:00:00+01:00', worksheet: withBook({ ...worksheet, year: 2027 }),
     })
     await router.push(`${report}/2027/pre-close`)
@@ -624,6 +1098,7 @@ describe('formal book close and reasoned reopen', () => {
     expect(latest!.command_id).not.toBe(old!.command_id)
     resolveAgain(conflict('book_close_not_ready', { preview: blockedPreview }), 409)
     await flushPromises()
+    await openCloseGroup(view, 'balances')
     expect(view.get('[data-close-issue="closing_balance_difference"]').text()).toContain('1.00')
     expect(view.get('[data-close-status="blocked"]').text()).toBe('存在关账阻碍')
     expect(hasButton(view, '年度关账')).toBe(false)
@@ -659,7 +1134,7 @@ describe('formal book close and reasoned reopen', () => {
     await button(view, 'Confirm close').trigger('click')
     const bookYear = { ...readyPreview.book_year, year: 2027 }
     respond('/api/v1/book-years/2027/preview', {
-      ...readyPreview, book_year: bookYear, coverage: [], issues: [],
+      ...readyPreview, book_year: bookYear, coverage: [], issues: [], issue_groups: [],
       worksheet: withBook({ ...worksheet, year: 2027 }),
     })
     await router.push(`${report}/2027/pre-close`)

@@ -18,6 +18,8 @@ import {
 } from '../../api/bank'
 import { readClosedBookYearConflict, type ClosedBookYearConflict } from '../../api/bookYears'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
+import { bankReviewAccount, bankReviewLinkedAccount } from '../../router/bankReviewNavigation'
+import { bookCloseReturn } from '../../router/bookCloseNavigation'
 import { useAuthStore } from '../../stores/auth'
 import { useBankWorklistStore } from '../../stores/bankWorklist'
 import { localDateTimestamp } from '../../utils/date'
@@ -79,11 +81,11 @@ const reviewBlocked = ref(false)
 const advancingReview = ref(false)
 const reviewAdvanceFailed = ref(false)
 const worklistComponent = ref<InstanceType<typeof BankWorklist> | null>(null)
-const precloseReturn = computed(() => {
-  const group = route?.query.return_close_group
-  const year = route?.query.return_close_year
-  if ((group !== 'blocker' && group !== 'notice') || typeof year !== 'string' || !/^\d{4}$/.test(year)) return
-  return { name: 'report-book-year-preview', params: { year }, hash: `#close-${group}-heading` }
+const precloseReturn = computed(() => route && bookCloseReturn(route.query))
+const linkedReviewAccount = computed(() => route && bankReviewLinkedAccount(route.query))
+const reviewAccount = computed(() => {
+  const account = route && bankReviewAccount(route.query)
+  return account === 'all' ? undefined : account ?? linkedReviewAccount.value
 })
 const worklistRefreshVersion = ref(0)
 const reviewingEntryId = ref<string | null>(null)
@@ -109,7 +111,7 @@ if (inject(matchedRouteKey, undefined)) {
   onBeforeRouteLeave(allowNavigation)
   onBeforeRouteUpdate((to, from) =>
     (to.fullPath !== from.fullPath &&
-      ['entry', 'account', 'movement', 'year', 'view', 'funding_year', 'return_close_year', 'return_close_group']
+      ['entry', 'account', 'movement', 'year', 'view', 'funding_year', 'return_close_year', 'return_close_group', 'return_close_ancestors']
         .every(key => to.query[key] === from.query[key])) || allowNavigation())
 }
 
@@ -313,15 +315,17 @@ function onReviewChanged() {
   worklistRefreshVersion.value++
 }
 
-function updateListScope(year: number | null, view: BankReviewView, page: number) {
+function updateListScope(year: number | null, view: BankReviewView, page: number, account: string | null) {
   if (!route || !router) return
   const next = {
     year: year === null ? undefined : String(year),
     view: view === 'all' ? undefined : view,
     page: page === 1 ? undefined : String(page),
+    review_account: (account ?? undefined) !== linkedReviewAccount.value
+      ? account ?? 'all' : undefined,
   }
-  if (route.query.year !== next.year || route.query.view !== next.view || route.query.page !== next.page) {
-    void router.replace({ query: { ...route.query, ...next } })
+  if (Object.entries(next).some(([key, value]) => route.query[key] !== value)) {
+    void router.replace({ query: { ...route.query, ...next }, hash: route.hash })
   }
 }
 
@@ -435,9 +439,14 @@ watch([() => !!ledger.value, () => props.linkedEntryId, () => router?.currentRou
     else reviewingEntryId.value = entry
   })
 watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntryId,
-  () => props.linkedMovementId, () => props.fundingYear], ([loaded, account, entry, movement, fundingYear]) => {
+  () => props.linkedMovementId, () => props.fundingYear, () => route?.hash],
+([loaded, account, entry, movement, fundingYear, hash]) => {
     if (!loaded) return
-    if (!entry && account) {
+    if (!entry && hash === '#bank-entries') focusField('bank-entries')
+    else if (!entry && hash === '#bank-accounts') {
+      sections.value = [...new Set([...sections.value, 'accounts'])]
+      focusField('bank-accounts')
+    } else if (!entry && account && !movement && !fundingYear) {
       sections.value = [...new Set([...sections.value, 'accounts'])]
       focusField(`bank-account-${account}`)
     }
@@ -656,7 +665,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
     <n-collapse v-if="ledger" v-model:expanded-names="sections" display-directive="show">
       <n-collapse-item name="accounts">
         <template #header="{ collapsed }">
-          <n-button text :aria-expanded="!collapsed" data-bank-accounts>{{ t('bankLedger.accounts') }}</n-button>
+          <n-button id="bank-accounts" text :aria-expanded="!collapsed" data-bank-accounts>{{ t('bankLedger.accounts') }}</n-button>
         </template>
         <n-card tag="section" :aria-label="t('bankLedger.accounts')">
           <n-empty v-if="!sources.length" :description="t('bankLedger.noAccounts')" />
@@ -753,7 +762,7 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
     </n-collapse>
 
     <BankWorklist v-if="ledger" ref="worklistComponent" :sources="sources" :review-id="reviewingEntryId"
-      :refresh-version="worklistRefreshVersion" :initial-year="year" :initial-view="view" :initial-page="page"
+      :refresh-version="worklistRefreshVersion" :initial-year="year" :initial-view="view" :initial-page="page" :initial-account="reviewAccount"
       @review="reviewEntry" @scope="updateListScope" />
 
     <n-drawer :show="!!reviewingEntryId" placement="right" width="min(640px, 100vw)"

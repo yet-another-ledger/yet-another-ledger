@@ -3535,8 +3535,16 @@
       "blocked": "Closing is blocked",
       "closed": "This book year is closed"
     },
-    "issueGroup": { "blocker": "Close blockers", "notice": "Notices" },
-    "noIssues": { "blocker": "No blockers found.", "notice": "No notices." },
+    "issueGroup": { "blocker": "Close checks", "notice": "Optional notices" },
+    "noIssues": { "blocker": "No outstanding checks.", "notice": "No optional notices." },
+    "groups": {
+      "classification": "Classification", "book_inputs": "Book inputs", "balances": "Balances",
+      "coverage": "Bank coverage and cutoff", "opening": "Opening", "assets": "Fixed assets",
+      "funding": "Private funding", "vat": "VAT balance", "filing": "Income tax filing",
+      "optional_links": "Missing optional links", "count": "{count} source | {count} sources",
+      "scope": "{start} to {end}", "blockers": "Blocking: {count}", "notices": "Notices: {count}",
+      "blocker": "Blocker", "notice": "Notice", "open": "Open group"
+    },
     "affectedSource": "Affected source",
     "affectedAmount": "Affected amount",
     "source": {

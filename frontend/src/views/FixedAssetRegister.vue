@@ -40,7 +40,7 @@ const serviceDateReason = ref('')
 const serviceDatePreview = ref<components['schemas']['FixedAssetServiceDateRevisionPreview'] | null>(null)
 const assetRevisionHistory = ref<components['schemas']['FixedAssetRevisionRead'][]>([])
 const linkedYear = typeof route.query.year === 'string' ? Number(route.query.year) : NaN
-if (selectedAssetId.value && Number.isInteger(linkedYear) && linkedYear >= MIN_YEAR && linkedYear <= MAX_YEAR) {
+if (Number.isInteger(linkedYear) && linkedYear >= MIN_YEAR && linkedYear <= MAX_YEAR) {
   year.value = linkedYear
 }
 let requestVersion = 0

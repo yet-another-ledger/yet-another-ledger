@@ -115,7 +115,8 @@ async def test_supplier_group_deferral_classification_and_explicit_follow_up(
     credit = rows["Synthetic supplier credit"]
     debit = rows["Synthetic debit one"]
     debit_two = rows["Synthetic debit two"]
-    original = _blockers(await _get(db_client, PREVIEW))
+    before = await _get(db_client, PREVIEW)
+    original = _blockers(before)
     queue = await _get(db_client, f"{REVIEW}?year=2026&view=needs_review&page_size=1")
     assert queue["total"] == 3 and queue["signed_total"] == "-20.00"
     group = next(
@@ -149,7 +150,14 @@ async def test_supplier_group_deferral_classification_and_explicit_follow_up(
     assert [row["id"] for row in deferred["items"]] == [credit["id"]]
     assert deferred["counts"]["unclassified"] == 3
     assert deferred["items"][0]["close_severity"] == "blocker"
-    assert _blockers(await _get(db_client, PREVIEW)) == original
+    after_deferral = await _get(db_client, PREVIEW)
+    assert _blockers(after_deferral) == original
+    assert after_deferral["basis_version"] == before["basis_version"]
+    group, = (item for item in after_deferral["issue_groups"] if item["kind"] == "classification")
+    assert group["count"] == 3
+    deferred_source, = (item for item in group["sources"] if item["deferred"])
+    deferred_issue = after_deferral["issues"][deferred_source["issue_indices"][0]]
+    assert deferred_issue["source"]["id"] == credit["id"]
     assert not (await review("resume", 1))["deferred"]
 
     assert (await review("record_reversal", 2, original_entry_id=debit["id"]))[

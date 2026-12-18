@@ -15,6 +15,8 @@
  */
 import { computed, h, onMounted, ref, watch, type Component } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { bookCloseReturn } from '../router/bookCloseNavigation'
+import RouteButton from './RouteButton.vue'
 import { useAuthStore } from '../stores/auth'
 import { useCompanyStore } from '../stores/company'
 import { useI18n } from 'vue-i18n'
@@ -48,11 +50,17 @@ import { NIcon, type MenuOption } from 'naive-ui'
 
 const router = useRouter()
 const route = useRoute()
+const precloseReturn = computed(() => {
+  if (!['report-income-tax-filing', 'report-book-year-preview',
+    'report-book-year-versions', 'bank-imports', 'bank-import-preview', 'fixed-asset-register'].includes(String(route.name))) return
+  return bookCloseReturn(route.query)
+})
 const auth = useAuthStore()
 const companyStore = useCompanyStore()
 const { t } = useI18n()
 const { open } = useSettingsPanel()
 const { currentLocale, setLocale } = useLocale()
+const localeButtonText = computed(() => currentLocale.value === 'en' ? '中文' : 'EN')
 const { isDesktop } = useBreakpoint()
 
 onMounted(() => {
@@ -247,6 +255,7 @@ async function handleLogout() {
               quaternary
               size="small"
               :title="t('settings.panel.open')"
+              :aria-label="t('settings.panel.open')"
               @click="open()"
             >
               <template #icon>
@@ -257,6 +266,7 @@ async function handleLogout() {
               quaternary
               size="small"
               :title="t('settings.panel.company')"
+              :aria-label="t('settings.panel.company')"
               @click="router.push('/settings/company')"
             >
               <template #icon>
@@ -267,27 +277,28 @@ async function handleLogout() {
               quaternary
               size="small"
               :title="t('nav.contentLibrary')"
+              :aria-label="t('nav.contentLibrary')"
               @click="router.push('/content-library')"
             >
               <template #icon>
                 <n-icon><LibraryOutline /></n-icon>
               </template>
             </n-button>
-            <n-button quaternary size="small" @click="toggleLocale">
+            <n-button quaternary size="small" :aria-label="`${t('settings.preferences.language')} · ${localeButtonText}`" @click="toggleLocale">
               <template #icon>
                 <n-icon><GlobeOutline /></n-icon>
               </template>
-              {{ currentLocale === 'en' ? '中文' : 'EN' }}
+              {{ localeButtonText }}
             </n-button>
             <span
               v-if="companyStore.company?.name"
               class="topbar-company-name"
               :title="companyStore.company.name"
             >{{ companyStore.company.name }}</span>
-            <n-tag v-if="auth.user" size="small" type="info">
+            <n-tag v-if="auth.user" size="small" type="info" class="topbar-email">
               {{ auth.user.email }}
             </n-tag>
-            <n-button quaternary size="small" type="error" @click="handleLogout">
+            <n-button quaternary size="small" type="error" :aria-label="t('auth.logout')" @click="handleLogout">
               <template #icon>
                 <n-icon><LogOutOutline /></n-icon>
               </template>
@@ -298,6 +309,9 @@ async function handleLogout() {
         <!-- Param-only edit navigation must not reuse stale document/customer state.
              route.path includes the id but deliberately excludes query changes. -->
         <n-layout-content class="app-content">
+          <div v-if="precloseReturn" class="preclose-return">
+            <RouteButton :to="precloseReturn" wrap>{{ t('bankReview.returnToClose') }}</RouteButton>
+          </div>
           <router-view v-slot="{ Component, route }">
             <component :is="Component" :key="route.path" />
           </router-view>
@@ -385,15 +399,66 @@ async function handleLogout() {
 }
 
 /* ── Company name chip in top bar ── */
-.topbar-company-name {
-  max-width: 160px;
+.topbar-company-name,
+.topbar-email {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.topbar-company-name,
+.topbar-email :deep(.n-tag__content) {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.topbar-company-name {
+  max-width: 160px;
   font-size: 13px;
   font-weight: 500;
-  flex-shrink: 1;
-  min-width: 0;
+}
+
+.topbar-email {
+  max-width: 240px;
+}
+
+@media (width < 992px) {
+  .topbar-brand {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-company-name {
+    max-width: 120px;
+  }
+
+  .topbar-email {
+    max-width: 160px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-topbar {
+    padding-inline: 8px;
+  }
+
+  .topbar-right {
+    gap: 4px;
+  }
+
+  .topbar-company-name,
+  .topbar-email {
+    display: none;
+  }
+}
+
+.preclose-return {
+  max-width: 1200px;
+  margin-inline: auto;
+  padding: 12px 24px 0;
+}
+@media (max-width: 640px) {
+  .preclose-return { padding-inline: 14px; }
 }
 
 /* ── Content ── */

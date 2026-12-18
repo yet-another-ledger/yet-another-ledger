@@ -1,5 +1,7 @@
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from 'vue-router'
 import type { BookCloseIssue } from '../../api/bookYears'
+import { bankReviewAccountForLink, bankReviewListQuery, resourceId } from '../../router/bankReviewNavigation'
+import { bookCloseDrilldownQuery } from '../../router/bookCloseNavigation'
 import { bankAccountLink } from './useBookBankAccountDisplay'
 
 export function annualWorksheetLink(year: number, anchor?: string, query?: LocationQueryRaw): RouteLocationRaw {
@@ -108,6 +110,17 @@ export function bookCloseIssueLink(issue: BookCloseIssue, returnYear = issue.yea
   }
 }
 
+export function privateFundingReturnQuery(year: number, query: LocationQuery) {
+  const { year: scope, account, review_account: _reviewAccount, ...list } = bankReviewListQuery(query)
+  return {
+    ...list,
+    return_funding_year: String(year), return_funding_scope: scope,
+    return_funding_source: resourceId(query.funding_source),
+    return_funding_account: account,
+    return_funding_review_account: bankReviewAccountForLink(query, { ...query, entry: null }),
+  }
+}
+
 export function privateFundingReturn(query: LocationQuery): RouteLocationRaw | undefined {
   const year = query.return_funding_year
   if (typeof year !== 'string' || !/^\d{4}$/.test(year)) return
@@ -116,9 +129,50 @@ export function privateFundingReturn(query: LocationQuery): RouteLocationRaw | u
   return {
     name: 'bank-ledger',
     query: {
-      funding_year: year, year: query.return_funding_scope, view: query.view, page: query.page,
-      return_close_year: query.return_close_year, return_close_group: query.return_close_group,
-      funding_source: query.return_funding_source,
+      ...bankReviewListQuery({
+        ...query, year: query.return_funding_scope,
+        account: query.return_funding_account, review_account: query.return_funding_review_account,
+      }),
+      funding_year: year,
+      funding_source: resourceId(query.return_funding_source),
     },
   }
+}
+
+type BookCloseGroup = NonNullable<import('../../api/bookYears').BookYearPreview['issue_groups']>[number]
+
+function withBookCloseReturn(to: RouteLocationRaw, year: number, group: string, query: LocationQuery): RouteLocationRaw {
+  if (typeof to === 'string') return to
+  return { ...to, query: { ...to.query, ...bookCloseDrilldownQuery(year, group, query) } }
+}
+
+export function groupedBookCloseIssueLink(issue: BookCloseIssue, year: number, group: string, query: LocationQuery) {
+  const to = bookCloseIssueLink(issue, year)
+  return to && withBookCloseReturn(to, year, group, query)
+}
+
+export function bookCloseGroupLink(group: BookCloseGroup, query: LocationQuery): RouteLocationRaw | undefined {
+  const { kind, scope, key } = group
+  const year = scope.year
+  const annualQuery = { year: String(year) }
+  let to: RouteLocationRaw
+  switch (kind) {
+    case 'classification':
+      to = {
+        name: 'bank-ledger',
+        query: { ...annualQuery, account: scope.bank_source_id ?? undefined, view: 'unclassified' },
+        hash: '#bank-entries',
+      }
+      break
+    case 'book_inputs': to = annualWorksheetLink(year, 'book-balance-heading'); break
+    case 'balances': to = annualWorksheetLink(year, 'book-equity-heading'); break
+    case 'coverage': to = { name: 'bank-ledger', query: annualQuery, hash: '#bank-accounts' }; break
+    case 'opening': to = annualWorksheetLink(year, 'book-balance-heading'); break
+    case 'assets': to = { name: 'fixed-asset-register', query: annualQuery }; break
+    case 'funding': to = { name: 'bank-ledger', query: { funding_year: String(year) } }; break
+    case 'vat': to = annualWorksheetLink(year, 'book-vat-balance'); break
+    case 'filing': to = filingWorksheetLink(year); break
+    default: return
+  }
+  return withBookCloseReturn(to, year, key, query)
 }

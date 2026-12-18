@@ -119,6 +119,20 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert {issue["code"] for issue in before["issues"]} == {
         _FILING_PENDING, "optional_business_link_missing",
     }
+    optional_issues = [issue for issue in before["issues"] if issue["code"] != _FILING_PENDING]
+    assert [issue["code"] for issue in optional_issues] == ["optional_business_link_missing"]
+    assert {group["key"] for group in before["issue_groups"]} == {"filing", "optional_links"}
+    optional_group = next(
+        group for group in before["issue_groups"] if group["key"] == "optional_links"
+    )
+    assert len(optional_group["sources"]) == 1
+    assert optional_group["sources"][0]["issue_indices"] == [
+        before["issues"].index(optional_issues[0])
+    ]
+    optional_groups = [{
+        **optional_group,
+        "sources": [{**optional_group["sources"][0], "issue_indices": [0]}],
+    }]
     original_annual = await _annual(db_client)
     profit_loss = _read(await db_client.get(_M10))
     vat = await _vat(db_client)
@@ -147,7 +161,8 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert workspace["projection"] == candidate["projection"]
     assert _read(await db_client.get(_CLOSE_PREVIEW)) == {
         **before,
-        "issues": [issue for issue in before["issues"] if issue["code"] != _FILING_PENDING],
+        "issues": optional_issues,
+        "issue_groups": optional_groups,
     }
     assert await _annual(db_client) == original_annual
     assert _read(await db_client.get(_M10)) == profit_loss
@@ -197,7 +212,8 @@ async def test_close_notice_uses_saved_current_draft_without_changing_books(
     assert _read(await db_client.get(f"{_HISTORY}/{closed_saved['version']}")) == closed_saved
     assert _read(await db_client.get(_CLOSE_PREVIEW)) == {
         **reopened_preview,
-        "issues": [issue for issue in before["issues"] if issue["code"] != _FILING_PENDING],
+        "issues": optional_issues,
+        "issue_groups": optional_groups,
     }
     no_change = _read(await db_client.post(f"{_FILING}/preview", json=_request(current)), 400)
     assert no_change["detail"]["issues"] == [{"code": "no_change", "row_id": None}]

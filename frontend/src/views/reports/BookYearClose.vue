@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, RouterLink, useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NTag } from 'naive-ui'
 import {
   closeBookYear, fetchBookCloseComparison, fetchBookCloseVersion, fetchBookCloseVersions, fetchBookYearPreview,
@@ -23,6 +23,7 @@ import BookYearReadiness from '../../components/reports/BookYearReadiness.vue'
 import BookYearReopenAudit from '../../components/reports/BookYearReopenAudit.vue'
 import BookYearTime from '../../components/reports/BookYearTime.vue'
 import RouteButton from '../../components/RouteButton.vue'
+import { bookCloseHistoryHash, rememberBookCloseOrigin } from '../../router/bookCloseNavigation'
 import { useAuthStore } from '../../stores/auth'
 import { secureUuid } from '../../utils/uuid'
 import IncomeTaxWorksheet from './IncomeTaxWorksheet.vue'
@@ -42,6 +43,7 @@ type Feedback = { kind: 'closed' | 'reopened'; version: number }
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const fundingReturn = computed(() => privateFundingReturn(route.query))
 const auth = useAuthStore()
 const state = ref<State>({ kind: 'loading' })
@@ -55,6 +57,19 @@ const screen = computed<Screen | undefined>(() => {
     case 'report-book-year-versions': return 'versions'
     case 'report-book-year-version': return 'version'
     case 'report-book-year-comparison': return 'comparison'
+  }
+})
+const returnHash = ref<string>()
+watch(() => route.fullPath, () => {
+  returnHash.value = screen.value === 'preview' && year.value ? bookCloseHistoryHash(router, year.value) : undefined
+}, { immediate: true })
+const restoreHash = computed(() => returnHash.value || route.hash)
+onBeforeRouteLeave((to, from) => {
+  if (screen.value === 'preview' && year.value) rememberBookCloseOrigin(router, from.fullPath, year.value, to.query)
+})
+onBeforeRouteUpdate((to, from) => {
+  if (to.path !== from.path && screen.value === 'preview' && year.value) {
+    rememberBookCloseOrigin(router, from.fullPath, year.value, to.query)
   }
 })
 const evidenceSections = [
@@ -136,10 +151,6 @@ watch(
 )
 
 watch([() => route.hash, state], ([hash, current]) => {
-  if (current.kind === 'preview' && (hash === '#close-blocker-heading' || hash === '#close-notice-heading')) {
-    document.getElementById(hash.slice(1))?.focus()
-    return
-  }
   if (current.kind !== 'version') return
   const isEvidenceSource = hash.startsWith('#' + bookAccrualSourceAnchorPrefix)
     || hash.startsWith('#' + bookBankEntryAnchorPrefix)
@@ -334,7 +345,7 @@ async function confirmTransition() {
         <NButton v-if="state.kind !== 'invalid'" class="retry" size="small" @click="retry++">{{ t('common.retry') }}</NButton>
       </NAlert>
 
-      <BookYearReadiness v-else-if="state.kind === 'preview'" :preview="state.data" />
+      <BookYearReadiness v-else-if="state.kind === 'preview'" :preview="state.data" :restore-hash="restoreHash" />
 
       <template v-else-if="state.kind === 'versions'">
         <dl class="version-metadata">

@@ -156,13 +156,17 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     await useAuthStore(pinia).fetchUser()
     const router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/bank-ledger', name: 'bank-ledger', component: BankLedger, props: ({ query }) => ({
-        linkedEntryId: query.entry, linkedMovementId: query.movement,
+        linkedAccountId: query.account, linkedEntryId: query.entry, linkedMovementId: query.movement,
         fundingYear: query.funding_year ? Number(query.funding_year) : undefined, ...bankReviewScope(query),
       }) },
       { path: '/expenses/:id/edit', name: 'expense-edit', component: { template: '<div />' } },
       { path: '/bank-ledger/imports', name: 'bank-imports', component: { template: '<div />' } },
+      { path: '/reports/income-tax/:year/pre-close', name: 'report-book-year-preview', component: { template: '<div />' } },
     ] })
-    const scope = { year: '2026', view: 'deferred', page: '2' }
+    const scope = {
+      year: '2026', view: 'deferred', page: '2', account: source.id,
+      return_close_year: '2026', return_close_group: `classification-${source.id}`,
+    }
     await router.push({ name: 'bank-ledger', query: scope })
     const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, zh } })
     wrapper = mount({
@@ -184,8 +188,9 @@ describe('private funding decisions with rendered Naive UI controls', () => {
       trigger.click()
       await flushPromises()
       expect(document.activeElement?.id).toBe(heading)
-      expect(router.currentRoute.value.query).toEqual({ ...scope, funding_year: '2026',
-        [kind === 'MANUAL' ? 'movement' : 'entry']: movement })
+      const { account, ...listScope } = scope
+      expect(router.currentRoute.value.query).toEqual({ ...listScope, funding_year: '2026',
+        ...(kind === 'MANUAL' ? { review_account: account, movement } : { account, entry: movement }) })
       if (index === 0) {
         const revise = kind === 'MANUAL' ? en.bankDecision.reviseMovement : en.bankDecision.classifyEntry
         detailButton(revise).click()
@@ -214,6 +219,13 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     }
     router.back()
     await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual(scope))
+    const requests = fetchMock.mock.calls.map(([url]) => new URL(String(url), window.location.origin))
+      .filter(url => url.pathname === '/api/v1/bank/review')
+    expect(requests.length).toBeGreaterThan(0)
+    for (const { searchParams } of requests) {
+      expect(['source_id', 'year', 'view', 'page'].map(key => searchParams.get(key)))
+        .toEqual([source.id, '2026', 'deferred', '2'])
+    }
   })
 
   it.each([
@@ -525,6 +537,7 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     const scope = {
       year: '2025', view: 'deferred', page: '2', funding_year: '2026',
       return_close_year: '2027', return_close_group: 'blocker',
+      ...(legacy ? {} : { review_account: purchase }),
     }
     const source = {
       id: purchase, label: 'Synthetic account', iban: 'NL69TEST0000000001', currency: 'EUR',
@@ -582,6 +595,7 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     expect(router.currentRoute.value.query).toEqual({
       year: '2026', return_funding_year: '2026', return_funding_scope: '2025',
       view: 'deferred', page: '2', return_close_year: '2027', return_close_group: 'blocker',
+      ...(legacy ? {} : { return_funding_review_account: purchase }),
     })
     const row = 'book-row-owner_contributions-period'
     expect(router.currentRoute.value.hash).toBe(`#${row}`)
@@ -600,8 +614,8 @@ describe('private funding decisions with rendered Naive UI controls', () => {
     expect(reviewRequests.length).toBeGreaterThanOrEqual(2)
     for (const url of reviewRequests) {
       const { searchParams } = new URL(url, window.location.origin)
-      expect([searchParams.get('year'), searchParams.get('view'), searchParams.get('page')])
-        .toEqual(['2025', 'deferred', '2'])
+      expect([searchParams.get('source_id'), searchParams.get('year'), searchParams.get('view'), searchParams.get('page')])
+        .toEqual([legacy ? null : purchase, '2025', 'deferred', '2'])
     }
     const returnToPreclose = link(en.bankReview.returnToClose)
     expect(returnToPreclose.attributes('href')).toBe('/reports/income-tax/2027/pre-close#close-blocker-heading')

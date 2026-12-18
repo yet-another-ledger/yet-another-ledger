@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ARRAY, Uuid, any_, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models.bank_review import BankEntryReviewDocumentEntry, BankEntryReviewRevision
@@ -33,12 +33,16 @@ class BankReviewConflict(Exception):
         self.detail = detail
 
 
-async def latest_reviews(session: AsyncSession) -> dict[UUID, BankEntryReviewRevision]:
+async def latest_reviews(
+    session: AsyncSession, entry_ids: set[UUID] | None = None,
+) -> dict[UUID, BankEntryReviewRevision]:
     revision = BankEntryReviewRevision
-    rows = await session.scalars(
-        select(revision).distinct(revision.company_id, revision.entry_id)
-        .order_by(revision.company_id, revision.entry_id, revision.version.desc())
-    )
+    query = select(revision).distinct(revision.company_id, revision.entry_id)
+    if entry_ids is not None:
+        query = query.where(revision.entry_id == any_(literal(list(entry_ids), ARRAY(Uuid))))
+    rows = await session.scalars(query.order_by(
+        revision.company_id, revision.entry_id, revision.version.desc(),
+    ))
     return {row.entry_id: row for row in rows}
 
 

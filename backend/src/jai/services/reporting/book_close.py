@@ -86,6 +86,7 @@ from jai.services.reporting.book_close_expense import (
     read_attachment_references,
     resolve_receipt_expense_ids,
 )
+from jai.services.reporting.book_close_groups import project_issue_groups
 from jai.services.reporting.book_close_snapshot import (
     BookCloseNotFound as BookCloseNotFound,
 )
@@ -903,10 +904,11 @@ async def evaluate_book_year_on_snapshot(
     if active is not None:
         record = await read_version_record(session, identity, active)
         frozen = FrozenBooks.model_validate(record.payload)
+        issues = [_issue(identity, "already_closed", target="book_year")]
         return BookYearEvaluation(BookYearPreview(
             book_year=identity, state="closed", active_version=active, latest_version=latest,
             basis_version=record.basis_version, earliest_close_at=earliest, ready=False,
-            issues=[_issue(identity, "already_closed", target="book_year")],
+            issues=issues, issue_groups=await project_issue_groups(session, year, issues),
             coverage=frozen.coverage, worksheet=frozen.worksheet,
         ), None, None, [])
 
@@ -948,7 +950,8 @@ async def evaluate_book_year_on_snapshot(
         basis_version=_basis(projection, bank, issues, assets, accepted_vat),
         earliest_close_at=earliest,
         ready=not any(issue.severity == "blocker" for issue in issues),
-        issues=issues, coverage=bank.coverage, worksheet=worksheet,
+        issues=issues, issue_groups=await project_issue_groups(session, year, issues),
+        coverage=bank.coverage, worksheet=worksheet,
     ), projection, bank, assets, accepted_vat)
 
 

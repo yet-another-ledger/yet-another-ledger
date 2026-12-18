@@ -9416,6 +9416,38 @@ export interface components {
             /** Actual Business Percentage */
             actual_business_percentage: string | null;
         };
+        /** @enum {string} */
+        BookCloseGroupKind: "eligibility" | "classification" | "book_inputs" | "balances" | "coverage" | "opening" | "assets" | "funding" | "vat" | "filing" | "optional_links";
+        /** BookCloseGroupScope */
+        BookCloseGroupScope: {
+            /** Year */
+            year: number;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+            /**
+             * Ends On
+             * Format: date
+             */
+            ends_on: string;
+            /** Bank Source Id */
+            bank_source_id?: string | null;
+        };
+        /** BookCloseGroupSource */
+        BookCloseGroupSource: {
+            /**
+             * Issue Indices
+             * @description Indices into the unchanged preview issues array.
+             */
+            issue_indices: number[];
+            /**
+             * Deferred
+             * @default false
+             */
+            deferred?: boolean;
+        };
         /** BookCloseIssue */
         BookCloseIssue: {
             code: components["schemas"]["BookCloseIssueCode"];
@@ -9437,6 +9469,21 @@ export interface components {
         };
         /** @enum {string} */
         BookCloseIssueCode: "too_early" | "already_closed" | "opening_undocumented" | "predecessor_not_closed" | "bank_boundary_missing" | "bank_coverage_gap" | "bank_cutoff_unresolved" | "bank_allocation_discrepancy" | "book_amount_unknown" | "book_input_needs_review" | "opening_balance_difference" | "closing_balance_difference" | "equity_difference" | "asset_use_missing" | "accounting_basis_unavailable" | "profit_loss_input_needs_review" | "classification_unresolved" | "import_conflicts_with_books" | "import_needed_for_books" | "pending_import" | "optional_business_link_missing" | "filing_edition_unavailable" | "filing_inputs_pending" | "private_funding_basis_missing" | "private_funding_overlap" | "vat_balance_reconfirmation";
+        /** BookCloseIssueGroup */
+        BookCloseIssueGroup: {
+            /** Key */
+            key: string;
+            kind: components["schemas"]["BookCloseGroupKind"];
+            scope: components["schemas"]["BookCloseGroupScope"];
+            /** Count */
+            count: number;
+            /** Blocker Count */
+            blocker_count: number;
+            /** Notice Count */
+            notice_count: number;
+            /** Sources */
+            sources: components["schemas"]["BookCloseGroupSource"][];
+        };
         /** BookCloseOwnerMovementChange */
         BookCloseOwnerMovementChange: {
             /**
@@ -10068,6 +10115,11 @@ export interface components {
             ready: boolean;
             /** Issues */
             issues: components["schemas"]["BookCloseIssue"][];
+            /**
+             * Issue Groups
+             * @example []
+             */
+            issue_groups?: components["schemas"]["BookCloseIssueGroup"][];
             /** Coverage */
             coverage: components["schemas"]["BookCloseBankCoverage"][];
             worksheet: components["schemas"]["AnnualIncomeTaxWorksheet"];

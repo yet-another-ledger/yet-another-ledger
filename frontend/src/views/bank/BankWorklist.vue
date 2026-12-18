@@ -25,13 +25,14 @@ const props = defineProps<{
   sources: BankSource[]
   refreshVersion: number
   reviewId: string | null
+  initialAccount?: string
   initialYear?: number
   initialView?: BankReviewView
   initialPage?: number
 }>()
 const emit = defineEmits<{
   review: [id: string, event: MouseEvent]
-  scope: [year: number | null, view: BankReviewView, page: number]
+  scope: [year: number | null, view: BankReviewView, page: number, account: string | null]
 }>()
 const { t, locale } = useI18n()
 const chinese = computed(() => locale.value === 'zh')
@@ -47,7 +48,7 @@ const links = ['linked', 'unlinked'] as const
 const view = ref<BankReviewView>(props.initialView ?? 'all')
 const year = ref(props.initialYear ?? null)
 const page = ref(props.initialPage ?? 1)
-const account = ref<string | null>(null)
+const account = ref<string | null>(props.initialAccount ?? null)
 const direction = ref<BankReviewDirection | null>(null)
 const linkStatus = ref<BankReviewLinkStatus | null>(null)
 const classification = ref<BankClassification | null>(null)
@@ -199,7 +200,7 @@ async function batchSaved(result: BankBatchReceipt, modalClosed: Promise<boolean
 
 function showPage(next: number) {
   page.value = next
-  emit('scope', year.value, view.value, next)
+  emit('scope', year.value, view.value, next, account.value)
 }
 
 function reviewFilters(requestedPage = page.value, anchorEntryId?: string): BankReviewSearch {
@@ -420,14 +421,18 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
 })
 
 watch(() => props.refreshVersion, () => load())
-watch([() => props.initialYear, () => props.initialView, () => props.initialPage], ([nextYear, nextView, nextPage]) => {
-  if ((nextYear ?? null) === year.value && (nextView ?? 'all') === view.value && (nextPage ?? 1) === page.value) return
-  if ((nextYear ?? null) !== year.value || (nextView ?? 'all') !== view.value) resetSelection()
-  year.value = nextYear ?? null
-  view.value = nextView ?? 'all'
-  page.value = nextPage ?? 1
-  void load()
-})
+watch([() => props.initialYear, () => props.initialView, () => props.initialPage, () => props.initialAccount],
+  ([nextYear, nextView, nextPage, nextAccount], [, , , previousAccount]) => {
+    const accountChanged = nextAccount !== previousAccount && (nextAccount ?? null) !== account.value
+    const scopeChanged = accountChanged || (nextYear ?? null) !== year.value || (nextView ?? 'all') !== view.value
+    if (!scopeChanged && (nextPage ?? 1) === page.value) return
+    if (scopeChanged) resetSelection()
+    if (accountChanged) account.value = nextAccount ?? null
+    year.value = nextYear ?? null
+    view.value = nextView ?? 'all'
+    page.value = nextPage ?? 1
+    void load()
+  })
 onMounted(load)
 onBeforeUnmount(() => {
   clearTimeout(timer)

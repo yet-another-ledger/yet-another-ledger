@@ -95,6 +95,34 @@ class BookCloseIssue(BaseModel):
     period_end: date | None = None
 
 
+type BookCloseGroupKind = Literal[
+    "eligibility", "classification", "book_inputs", "balances", "coverage", "opening",
+    "assets", "funding", "vat", "filing", "optional_links",
+]
+
+
+class BookCloseGroupScope(BaseModel):
+    year: int
+    starts_on: date
+    ends_on: date
+    bank_source_id: UUID | None = None
+
+
+class BookCloseGroupSource(BaseModel):
+    issue_indices: list[int] = Field(description="Indices into the unchanged preview issues array.")
+    deferred: bool = False
+
+
+class BookCloseIssueGroup(BaseModel):
+    key: str
+    kind: BookCloseGroupKind
+    scope: BookCloseGroupScope
+    count: int
+    blocker_count: int
+    notice_count: int
+    sources: list[BookCloseGroupSource]
+
+
 class BookCoveragePeriodFacts(BaseModel):
     start: date
     end: date
@@ -139,6 +167,7 @@ class BookYearPreview(BaseModel):
     close_timezone: Literal["Europe/Amsterdam"] = "Europe/Amsterdam"
     ready: bool
     issues: list[BookCloseIssue]
+    issue_groups: list[BookCloseIssueGroup] = Field(default_factory=list, examples=[[]])
     coverage: list[BookCloseBankCoverage]
     worksheet: AnnualIncomeTaxWorksheet
 

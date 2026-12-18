@@ -167,6 +167,10 @@ async def test_readiness_boundary_and_only_material_pending_imports(
         "too_early",
     ]
 
+    eligibility, = (group for group in early["issue_groups"] if group["kind"] == "eligibility")
+    assert eligibility["blocker_count"] == 1
+    assert early["issues"][eligibility["sources"][0]["issue_indices"][0]]["code"] == "too_early"
+
     clock[0] = _EARLIEST
     ready = _read(await db_client.get(_PREVIEW))
     assert ready["ready"] and ready["basis_version"] == early["basis_version"]
@@ -180,6 +184,11 @@ async def test_readiness_boundary_and_only_material_pending_imports(
     assert payout["source"]["bank_source_id"] == common["bank_id"]
     assert payout["resolution"]["resource_id"] == common["entries"]["118.00"]
     assert "filing_inputs_pending" in {issue["code"] for issue in ready["issues"]}
+    assert {group["kind"] for group in ready["issue_groups"]} == {"filing", "optional_links"}
+    assert all(group["blocker_count"] == 0 for group in ready["issue_groups"])
+    optional, = (group for group in ready["issue_groups"] if group["kind"] == "optional_links")
+    assert optional["count"] == optional["notice_count"] == 1
+    assert ready["issues"][optional["sources"][0]["issue_indices"][0]] == payout
     coverage, = ready["coverage"]
     assert coverage["opening"]["signed_balance"] == "1000.00"
     assert coverage["closing"]["signed_balance"] == coverage["closing"]["asset_amount"] == "1198.00"

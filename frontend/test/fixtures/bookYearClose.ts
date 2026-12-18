@@ -30,10 +30,25 @@ const payout = {
   resolution: { kind: 'bank_entry', year: 2026, resource_id: bankEntryId, bank_source_id: bankAccountId },
 } satisfies S['BookCloseIssue']
 
+export function closeIssueGroup(
+  kind: S['BookCloseGroupKind'], issueIndices: number[][],
+  options: { year?: number; account?: string; notice?: boolean; deferred?: boolean } = {},
+): S['BookCloseIssueGroup'] {
+  const { year = 2026, account, notice, deferred } = options
+  return {
+    key: account ? `${kind}-${account}` : kind, kind,
+    scope: { year, starts_on: `${year}-01-01`, ends_on: `${year}-12-31`, bank_source_id: account },
+    count: issueIndices.length, blocker_count: notice ? 0 : issueIndices.length,
+    notice_count: notice ? issueIndices.length : 0,
+    sources: issueIndices.map(issue_indices => ({ issue_indices, deferred })),
+  }
+}
+
 export const readyPreview = {
   book_year: closeYear, state: 'open', active_version: null, latest_version: 0, basis_version: bookBasis,
   earliest_close_at: '2027-01-01T00:00:00+01:00', close_timezone: 'Europe/Amsterdam',
   ready: true, issues: [payout], worksheet,
+  issue_groups: [closeIssueGroup('optional_links', [[0]], { notice: true })],
   coverage: [{
     source_id: bankAccountId, label: 'Synthetic savings', iban: 'NL91ABNA0417164300', opening_revision: 1,
     opening: { status: 'verified', signed_balance: '1000.00', asset_amount: '1000.00', overdraft_amount: '0.00', evidence: [] },
@@ -50,6 +65,7 @@ export const blockedPreview = {
     source: { kind: 'book_year', id: closeYear.id, position: 'closing' },
     resolution: { kind: 'worksheet', year: 2026, position: 'closing' },
   }, payout],
+  issue_groups: [closeIssueGroup('balances', [[0]]), closeIssueGroup('optional_links', [[1]], { notice: true })],
 } satisfies S['BookYearPreview']
 
 export const savedVersion = {

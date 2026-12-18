@@ -3535,8 +3535,16 @@
       "blocked": "存在关账阻碍",
       "closed": "此年度已关账"
     },
-    "issueGroup": { "blocker": "关账阻碍", "notice": "提醒" },
-    "noIssues": { "blocker": "没有发现关账阻碍。", "notice": "没有提醒。" },
+    "issueGroup": { "blocker": "关账检查", "notice": "可选提示" },
+    "noIssues": { "blocker": "没有待处理的检查。", "notice": "没有可选提示。" },
+    "groups": {
+      "classification": "流水分类", "book_inputs": "账面数据", "balances": "余额",
+      "coverage": "银行覆盖与截止日", "opening": "期初", "assets": "固定资产",
+      "funding": "私人垫付", "vat": "增值税余额", "filing": "所得税申报",
+      "optional_links": "尚未建立可选关联", "count": "{count} 个来源",
+      "scope": "{start} 至 {end}", "blockers": "阻塞：{count}", "notices": "提示：{count}",
+      "blocker": "阻塞", "notice": "提示", "open": "打开分组"
+    },
     "affectedSource": "涉及来源",
     "affectedAmount": "涉及金额",
     "source": {

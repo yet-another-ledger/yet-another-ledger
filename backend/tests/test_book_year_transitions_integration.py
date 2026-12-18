@@ -742,14 +742,21 @@ async def test_transition_roles_and_commands_are_company_isolated_and_append_onl
 ) -> None:
     blank = {"command_id": str(uuid4()), "expected_version": 0, "expected_basis": "a" * 64}
     reopen = _reopen_command(1, "My synthetic correction")
+    assert (await db_client.get(_PREVIEW)).status_code == 401
     assert (await db_client.post(_CLOSE, json=blank)).status_code == 401
     assert (await db_client.post(_REOPEN, json=reopen)).status_code == 401
     owner = await _setup(db_client)
     assert (await db_client.post(_REOPEN, json={**reopen, "reason": "   "})).status_code == 422
-    await _source(db_client, ALPHA, 10)
+    account = await _source(db_client, ALPHA, 10)
     await _complete_flat_bank_year(db_client, 2026)
     command = _close_command(_read(await db_client.get(_PREVIEW)))
     _read(await db_client.post(_CLOSE, json=command))
+    closed = _read(await db_client.get(_PREVIEW))
+    assert closed["coverage"][0]["source_id"] == account
+    eligibility, = closed["issue_groups"]
+    assert eligibility["kind"] == "eligibility" and eligibility["count"] == 1
+    issue_index, = eligibility["sources"][0]["issue_indices"]
+    assert closed["issues"][issue_index]["code"] == "already_closed"
     async with admin_session_maker() as admin:
         other = Company(name="Isolated synthetic role test", base_currency="EUR", country_code="NL")
         admin.add(other)
@@ -765,6 +772,7 @@ async def test_transition_roles_and_commands_are_company_isolated_and_append_onl
     assert _read(await db_client.post(_CLOSE, json=command), 403) == {
         "detail": "Owner access required.",
     }
+    assert (await db_client.get(_PREVIEW)).status_code == 403
     assert (await db_client.post(_REOPEN, json=reopen)).status_code == 403
     assert (await db_client.get(f"{_VERSIONS}/1/compare/1")).status_code == 403
     fake.role = "owner"
@@ -772,6 +780,11 @@ async def test_transition_roles_and_commands_are_company_isolated_and_append_onl
     conflict = _read(await db_client.post(_CLOSE, json=command), 409)["detail"]
     assert conflict["code"] == "basis_conflict" and conflict["active_version"] is None
     assert conflict["preview"]["latest_version"] == 0
+    assert conflict["preview"]["coverage"] == []
+    assert account not in str(conflict["preview"]["issue_groups"])
+    assert "already_closed" not in {issue["code"] for issue in conflict["preview"]["issues"]}
+    fresh = _read(await db_client.get(_PREVIEW))
+    assert fresh["issue_groups"] == conflict["preview"]["issue_groups"]
     assert _read(await db_client.get(_VERSIONS))["versions"] == []
     assert (await db_client.get(f"{_VERSIONS}/1/compare/1")).status_code == 404
     async with runtime_session_maker() as session:

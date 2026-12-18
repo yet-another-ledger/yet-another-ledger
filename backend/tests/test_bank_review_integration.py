@@ -101,6 +101,31 @@ async def test_worklist_pages_filters_and_annual_scope(
     }
     assert annual_ids == expected
     assert len(expected) == 3
+    grouped_indices = [
+        index for group in preview["issue_groups"] for item in group["sources"]
+        for index in item["issue_indices"]
+    ]
+    assert sorted(grouped_indices) == list(range(len(preview["issues"])))
+    groups = {
+        group["scope"]["bank_source_id"]: group
+        for group in preview["issue_groups"] if group["kind"] == "classification"
+    }
+    assert {account: group["count"] for account, group in groups.items()} == {alpha: 2, bravo: 1}
+    for account, group in groups.items():
+        assert group["key"] == f"classification-{account}"
+        assert group["blocker_count"] == group["count"]
+        assert group["notice_count"] == 0
+        assert group["scope"] == {
+            "year": 2026, "starts_on": "2026-01-01", "ends_on": "2026-12-31",
+            "bank_source_id": account,
+        }
+        account_entries = await _get(
+            db_client, f"{REVIEW}?year=2026&view=unclassified&source_id={account}",
+        )
+        assert {
+            preview["issues"][index]["source"]["id"]
+            for item in group["sources"] for index in item["issue_indices"]
+        } == {item["id"] for item in account_entries["items"]}
     assert (await _get(db_client, f"{REVIEW}?year=2026&view=unclassified"))["items"][0][
         "close_severity"
     ] == "blocker"
@@ -208,6 +233,13 @@ async def test_worklist_cross_year_unknown_booking_date(
             issue, = [issue for issue in preview["issues"] if issue["code"] == code]
             assert issue["source"]["id"] == row["id"]
             assert issue["severity"] == "blocker"
+
+        group, = (group for group in preview["issue_groups"] if group["kind"] == "classification")
+        assert group["count"] == group["blocker_count"] == 1
+        source, = group["sources"]
+        assert {preview["issues"][index]["code"] for index in source["issue_indices"]} == {
+            "classification_unresolved", "bank_cutoff_unresolved",
+        }
 
         ranged = await db_client.post(f"{REVIEW}/search", json={
             "year": year, "view": "unclassified", "booking_from": start, "booking_to": end,

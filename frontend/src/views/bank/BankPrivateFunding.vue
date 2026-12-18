@@ -10,8 +10,9 @@ import {
 import { ApiError } from '../../api/http'
 import RouteButton from '../../components/RouteButton.vue'
 import BookOwnerFundingTotals from '../../components/reports/BookOwnerFundingTotals.vue'
-import { annualWorksheetLink } from '../../components/reports/bookYearNavigation'
+import { annualWorksheetLink, privateFundingReturnQuery } from '../../components/reports/bookYearNavigation'
 import IncomeTaxAmount from '../../components/reports/IncomeTaxAmount.vue'
+import { bankReviewAccountForLink, bankReviewListQuery, resourceId } from '../../router/bankReviewNavigation'
 import { formatDate, formatDateTime } from '../../utils/date'
 import BookYearClosedAlert from '../../components/reports/BookYearClosedAlert.vue'
 import { readClosedBookYearConflict } from '../../api/bookYears'
@@ -199,12 +200,7 @@ function purchaseLink(item: FundingItem) {
   }
 }
 
-const returnQuery = computed(() => ({
-  return_funding_year: String(props.year), view: route?.query.view, page: route?.query.page,
-  return_funding_scope: route?.query.year,
-  return_funding_source: focusedSource.value ?? undefined,
-  return_close_year: route?.query.return_close_year, return_close_group: route?.query.return_close_group,
-}))
+const returnQuery = computed(() => privateFundingReturnQuery(props.year, route?.query ?? {}))
 
 function contributionWorksheetLink(year: number) {
   return annualWorksheetLink(year, 'book-row-owner_contributions-period', returnQuery.value)
@@ -225,11 +221,16 @@ function fundingHistoryLink(year: number) {
 }
 
 function bankFundingSourceLink(entry: string | null, movement?: string) {
+  const query = route?.query ?? {}
+  const scope = bankReviewListQuery(query)
+  const account = movement ? undefined : scope.account
   const destination = {
     name: 'bank-ledger',
     query: {
-      ...route?.query, funding_year: String(props.year), movement,
-      entry: movement ? undefined : entry, account: movement ? undefined : route?.query.account,
+      ...scope, funding_year: String(props.year), movement,
+      funding_source: resourceId(query.funding_source),
+      entry: movement ? undefined : entry, account,
+      review_account: bankReviewAccountForLink(query, { ...query, entry, account: account ?? null }),
     },
   }
   // Re-run route guards and destination focus for repeated activations without adding a history entry.
