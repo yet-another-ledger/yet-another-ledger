@@ -154,6 +154,50 @@ async def test_scope_snapshot_includes_exceptions_and_freezes_new_imports(
         assert not list(await session.scalars(select(BankBatchCommandRecord)))
         assert not list(await session.scalars(select(BankClassificationRevision)))
 
+    # Refresh the intended January scope after the concurrent February import.
+    refreshed_filters = {**filters, "booking_from": JAN[0], "booking_to": JAN[1]}
+    refreshed = await db_client.post(f"{REVIEW}/search", json=refreshed_filters)
+    assert refreshed.is_success, refreshed.text
+    refreshed_scope = {
+        "kind": "scope", "filters": {**refreshed_filters, "page": 2},
+        "scope_version": refreshed.json()["batch_scope_version"],
+    }
+    fresh = await db_client.post(f"{REVIEW}/selection", json={"selection": refreshed_scope})
+    assert fresh.is_success, fresh.text
+    assert set(fresh.json()["entry_ids"]) == set(snapshot["entry_ids"])
+    fresh_plan = _plan(fresh.json())
+    fresh_preview = await _preview(db_client, fresh_plan)
+    assert (fresh_preview["included"], fresh_preview["skipped"]) == (112, 8)
+    commit = _command(fresh_plan, fresh_preview)
+    confirmed = await db_client.post(BATCHES, json=commit)
+    assert confirmed.is_success, confirmed.text
+    receipt = confirmed.json()
+    assert {item["entry_id"] for item in receipt["items"]} == set(snapshot["entry_ids"])
+    assert (await db_client.post(BATCHES, json=commit)).json() == receipt
+    assert (await _get(db_client, BATCHES))["total"] == 1
+
+    changed = snapshot["entry_ids"][0]
+    changed_path = f"/api/v1/bank/entries/{changed}/classification"
+    edit = await db_client.put(changed_path, json={
+        "expected_version": 1, "classification": "PLATFORM_SETTLEMENT",
+        "reason": "Synthetic processor statement subsequently received",
+    })
+    assert edit.is_success, edit.text
+    correction = {
+        "action": "correct", "original_batch_id": receipt["id"],
+        "reason": "Correct the still unchanged decisions",
+    }
+    inverse = await _preview(db_client, correction)
+    assert (inverse["included"], inverse["skipped"]) == (111, 1)
+    excluded = next(item for item in inverse["items"] if item["entry_id"] == changed)
+    assert excluded["reasons"] == ["decision_changed"]
+    corrected = await db_client.post(BATCHES, json=_command(correction, inverse))
+    assert corrected.is_success, corrected.text
+    classified = await _get(db_client, f"{REVIEW}?view=classified")
+    assert [(row["id"], row["classification"]) for row in classified["items"]] == [
+        (changed, "PLATFORM_SETTLEMENT"),
+    ]
+
 
 async def test_scope_reports_later_plan_exclusion_changes_but_ignores_initial_exclusions(
     db_client: AsyncClient, statement_storage, runtime_session_maker,

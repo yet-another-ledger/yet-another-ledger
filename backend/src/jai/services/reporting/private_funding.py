@@ -15,7 +15,6 @@ from jai.models.bank_owner import BankOwnerMovement
 from jai.models.bank_posting import BankPostedEntry
 from jai.models.book_year import BookCloseVersionRecord, BookSupplementDecisionRecord, BookYear
 from jai.models.company import Company
-from jai.models.expense import Expense
 from jai.models.private_funding import FundingCoverageRecord, FundingResolutionRecord
 from jai.schemas.bank_owner import BankOwnerMovementRead
 from jai.schemas.private_funding import (
@@ -46,6 +45,7 @@ from jai.services.reporting.private_funding_sources import (
     OwnerSupplementCellReader,
     bank_evidence,
     digest,
+    expense_exists,
     movement_evidence,
     private_expenses,
     read_m21_owner_cell,
@@ -532,7 +532,7 @@ async def save(
         item for item in data.preview.items if item.source.expense_id == command.expense_id
     ), None)
     if target is None or item is None:
-        if (item is None and await session.get(Expense, command.expense_id) is None) or (
+        if (item is None and not await expense_exists(session, command.expense_id)) or (
             target is None and not await _target_exists(session, command)
         ):
             raise FundingMissing

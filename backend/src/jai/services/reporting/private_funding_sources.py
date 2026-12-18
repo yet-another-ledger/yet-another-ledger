@@ -7,7 +7,8 @@ from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import UUID as SqlUUID
+from sqlalchemy import Select, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jai.models._enums import ExpenseKind, MileageTripOwnership, PaidBy
@@ -94,12 +95,25 @@ def shared_reference(source: FundingSource, target: Evidence) -> bool:
     )
 
 
+def _tenant_expenses() -> Select[tuple[Expense]]:
+    # Expense predates RLS. Use the same transaction-local boundary as the
+    # protected source tables, including the default-deny case.
+    company = cast(func.nullif(func.current_setting("jai.company_id", True), ""), SqlUUID)
+    return select(Expense).where(Expense.company_id == company)
+
+
+async def expense_exists(session: AsyncSession, expense_id: UUID) -> bool:
+    return await session.scalar(
+        _tenant_expenses().with_only_columns(Expense.id).where(Expense.id == expense_id),
+    ) is not None
+
+
 async def private_expenses(
     session: AsyncSession, years: dict[int, BookYear], company_currency: str,
     *, currency_overrides: dict[int, str],
 ) -> list[FundingSource]:
     rows = (await session.execute(
-        select(Expense, FixedAsset, MileageTrip)
+        _tenant_expenses().add_columns(FixedAsset, MileageTrip)
         .outerjoin(FixedAsset, and_(
             FixedAsset.company_id == Expense.company_id,
             FixedAsset.acquisition_expense_id == Expense.id,

@@ -22,8 +22,14 @@ from test_book_balance_integration import (
     _setup,
 )
 from test_book_close_integration import _complete_common
+from test_book_year_transitions_integration import _close_year
 from test_expense_bookkeeping_integration import _create_expense
-from test_income_tax_integration import _freeze_accounting_clock, _purchases
+from test_income_tax_integration import (
+    _ALLOCATIONS,
+    _freeze_accounting_clock,
+    _purchases,
+    _supplement,
+)
 from test_quote_payment_integration import _create_customer
 
 from jai.auth.deps import current_mfa_user
@@ -586,19 +592,17 @@ async def test_real_m10_rounding_and_incomplete_private_use(
     assert saved.is_success, saved.text
     source = await _get(db_client, VAT)
     assert Decimal(source["quarters"][3]["calculated"]) == Decimal("126.40")
-    result = await _preview(
-        db_client,
-        VAT,
-        command(
-            source,
-            quarters=[
-                quarter(1),
-                quarter(2),
-                quarter(3),
-                quarter(4, "126", kind="filed"),
-            ],
-        ),
-    )
+    filed = {**quarter(4, "126", kind="filed"), "filed_on": "2027-01-23", "filed_amount": "126"}
+    filed.pop("difference_evidence")
+    quarters = [quarter(1), quarter(2), quarter(3), filed]
+    inputs = command(source, quarters=quarters, confirm_replacement=True)
+    missing = await _preview(db_client, VAT, inputs)
+    assert not missing["can_save"] and "calculation_difference" in codes(missing)
+    assert (await db_client.put(VAT, json=_save_command(inputs, missing))).status_code == 409
+    assert await _get(db_client, VAT) == source
+
+    filed["difference_evidence"] = evidence("Reviewed rounding difference on the filed return")
+    result = await _preview(db_client, VAT, inputs)
     assert Decimal(result["quarters"][3]["calculation_difference"]) == Decimal("-0.40")
     assert result["quarters"][3]["decision"]["kind"] == "filed"
     assert totals(result["cutoff"]) == (126, 0)
@@ -606,6 +610,49 @@ async def test_real_m10_rounding_and_incomplete_private_use(
     assert Decimal(result["proposed_book_difference"]) == Decimal("0.40")
     assert result["replacement_required"]
     assert Decimal((await _book(db_client))["closing_totals"]["difference"]) == 0
+
+    recorded = await db_client.put(VAT, json=_save_command(inputs, result))
+    assert recorded.is_success, recorded.text
+    sheet = await _book(db_client)
+    assert Decimal(sheet["closing_totals"]["difference"]) == Decimal("0.40")
+    assert Decimal(sheet["equity_check"]["book_profit"]) == Decimal("601.90")
+    years = "/api/v1/book-years/2026"
+    readiness = await _get(db_client, f"{years}/preview")
+    assert not readiness["ready"]
+    rejected = await db_client.post(f"{years}/close", json={
+        "command_id": str(uuid4()), "expected_version": 0,
+        "expected_basis": readiness["basis_version"],
+    })
+    assert rejected.status_code == 409, rejected.text
+
+    worksheet = await _get(db_client, f"{ANNUAL}/2026")
+    adjustment = {
+        "expected_version": worksheet["allocation_version"],
+        "expected_basis": worksheet["basis_version"],
+        "reason": "Owner-approved accounting adjustment for synthetic VAT rounding",
+        "edits": [],
+        "supplement_edits": [_supplement("other_operating_income", "0.40", "SYN-ROUNDING-01")],
+    }
+    proposed = await db_client.post(f"{_ALLOCATIONS}/preview", json=adjustment)
+    assert proposed.is_success, proposed.text
+    assert Decimal(proposed.json()["profit_loss"]["period_result"]) == Decimal("602.30")
+    assert await _get(db_client, f"{ANNUAL}/2026") == worksheet
+    approved = await db_client.put(_ALLOCATIONS, json=adjustment)
+    assert approved.is_success, approved.text
+
+    sheet = await _book(db_client)
+    capital = _edit("capital", "closing", "1602.30", "Approved capital after rounding adjustment")
+    corrected = await db_client.put(
+        f"{ANNUAL}/2026/book-supplements", json=_command(sheet, [capital]),
+    )
+    assert corrected.is_success, corrected.text
+    balanced = await _book(db_client)
+    assert all(
+        Decimal(balanced[group]["difference"]) == 0
+        for group in ("opening_totals", "closing_totals", "equity_check")
+    )
+    assert Decimal((await _get(db_client, VAT))["quarters"][3]["calculated"]) == Decimal("126.40")
+
     fields = await _purchases(db_client, high)
     fields["vat_amount"] = "21.00"
     await _create_expense(
@@ -698,17 +745,20 @@ async def test_two_cell_save_replacement_evidence_retry_and_stale_manual_edit(
 
 
 @pytest.mark.parametrize("sign", [1, -1])
-@pytest.mark.parametrize("paid_at_cutoff", [100, 126])
+@pytest.mark.parametrize(
+    ("paid_at_cutoff", "later_filing"),
+    [(100, False), (100, True), (126, True)],
+    ids=["settle-exact-carry", "adjust-partial-carry", "adjust-settled-period"],
+)
 async def test_frozen_carry_preserves_original_period_and_does_not_consume_twice(
     db_client: AsyncClient,
-    runtime_session_maker: async_sessionmaker[AsyncSession],
     clock: list[datetime],
     statement_storage,
     sign: int,
     paid_at_cutoff: int,
+    later_filing: bool,
 ) -> None:
     seeds = await _setup(db_client)
-    company = UUID(seeds["company_id"])
     high = next(rate["id"] for rate in seeds["rates"].values() if Decimal(rate["percent"]) == 21)
     if sign > 0:
         draft = await db_client.post("/api/v1/invoices", json={
@@ -766,19 +816,43 @@ async def test_frozen_carry_preserves_original_period_and_does_not_consume_twice
     remaining = 126 - paid_at_cutoff
     expected = (remaining, 0) if sign > 0 else (0, remaining)
     assert totals(preview["cutoff"]) == expected
-    accepted = await db_client.put(VAT, json=_save_command(inputs, preview))
+    save = _save_command(inputs, preview)
+    accepted = await db_client.put(VAT, json=save)
     assert accepted.is_success, accepted.text
-    actor = UUID((await _get(db_client, "/api/v1/users/me"))["id"])
-    async with runtime_session_maker() as session:
-        closed = await book_close.capture_book_close(session, company, 2026, actor, now=clock[0])
-        await session.commit()
-    assert closed.version == 1
+    closed = await _close_year(db_client, 2026)
+    assert closed["version"] == 1
     version_url = "/api/v1/book-years/2026/versions/1"
     frozen_detail = await _get(db_client, version_url)
 
     frozen = await _get(db_client, VAT)
     assert totals(frozen["cutoff"]) == expected
     assert frozen["cutoff"]["items"][-1]["applied_bank_ids"] == [earlier]
+    if not later_filing:
+        january = await _bank(
+            db_client, ("2027-01-01", "2027-01-31"), "2027-01-05",
+            -remaining * sign, 1000 - paid_at_cutoff * sign, period(2026, 4),
+        )
+        current = await _get(db_client, VAT)
+        assert totals(current["current"]) == (0, 0)
+        assert current["cutoff"] == frozen["cutoff"]
+        replay = await db_client.put(VAT, json=save)
+        assert replay.is_success, replay.text
+        assert replay.json()["saved_revision"] == accepted.json()["saved_revision"]
+        assert await _get(db_client, VAT) == current
+        assert await _get(db_client, version_url) == frozen_detail
+
+        successor = f"{ANNUAL}/2027/vat-balance"
+        opened = await _get(db_client, successor)
+        inputs = command(opened, quarters=[quarter(q) for q in range(1, 5)])
+        carried = await _preview(db_client, successor, inputs)
+        assert totals(carried["cutoff"]) == totals(carried["current"]) == (0, 0)
+        item = next(row for row in carried["cutoff"]["items"] if row["period"] == period(2026, 4))
+        assert Decimal(item["opening_item"]["amount"]) == remaining * sign
+        assert item["opening_item"]["consumed_bank_ids"] == [earlier]
+        assert item["applied_bank_ids"] == [january]
+        assert item["source_close_id"] == closed["id"]
+        return
+
     for changed in (
         [quarters[0], quarter(2), *quarters[2:]],
         [quarters[0], quarter(2, kind="filed") | {
@@ -886,7 +960,7 @@ async def test_frozen_carry_preserves_original_period_and_does_not_consume_twice
     carried = {item["period"]["quarter"]: item for item in result["cutoff"]["items"]
                if item["period"]["tax_year"] == 2026}
     carry = carried[4]
-    assert carry["previous_cutoff"] == "2026-12-31" and carry["source_close_id"] == str(closed.id)
+    assert carry["previous_cutoff"] == "2026-12-31" and carry["source_close_id"] == closed["id"]
     assert carry["applied_bank_ids"] == [later]
     assert carry["applied_adjustment_references"] == [
         filed["difference_evidence"]["reference"],
