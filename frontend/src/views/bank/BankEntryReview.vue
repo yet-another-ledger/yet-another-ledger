@@ -525,7 +525,8 @@ onMounted(() => {
           <div>
             <dt>{{ t('bankDecision.currentClassification') }}</dt>
             <dd>
-              <n-tag :type="detail.current.classification === 'UNCLASSIFIED' ? 'warning' : 'success'">
+              <n-tag class="bank-entry-classification"
+                :type="detail.current.classification === 'UNCLASSIFIED' ? 'warning' : 'success'">
                 {{ t(`bankDecision.classification.${detail.current.classification}`) }}
               </n-tag>
             </dd>
@@ -591,10 +592,12 @@ onMounted(() => {
             <h4>{{ t('bankDecision.recordedReturns') }}</h4>
             <ul class="bank-decision-history">
               <li v-for="returned in detail.reimbursement_returns" :key="returned.entry.id">
-                <p>{{ entryLabel(returned.entry) }}</p>
-                <n-button text :disabled="closeBlocked" @click="$emit('related', returned.entry.id)">
-                  {{ t('bankDecision.openReimbursementReturn') }}
-                </n-button>
+                <div class="bank-decision-actions">
+                  <p>{{ entryLabel(returned.entry) }}</p>
+                  <n-button :disabled="closeBlocked" @click="$emit('related', returned.entry.id)">
+                    {{ t('bankDecision.openReimbursementReturn') }}
+                  </n-button>
+                </div>
               </li>
             </ul>
           </template>
@@ -806,6 +809,15 @@ onMounted(() => {
 <style src="./bankLedgerDecisions.css" scoped></style>
 
 <style scoped>
+.bank-entry-classification {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: var(--n-height);
+  padding-block: 3px;
+  line-height: 1.3;
+}
+
 /* Naive UI teleports the options outside the drawer. */
 :global(.n-base-select-menu .n-base-select-option.bank-reimbursement-option .n-base-select-option__content) {
   white-space: normal;

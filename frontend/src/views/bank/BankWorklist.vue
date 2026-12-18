@@ -19,7 +19,7 @@ import { activateOnKey } from '../../utils/activateOnKey'
 import { formatDate, localDateStr } from '../../utils/date'
 import BankBatchClassification from './BankBatchClassification.vue'
 import BankPagination from './BankPagination.vue'
-import BankReviewEvidenceFields from './BankReviewEvidenceFields.vue'
+import BankWorklistDetails from './BankWorklistDetails.vue'
 
 const props = defineProps<{
   sources: BankSource[]
@@ -300,10 +300,11 @@ function move(next: number) {
 
 const dateText = (date: string | null | undefined) => formatDate(date) || t('bankImport.unknown')
 const amountText = (amount: string, inflow: boolean) => `EUR ${inflow ? '+' : ''}${amount}`
-const tag = (text: string, warning = false) => h(NTag, { size: 'small', type: warning ? 'warning' : 'default' }, () => text)
+const tag = (text: string, type: 'default' | 'warning' | 'success' = 'default') =>
+  h(NTag, { size: 'small', type }, () => text)
 const classificationTag = (row: BankReviewRow) =>
-  h('div', [
-    tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED'),
+  h('div', { class: 'bank-worklist-compact' }, [
+    tag(t(`bankDecision.classification.${row.classification}`), row.classification === 'UNCLASSIFIED' ? 'warning' : 'default'),
     row.vat_period ? h('div', t('bankDecision.vat.periodValue', {
       year: row.vat_period.tax_year, quarter: row.vat_period.quarter,
     })) : null,
@@ -311,21 +312,21 @@ const classificationTag = (row: BankReviewRow) =>
 const linkTag = (row: BankReviewRow) => {
   const match = row.match
   if (row.link_status === 'linked' || !match) {
-    return h('div', [
+    return h('div', { class: 'bank-worklist-compact' }, [
       tag(t(`bankWorklist.link.${row.link_status}`)),
       match?.reasons?.includes('historical_overlap')
-        ? tag(t('bankBusinessLinks.reasons.historical_overlap'), true) : null,
+        ? tag(t('bankBusinessLinks.reasons.historical_overlap'), 'warning') : null,
     ])
   }
-  return h('div', [
-    tag(t(`bankWorklist.views.${match.status}`)),
+  return h('div', { class: 'bank-worklist-compact' }, [
+    tag(t(`bankWorklist.views.${match.status}`), match.status === 'high_confidence' ? 'success' : 'default'),
     match.suggested ? h('div', match.suggested.number || match.suggested.label
       || t(`bankBusinessLinks.kind.${match.suggested.kind}`)) : null,
   ])
 }
 const reviewTag = (row: BankReviewRow) => row.deferred
-  ? tag(t('bankWorklist.views.deferred'), true)
-  : row.document_follow_up ? tag(t('bankWorklist.reasons.document_follow_up'), true) : null
+  ? tag(t('bankWorklist.views.deferred'), 'warning')
+  : row.document_follow_up ? tag(t('bankWorklist.reasons.document_follow_up'), 'warning') : null
 const bookingText = (row: BankReviewRow) => dateText(row.booking_date)
 const accountText = (row: BankReviewRow) => accountLabels.value.get(row.source_id) ?? t('bankLedger.accountUnavailable')
 const entryAmount = (row: BankReviewRow) => amountText(row.amount, row.direction === 'inflow')
@@ -336,32 +337,6 @@ const reviewButton = (row: BankReviewRow) => h(NButton, {
     if (!store.loading) emit('review', row.id, event)
   },
 }, () => t('bankDecision.reviewEntry'))
-
-function inlineDetails(row: BankReviewRow) {
-  const suggested = row.match?.suggested
-  return h('div', [
-    h('dl', { class: 'bank-worklist-details' }, [
-      h('dt', t('bankImport.field.value_date')), h('dd', dateText(row.value_date)),
-      h('dt', t('bankImport.field.transaction_date')), h('dd', dateText(row.transaction_date)),
-      h('dt', t('bankLedger.evidenceCount')), h('dd', row.evidence_count ?? 0),
-      ...(row.close_severity ? [
-        h('dt', t('bankWorklist.closeSeverity')), h('dd', t(`bankWorklist.severity.${row.close_severity}`)),
-      ] : []),
-      ...(suggested?.difference != null ? [
-        h('dt', t('bankBusinessLinks.difference')), h('dd', `EUR ${suggested.difference}`),
-      ] : []),
-      ...[...(row.match?.reasons ?? []), ...(suggested?.reasons ?? [])].flatMap(reason => [
-        h('dt', t('bankWorklist.reason')), h('dd', t(`bankBusinessLinks.reasons.${reason}`)),
-      ]),
-      ...row.reasons.flatMap(reason => [
-        h('dt', t('bankWorklist.reason')), h('dd', t(`bankWorklist.reasons.${reason}`)),
-      ]),
-    ]),
-    ...(row.evidence_matches ?? []).map(match => h(BankReviewEvidenceFields, {
-      key: `${match.import_id}/${match.candidate_id}`, fields: match.fields, matches: match.fields,
-    })),
-  ])
-}
 
 function expandButton({ expanded }: { expanded: boolean }) {
   return h(NButton, {
@@ -376,6 +351,8 @@ function selectionCheckbox(
 ) {
   return h(NCheckbox, {
     checked, indeterminate, disabled: disabled || store.loading || selecting.value,
+    // The screen-reader label must not push the visible box off center.
+    themeOverrides: { labelPadding: '0' },
     'aria-disabled': disabled || store.loading || selecting.value,
     'onUpdate:checked': update,
   }, () => h('span', { class: 'bank-worklist-checkbox-label' }, label))
@@ -385,7 +362,7 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
   const pageChecked = pageEligible.value.length > 0 && selectedOnPage.value === pageEligible.value.length
   const controls: DataTableColumns<BankReviewRow> = [
     {
-      key: 'selection', width: 36, className: 'bank-worklist-selection',
+      key: 'selection', width: 40, className: 'bank-worklist-selection',
       title: () => selectionCheckbox(t('bankWorklist.selectPage'), pageChecked,
         checked => updateSelection(pageEligible.value, checked),
         selectedOnPage.value > 0 && !pageChecked, !pageEligible.value.length),
@@ -394,7 +371,7 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
       }), selectedIds.value.has(row.id), checked => updateSelection([row], checked), false,
       !isSelectable(row)),
     },
-    { type: 'expand', width: 30, renderExpand: inlineDetails },
+    { type: 'expand', width: 30, renderExpand: row => h(BankWorklistDetails, { row }) },
   ]
   if (!isDesktop.value) {
     return [...controls, {
@@ -415,7 +392,7 @@ const columns = computed<DataTableColumns<BankReviewRow>>(() => {
     { key: 'description', title: t('bankImport.field.description'), render: row => row.description || '—' },
     { key: 'amount', width: 115, align: 'right', title: t('bankLedger.entryAmount'), render: entryAmount },
     { key: 'classification', width: 145, title: t('bankWorklist.classification'), render: classificationTag },
-    { key: 'link_status', width: 105, title: t('bankWorklist.linkStatus'), render: linkTag },
+    { key: 'link_status', width: 145, title: t('bankWorklist.linkStatus'), render: linkTag },
     { key: 'review', width: 145, title: t('bankDecision.actions'), render: row => h('div', { class: 'bank-worklist-compact' }, [reviewButton(row), reviewTag(row)]) },
   ]
 })
@@ -533,7 +510,7 @@ onBeforeUnmount(() => {
         <n-button v-if="selectionError === 'stale'" text @click="refreshSelection">{{ t('bankBatch.refresh') }}</n-button>
         <n-button v-else-if="selectionError === 'selectionFailed'" text @click="selectMatching">{{ t('common.retry') }}</n-button>
       </n-alert>
-      <n-space v-if="store.result" wrap align="center" class="bank-batch-actions">
+      <n-space v-if="store.result" wrap :wrap-item="false" align="center" class="bank-batch-actions">
         <span role="status" aria-live="polite">{{ t('bankWorklist.selection', { count: store.selected.length }) }}</span>
         <span v-if="allMatching && allMatching.matching_count > allMatching.entry_ids.length" role="status">
           {{ t('bankBatch.scopeExceptions', { count: allMatching.matching_count - allMatching.entry_ids.length }) }}
@@ -590,14 +567,11 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .bank-worklist-desktop :deep(.n-data-table) {
-  min-width: 880px;
+  min-width: 920px;
 }
 .bank-worklist-table :deep(td),
 .bank-worklist-table :deep(dd) {
   overflow-wrap: anywhere;
-}
-.bank-worklist-table :deep(.bank-worklist-details) {
-  max-width: 90vw;
 }
 .bank-worklist-filters :deep(.n-select),
 .bank-worklist-filters :deep(.n-input) {
@@ -606,6 +580,9 @@ onBeforeUnmount(() => {
 .bank-worklist-table :deep(.n-tag) {
   white-space: normal;
   height: auto;
+  min-height: var(--n-height);
+  padding-block: 3px;
+  line-height: 1.3;
   max-width: 100%;
 }
 .bank-worklist-table :deep(.bank-worklist-compact) {

@@ -238,7 +238,7 @@ function reviewEntry(id: string, event: MouseEvent) {
 }
 
 function closeEntryReview() {
-  if (reviewBlocked.value || advancingReview.value) return
+  if (reviewNavigationBlocked.value) return
   reviewAdvanceFailed.value = false
   advancePosition = undefined
   reviewingEntryId.value = null
@@ -770,7 +770,8 @@ watch([() => !!ledger.value, () => props.linkedAccountId, () => props.linkedEntr
 
     <n-drawer :show="!!reviewingEntryId" placement="right" width="min(640px, 100vw)"
       aria-labelledby="bank-entry-review-heading" :auto-focus="false"
-      :mask-closable="false" :close-on-esc="!reviewBlocked && !advancingReview" @update:show="shown => !shown && closeEntryReview()"
+      :mask-closable="!reviewNavigationBlocked" :close-on-esc="!reviewNavigationBlocked"
+      @update:show="shown => !shown && closeEntryReview()"
       @after-leave="restoreReviewFocus">
       <n-drawer-content>
         <n-alert v-if="reviewAdvanceFailed" type="error" role="alert">

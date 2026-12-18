@@ -1416,6 +1416,39 @@ describe('bank ledger owner decisions', () => {
   })
 })
 
+it('shows both long classifications and follows the return and original reimbursement in either direction', async () => {
+  const original = { ...transferDebit, amount: '-130.00', description: 'Reimbursement' }
+  const returned = {
+    ...bankEntry, id: transferCredit.id, amount: '9.00', booking_date: '2026-03-04', description: 'Return of excess',
+  }
+  const originalReview = review({
+    entry: original, current: { ...unclassified, version: 1, classification: 'PRIVATE_REIMBURSEMENT' },
+    reimbursement_returns: [{ entry: returned, version: 1 }],
+  })
+  initialLedger([original])
+  const view = await setup()
+  await openBankReview(view, originalReview)
+  const classification = () => bankPanel(view).get('.bank-entry-classification').text()
+  expect(classification()).toBe('Private advance reimbursement')
+  expect(bankPanel(view).text()).toContain('Recorded reimbursement returns')
+  const openReturn = button(view, 'Open return')
+  expect(openReturn.find('.n-button__border').exists()).toBe(true)
+  respond(`${entriesPath}/${returned.id}/classification`, 'GET', review({
+    entry: returned, current: {
+      ...unclassified, version: 1, classification: 'REIMBURSEMENT_RETURN',
+      reimbursement: { entry_id: original.id, version: 1 },
+    },
+    reimbursement_candidates: [{ entry: original, version: 1 }],
+  }))
+  await openReturn.trigger('click')
+  await flushPromises()
+  expect(classification()).toBe('Return of excess reimbursement')
+  respond(classificationPath, 'GET', originalReview)
+  await button(view, 'Open original reimbursement').trigger('click')
+  await flushPromises()
+  expect(classification()).toBe('Private advance reimbursement')
+})
+
 it('retains the return draft after an original revision conflict and sends the explicitly reselected version', async () => {
   const returned = { ...bankEntry, amount: '9.00', description: 'Excess returned' }
   const original = {

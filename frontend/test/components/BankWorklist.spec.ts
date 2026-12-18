@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
-import { NConfigProvider, NDatePicker, NDialogProvider, NMessageProvider, NSelect, darkTheme, enUS, dateEnUS } from 'naive-ui'
+import { NConfigProvider, NDatePicker, NDialogProvider, NMessageProvider, NSelect, NSpace, NTag, darkTheme, enUS, dateEnUS } from 'naive-ui'
 import { createPinia } from 'pinia'
 import { h } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -111,6 +111,70 @@ afterEach(() => {
 })
 
 describe('bank worklist controls', () => {
+  it('groups matching criteria separately from review reasons and retains both evidence sources', async () => {
+    const snapshot = worklistSnapshot([winter, summer])
+    const row = snapshot.items[0]!
+    row.match = {
+      status: 'high_confidence', reasons: ['exact_amount'],
+      suggested: { ...payment, match_sources: ['DESCRIPTION'], difference: '0.000',
+        reasons: ['linked_invoice_reference', 'exact_amount', 'within_seven_days'] },
+    }
+    row.reasons = ['classification_unresolved', 'possible_counter_entry']
+    row.close_severity = 'blocker'
+    row.evidence_matches = [
+      { import_id: 'xml', candidate_id: '1', fields: [
+        { kind: 'remittance', value: payment.number, location: { kind: 'XML', xml_path: '/Stmt[1]/Ntry[2]' } },
+      ] },
+      { import_id: 'csv', candidate_id: '2', fields: [
+        { kind: 'description', value: payment.number, location: { kind: 'ROW', row: 4 } },
+      ] },
+    ]
+    reviewMock.mockResolvedValueOnce(json(snapshot))
+    const { wrapper, i18n } = await setup()
+    const expand = wrapper.findAll('button[aria-label="Other dates and review reasons"]')
+    await expand[0]!.trigger('click')
+    const details = wrapper.get('.bank-worklist-details')
+    expect(details.get('time').attributes('datetime')).toBe(winter.value_date)
+    expect(details.text()).toContain('EUR 0.000')
+    expect(details.text()).toContain(en.bankWorklist.severity.blocker)
+    const groups = details.findAll('.bank-worklist-reasons > div')
+    expect(groups.map(group => group.get('dt').text())).toEqual([
+      en.bankBusinessLinks.matchAssessment, en.bankWorklist.reason,
+    ])
+    expect(groups[0]!.findAll('li')).toHaveLength(3)
+    expect(groups[1]!.findAll('li').map(item => item.text())).toEqual([
+      en.bankWorklist.reasons.classification_unresolved, en.bankWorklist.reasons.possible_counter_entry,
+    ])
+    const evidence = details.findAll('.bank-evidence-fields')
+    expect(evidence).toHaveLength(2)
+    expect(evidence[0]!.text()).toContain('/Stmt[1]/Ntry[2]')
+    expect(evidence[1]!.text()).toContain('Row 4')
+    await expand[0]!.trigger('click')
+    await expand[1]!.trigger('click')
+    i18n.global.locale.value = 'zh'
+    await flushPromises()
+    const plain = wrapper.get('.bank-worklist-details')
+    expect(plain.text()).toContain(zh.bankImport.unknown)
+    expect(plain.find('.bank-worklist-reasons').exists()).toBe(false)
+    expect(plain.find('.bank-worklist-evidence').exists()).toBe(false)
+  })
+
+  it('spaces individual batch actions and distinguishes suggestions from classification', async () => {
+    const snapshot = worklistSnapshot([winter, summer])
+    snapshot.items[0]!.match = { rule_version: 'v1', status: 'high_confidence', suggested: suggestions.candidates[0] }
+    snapshot.items[1]!.match = { rule_version: 'v1', status: 'no_match' }
+    reviewMock.mockResolvedValueOnce(json(snapshot))
+    const { wrapper } = await setup()
+    const actions = wrapper.findAllComponents(NSpace).find(space => space.classes().includes('bank-batch-actions'))!
+    // The batch component renders several sibling buttons as a single Vue fragment.
+    expect(actions.props('wrapItem')).toBe(false)
+    expect(actions.props('wrap')).toBe(true)
+    const tags = wrapper.findAllComponents(NTag).map(tag => [tag.text(), tag.props('type'), tag.props('size')])
+    expect(tags).toContainEqual([en.bankDecision.classification.UNCLASSIFIED, 'warning', 'small'])
+    expect(tags).toContainEqual([en.bankWorklist.views.high_confidence, 'success', 'small'])
+    expect(tags).toContainEqual([en.bankWorklist.views.no_match, 'default', 'small'])
+  })
+
   it('reviews a tax-authority receipt with an explicit period and keeps its reference out of filters', async () => {
     const year = 2025
     const reference = 'SYNTHETIC-REFERENCE-'.repeat(18)
@@ -376,6 +440,9 @@ describe('bank worklist controls', () => {
     expect(label(header())).toBe('Select entries on this page')
     expect(label(row(winter.id))).toBe('Select entry 1, 2026-01-19, Synthetic account')
     expect(label(row(summer.id))).toBe('Select entry 2, 2026-07-19, Synthetic account')
+    for (const checkbox of [header(), row(winter.id), row(summer.id)]) {
+      expect(checkbox.element.style.getPropertyValue('--n-label-padding')).toBe('0')
+    }
     await toggle(row(winter.id))
     expect(header().attributes('aria-checked')).toBe('mixed')
     await toggle(header())
@@ -1071,6 +1138,39 @@ describe('bank worklist controls', () => {
     await select.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('A selection is limited to 500 bank entries.')
+  })
+
+  it('dismisses the review from the backdrop and restores focus without losing a classification draft', async () => {
+    reviewMock.mockImplementation(async () => json(worklistSnapshot([winter])))
+    const { wrapper } = await setup()
+    const trigger = wrapper.get<HTMLButtonElement>(`#bank-review-${winter.id}`)
+    trigger.element.focus()
+    await trigger.trigger('click')
+    await flushPromises()
+    const panel = document.getElementById('bank-entry-review')!
+    const mask = panel.closest('.n-drawer-container')!.querySelector<HTMLElement>('.n-drawer-mask')!
+    const action = (label: string) => [...panel.querySelectorAll('button')]
+      .find(button => button.textContent?.trim() === label)!
+    panel.click()
+    await flushPromises()
+    expect(panel.isConnected).toBe(true)
+    action(en.bankDecision.classifyEntry).click()
+    await flushPromises()
+    const reason = panel.querySelector<HTMLTextAreaElement>('#bank-entry-reason')!
+    reason.value = 'Keep this review'
+    reason.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    mask.click()
+    await flushPromises()
+    expect(document.getElementById('bank-entry-reason')).toBe(reason)
+    expect(reason.value).toBe('Keep this review')
+    action(en.common.cancel).click()
+    await flushPromises()
+    mask.click()
+    await vi.waitFor(() => {
+      expect(document.getElementById('bank-entry-review')).toBeNull()
+      expect(document.activeElement).toBe(trigger.element)
+    })
   })
 
   it('uses the rendered selection, pagination and teleported drawer with safe dismissal', async () => {
